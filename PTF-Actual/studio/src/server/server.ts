@@ -113,7 +113,7 @@ import { mcpToken, registerMcp } from '../mcp/http';
 import { alignRows, cellValue, DATE_PRECISIONS, ignoreRule, compareRows, CompareOptions, CompareResult, compareVitals, describeComparison } from '../db/compare';
 import { loadProjectModel, ModelDeps, ProjectModel } from '../framework/model';
 import { applyPlan, ChangePlan, FileKind, Finding, PlanConflictError, reviewPlan, safePath } from '../framework/plan';
-import { checkPlan } from '../framework/standards';
+import { kindOfPath, checkPlan } from '../framework/standards';
 import { DB_TYPES, NewProject, scaffoldProject } from '../framework/scaffold';
 import { frameworkPackage, frameworkPackageName } from '../framework/package';
 import { stepFolders } from '../lang/steps';
@@ -127,7 +127,7 @@ import { wsAsResponse, wsExchange, wsUrl } from '../api/ws';
 import { automatedScenarios, testCaseIdsAt, branchNameFor, scenarioFromTestCase, WorkItems } from '../ado/workItems';
 import { prDraft, PullRequests, remoteForRepository, VOTE_LABEL } from '../ado/pullRequests';
 import type { PrFinish } from '../ado/pullRequests';
-import { checkoutBase, checkoutPr, existingCheckout, prFileDiff, remotes as prRemotes, removeCheckout } from '../git/prWorktree';
+import { checkoutBase, checkoutPr, fetchPrSource, existingCheckout, prFileDiff, remotes as prRemotes, removeCheckout } from '../git/prWorktree';
 import { teamTrends } from '../ado/analytics';
 import { mergeTools, runMergeTool } from '../git/mergeTool';
 import { bisectRange, runBisect, type BisectState, type TestAt } from '../git/bisect';
@@ -3275,6 +3275,47 @@ export function createServer(opts: ServerOptions): StudioServer {
         await removeCheckout(opts.repoRoot, gitDirOf(opts.repoRoot), id);
         return { ok: true };
     });
+    // Everything a review (or fixing its comments) needs in one call: each changed file's diff, the framework's
+    // standards check on the pull request's version, and the review threads.
+    app.get('/api/ado/prs/:repo/:id/review-context', async (req) => {
+        const q = req.query as Record<string, string>;
+        const { repo, id } = prParams(req);
+        const { pr, env } = await prsFor(q, req.query);
+        const d = await pr.detail(repo, id);
+        const src = await fetchPrSource(opts.repoRoot, { id, repository: d.repository.name, sourceBranch: d.source, targetBranch: d.target });
+        const target = src.target ?? (d.commits.target && /^[0-9a-f]{40}$/i.test(d.commits.target) ? d.commits.target : null);
+        const show = async (rev: string | null, p: string) => { if (!rev) return null; const r = await runGit(['show', `${rev}:${p}`], { cwd: opts.repoRoot, allowFailure: true, maxOutputBytes: 2 * 1024 * 1024 }); return r.code === 0 ? r.stdout : null; };
+        const files: Array<{ path: string; change: string; diff?: string; note?: string }> = [];
+        let budget = 400_000;
+        for (const c of d.changes.slice(0, 150)) {
+            let diff = '';
+            if (target && budget > 0) { try { diff = await prFileDiff(opts.repoRoot, target, src.commit, c.path, c.originalPath); } catch { diff = ''; } }
+            const cut = diff.length > 40_000 ? `${diff.slice(0, 40_000)}\n… (the rest of this file's diff is left out: read the file)` : diff;
+            budget -= cut.length;
+            files.push({ path: c.path, change: c.changeType, ...(cut ? { diff: cut } : { note: budget <= 0 ? 'Diff left out (too many changes): read the file.' : 'No diff (binary, deleted, or the target could not be fetched).' }) });
+        }
+        // The standards check on the new version of the changed framework files, per project.
+        const projects = discover(opts.repoRoot).projects;
+        const byProject = new Map<string, Array<{ path: string; text: string }>>();
+        for (const c of d.changes.filter((x) => !/delete/i.test(x.changeType) && /\.(feature|ts|json|env)$/.test(x.path)).slice(0, 100)) {
+            const text = await show(src.commit, c.path);
+            if (text === null) continue;
+            const proj = projectOfFeature(c.path, projects) ?? projects[0];
+            if (!proj) continue;
+            byProject.set(proj, [...(byProject.get(proj) ?? []), { path: c.path, text }]);
+        }
+        const standards: Finding[] = [];
+        const befores = new Map<string, string | null>();
+        for (const [proj, fl] of byProject) {
+            for (const f of fl) befores.set(f.path, await show(target, f.path));
+            try {
+                const plan: ChangePlan = { title: `PR ${id}`, warnings: [], files: fl.map((f) => ({ path: f.path, kind: kindOfPath(f.path) as FileKind, text: f.text })) };
+                standards.push(...checkPlan(require('typescript') as typeof import('typescript'), plan, projectModel(proj, env), { secretValues: secretValues(), before: (p) => befores.get(p) ?? null, repoRoot: opts.repoRoot }));
+            } catch (e) { standards.push({ level: 'info', rule: 'not-checked', message: `The ${proj} files could not be checked: ${(e as Error).message}` }); }
+        }
+        const threads = d.threads.filter((t) => t.comments.some((c) => !c.system)).map((t) => ({ id: t.id, status: t.status, ...(t.file ? { file: t.file.replace(/^\//, '') } : {}), ...(t.line ? { line: t.line } : {}), comments: t.comments.filter((c) => !c.system).map((c) => ({ author: c.author, content: c.content.slice(0, 4000) })) }));
+        return { pr: { id, title: d.title, description: d.description.slice(0, 4000), source: d.source, target: d.target, author: d.author, commit: src.commit }, files, standards: standards.slice(0, 300), threads };
+    });
     app.get('/api/ado/prs/:repo/:id/diff', async (req) => {
         const q = req.query as Record<string, string>;
         return { diff: await prFileDiff(opts.repoRoot, hex(q.target, 'target'), hex(q.commit, 'commit'), str(q.path, 'path', { max: 1024 }), q.from ? str(q.from, 'from', { max: 1024 }) : undefined) };
@@ -6380,11 +6421,16 @@ export function createServer(opts: ServerOptions): StudioServer {
         agent: missionAgent,
         runTests: missionRunTests, runInfo: (id) => runner.get(id), notify: missionNotify, outputDirs: () => outputDirs(), log: (a, t, d) => log(a, t, d),
         browser: studioBrowser,
+        // A mission on a pull request's own branch (fixing its review comments) starts at the branch's head.
+        prSource: async (repository, prNumber) => {
+            const t = adoTarget({});
+            const d = await new PullRequests(adoClient(t.project, t.env)).detail(repository, prNumber);
+            if (d.status !== 'active') throw new Error(`pull request ${prNumber} is ${d.status}.`);
+            return fetchPrSource(opts.repoRoot, { id: prNumber, repository: d.repository.name, sourceBranch: d.source });
+        },
         // Written code is checked against the framework's standards before its tests run (what the Recorder applies).
         standards: (files, project, env) => {
-            const kind = (p: string): FileKind => p.endsWith('.feature') ? 'feature' : p.endsWith('.json') ? 'data' : p.endsWith('.env') ? 'config'
-                : isStepFile(path.basename(p)) ? 'steps' : /(^|\/)pages?\//.test(p) || /Page\.ts$/.test(p) ? 'page' : 'other';
-            const plan: ChangePlan = { title: 'Mission', warnings: [], files: files.map((f) => ({ path: f.path, kind: kind(f.path), text: f.text })) };
+            const plan: ChangePlan = { title: 'Mission', warnings: [], files: files.map((f) => ({ path: f.path, kind: kindOfPath(f.path) as FileKind, text: f.text })) };
             return checkPlan(require('typescript') as typeof import('typescript'), plan, projectModel(project, env), { secretValues: secretValues(), before: beforeOf, repoRoot: opts.repoRoot });
         },
         // A team member that explores gets a browser of its own (headless, the same network settings).
@@ -6511,6 +6557,68 @@ export function createServer(opts: ServerOptions): StudioServer {
             log('mission.publish', `Opened pull request ${r.id} from the mission ${m.title}`, { id: r.id });
             return r;
         } catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    // A code review's comments posted to the pull request, as the person chose them (and their vote, if any).
+    app.post('/api/missions/:id/review/post', async (req) => {
+        const b = body(req);
+        confirmed(b, 'posting the review comments to the pull request');
+        const m = missions.get(missionId(req))!;
+        const list = m.report?.comments ?? [];
+        if (!list.length) throw new BadRequest('This mission has no review comments.');
+        const repo = str(m.inputs.repository, 'repository', { max: 200 }), id = runIdParam(String(m.inputs.pr));
+        const pick = Array.isArray(b.comments) ? (b.comments as unknown[]).map((x) => Number(x)).filter((i) => Number.isInteger(i) && list[i]) : list.map((_c, i) => i);
+        const edits = (b.edits && typeof b.edits === 'object' ? b.edits : {}) as Record<string, unknown>;
+        const { pr } = await prsFor(b as Record<string, string>);
+        const SEV: Record<string, string> = { blocker: '🔴 Blocker', major: '🟠 Major', minor: '🟡 Minor', nit: '⚪ Nit' };
+        const posted: Array<{ index: number; thread: number }> = [];
+        const failed: Array<{ index: number; error: string }> = [];
+        for (const i of pick) {
+            const c = list[i];
+            if (c.posted) continue;
+            const message = typeof edits[String(i)] === 'string' && (edits[String(i)] as string).trim() ? String(edits[String(i)]).slice(0, 8000) : c.message;
+            const text = maskAll(`**${SEV[c.severity] ?? c.severity}**${c.category ? ` · ${c.category}` : ''}\n\n${message}${c.suggestion ? `\n\n**Suggestion**\n\n\`\`\`\n${c.suggestion}\n\`\`\`` : ''}\n\n_Review by the CS Test Studio code review agent, posted by ${opts.userName ?? 'a person'}._`);
+            try {
+                const thread = await pr.comment(repo, id, text, c.line ? { file: c.file, line: c.line } : undefined);
+                missions.commentPosted(m.id, i, thread, opts.userName ?? 'you');
+                posted.push({ index: i, thread });
+            } catch (e) { failed.push({ index: i, error: (e as Error).message }); }
+        }
+        if (typeof b.vote === 'number' && [10, 5, 0, -5, -10].includes(b.vote)) await pr.vote(repo, id, b.vote).catch((e: Error) => failed.push({ index: -1, error: `Vote: ${e.message}` }));
+        log('mission.review', `Posted ${posted.length} review comment(s) from the mission ${m.title} to pull request ${id}`, { pr: id });
+        return { posted, failed };
+    });
+    // A fixing mission's work: pushed to the pull request's own branch (only a fast-forward: never over someone's
+    // newer commits), then each thread's reply posted and the fixed ones resolved, as the person chose.
+    app.post('/api/missions/:id/review-fixes/apply', async (req) => {
+        const b = body(req);
+        confirmed(b, 'pushing the fixes to the pull request\'s branch and replying to its threads');
+        const m = missions.get(missionId(req))!;
+        if (!MISSION_FINISHED.includes(m.state) || !m.copy?.pr) throw new BadRequest('Only a finished mission that worked on a pull request\'s branch can do this.');
+        const prInfo = m.copy.pr;
+        const out: { pushed?: string; replies: Array<{ thread: number; resolved: boolean }>; failed: Array<{ thread?: number; error: string }> } = { replies: [], failed: [] };
+        if (b.push !== false && m.commit && !prInfo.pushed) {
+            // Fast-forward only: the branch must still be where the mission started (or the push is refused).
+            const push = await runGit(['push', prInfo.remote, `${m.commit}:refs/heads/${prInfo.sourceBranch}`], { cwd: opts.repoRoot, allowFailure: true });
+            if (push.code !== 0) throw new BadRequest(/non-fast-forward|fetch first|rejected/i.test(push.stderr) ? `${prInfo.sourceBranch} has new commits since the mission started: run the mission again on the current branch.` : `Could not push to ${prInfo.sourceBranch}: ${push.stderr.trim().split('\n').pop()}`);
+            missions.pushedToPr(m.id, m.commit, opts.userName ?? 'you');
+            out.pushed = m.commit;
+        }
+        const { pr } = await prsFor(b as Record<string, string>);
+        const want: Array<Record<string, unknown>> = Array.isArray(b.threads) ? (b.threads as Array<Record<string, unknown>>) : (m.report?.threads ?? []).map((t) => ({ thread: t.thread }));
+        for (const w of want) {
+            const t = m.report?.threads?.find((x) => x.thread === Number(w.thread));
+            if (!t || t.posted) continue;
+            const reply = typeof w.reply === 'string' && w.reply.trim() ? w.reply.slice(0, 8000) : t.reply;
+            const resolve = w.resolve === undefined ? t.fixed : w.resolve === true;
+            try {
+                if (reply.trim()) await pr.reply(prInfo.repository, prInfo.id, t.thread, maskAll(`${reply}\n\n_Fixed by the CS Test Studio review-fix agent${out.pushed || prInfo.pushed ? ` in ${(out.pushed ?? prInfo.pushed!.commit).slice(0, 8)}` : ''}, posted by ${opts.userName ?? 'a person'}._`));
+                if (resolve) await pr.setThread(prInfo.repository, prInfo.id, t.thread, 'fixed');
+                missions.threadAnswered(m.id, t.thread, resolve, opts.userName ?? 'you');
+                out.replies.push({ thread: t.thread, resolved: resolve });
+            } catch (e) { out.failed.push({ thread: t.thread, error: (e as Error).message }); }
+        }
+        log('mission.review-fixes', `Applied the review fixes of the mission ${m.title} to pull request ${prInfo.id}${out.pushed ? ` (pushed ${out.pushed.slice(0, 8)})` : ''}; ${out.replies.length} thread(s) answered`, { pr: prInfo.id });
+        return out;
     });
     // Team memory: notes agents read every time; agents propose, people accept.
     const memoryFile = () => path.join(opts.repoRoot, TEAM_MEMORY_FILE);

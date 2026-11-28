@@ -249,6 +249,21 @@ function PrView({ repo, id, tab, fileArg, onChanged }: { repo: string; id: numbe
     }, [d, load]);
     const [posting, setPosting] = React.useState<string | null>(null);
     const [askVote, setAskVote] = React.useState(false);
+    /** The code review agent, or the agent that fixes the review comments (a mission; its result opens under Missions). */
+    const startAgent = async (which: 'review' | 'fix') => {
+        if (!d) return;
+        try {
+            let inputs: Record<string, string> = { repository: d.repository.name, pr: String(id) };
+            if (which === 'fix') {
+                const t = loadRunTarget();
+                if (!t?.project || !t.env) { message.warning('Choose a project and environment on Run tests first: the fixes are tested there.'); return; }
+                inputs = { ...inputs, project: t.project, env: t.env };
+            }
+            const m = await api.missionStart(which === 'review' ? 'code-review' : 'fix-review', inputs, 'autonomous', {}, true);
+            message.success(which === 'review' ? 'The code review agent started: its comments open under Missions' : 'The review-fix agent started on the pull request\'s branch');
+            navigate(['missions', m.id]);
+        } catch (e) { message.error(errText(e)); }
+    };
     const [completing, setCompleting] = React.useState<'complete' | 'auto-complete' | null>(null);
 
     const finish = (action: 'cancel-auto-complete' | 'abandon' | 'reactivate') => modal.confirm({
@@ -287,6 +302,12 @@ function PrView({ repo, id, tab, fileArg, onChanged }: { repo: string; id: numbe
                         <Button type="primary">Vote <DownOutlined /></Button>
                     </Dropdown>
                     {lastRun && <Button icon={<CommentOutlined />} onClick={() => setPosting(lastRun.id)}>Post latest results</Button>}
+                    {d.status === 'active' && <Dropdown trigger={['click']} menu={{ items: [
+                        { key: 'review', label: <Tooltip title="Reviews every change like a senior reviewer (correctness, the framework's standards, test quality, security). Reads only: you choose which comments to post." placement="left">Review the code</Tooltip> },
+                        { key: 'fix', label: <Tooltip title="Works on this pull request's branch: addresses every open review comment, runs the affected tests, drafts a reply per thread. You check it, then push and reply." placement="left">Fix the review comments</Tooltip>, disabled: !d.threads.some((t) => t.status === 'active' && t.comments.some((c) => !c.system)) },
+                    ], onClick: ({ key }) => void startAgent(key as 'review' | 'fix') }}>
+                        <Button icon={<ExperimentOutlined />}>Agents <DownOutlined /></Button>
+                    </Dropdown>}
                     {d.status === 'active' && <Dropdown.Button trigger={['click']} disabled={d.isDraft} onClick={() => setCompleting('complete')} menu={{
                         items: [d.autoComplete ? { key: 'cancel-auto-complete', label: 'Cancel auto-complete' } : { key: 'auto-complete', label: 'Set auto-complete…' }, { type: 'divider' }, { key: 'abandon', label: 'Abandon', danger: true }],
                         onClick: ({ key }) => key === 'auto-complete' ? setCompleting('auto-complete') : finish(key as 'cancel-auto-complete' | 'abandon'),

@@ -110,6 +110,27 @@ export async function checkoutPr(repoRoot: string, gitDir: string, o: { id: numb
 }
 
 /**
+ * A pull request's source branch fetched (its head commit), for work on the branch itself (fixing its review
+ * comments): the remote it is on and the commit.
+ */
+export async function fetchPrSource(repoRoot: string, o: { id: number; repository: string; sourceBranch: string; targetBranch?: string }): Promise<{ remote: string; commit: string; sourceBranch: string; target?: string }> {
+    const remote = remoteForRepository(await remotes(repoRoot), o.repository);
+    if (!remote) throw new UserError(`This project's Git remote is not the pull request's repository (${o.repository}). Open the Studio in a clone of ${o.repository}.`);
+    if (!/^[\w./-]{1,250}$/.test(o.sourceBranch) || o.sourceBranch.includes('..')) throw new UserError('Invalid source branch.');
+    const ref = `refs/cs-studio/pr/${o.id}/source`;
+    const r = await git(repoRoot, ['fetch', '--no-tags', '--', remote, `+refs/heads/${o.sourceBranch}:${ref}`], true);
+    if (r.code !== 0) throw new UserError(`Could not get the branch ${o.sourceBranch} from ${remote}: ${r.stderr.trim().split('\n').pop()}`);
+    const commit = (await git(repoRoot, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])).stdout.trim();
+    // The target branch too (the diff of each file is against it).
+    let target: string | undefined;
+    if (o.targetBranch && /^[\w./-]{1,250}$/.test(o.targetBranch) && !o.targetBranch.includes('..')) {
+        const tref = `refs/cs-studio/pr/${o.id}/target`;
+        if ((await git(repoRoot, ['fetch', '--no-tags', '--', remote, `+refs/heads/${o.targetBranch}:${tref}`], true)).code === 0) target = (await git(repoRoot, ['rev-parse', '--verify', '-q', `${tref}^{commit}`])).stdout.trim() || undefined;
+    }
+    return { remote, commit, sourceBranch: o.sourceBranch, ...(target ? { target } : {}) };
+}
+
+/**
  * Make a checkout next to the project usable for test runs: the project's installed packages linked (a junction on
  * Windows) and the local configuration that is not in Git copied over.
  */

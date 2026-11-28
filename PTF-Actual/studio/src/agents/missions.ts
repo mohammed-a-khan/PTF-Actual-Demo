@@ -44,7 +44,12 @@ export interface MissionReport {
     verify?: { features?: string[]; scenarios?: string[]; tags?: string };
     /** Defects in the application, for the person to raise. */
     bugs?: Array<{ title: string; detail: string; filed?: { id: number; url: string; by: string; at: string } }>;
+    /** A code review's comments (each on a file and line of the pull request): posted only when the person chooses. */
+    comments?: ReviewComment[];
+    /** Review threads a fixing mission worked on: fixed or not, and the reply to post (after the person approves). */
+    threads?: Array<{ thread: number; fixed: boolean; reply: string; posted?: { at: string; by: string; resolved: boolean } }>;
 }
+export interface ReviewComment { file: string; line?: number; severity: 'blocker' | 'major' | 'minor' | 'nit'; category?: string; message: string; suggestion?: string; posted?: { thread: number; at: string; by: string } }
 
 /** The proof the Studio runs: tests in the mission's copy, or the report alone (read-only missions). */
 export type VerifyPlan = { kind: 'tests'; request: RunRequest; repeat: number; why: string } | { kind: 'report'; why: string } | { kind: 'fail'; why: string };
@@ -69,6 +74,8 @@ export interface MissionTemplate {
     team?: string[];
     /** An exploratory session: findings are logged with explore_note; the report needs the screens covered. */
     explore?: boolean;
+    /** Works on a pull request's own branch (inputs repository and pr): its copy starts at the branch's head. */
+    prBranch?: boolean;
 }
 
 const P: MissionInput = { key: 'project', label: 'Project', required: true, kind: 'project' };
@@ -186,6 +193,35 @@ Report: summary = the overview; findings = one per story or criterion without co
 3. If you can run the impacted tests (studio_call POST /api/ado/prs/.../run, the person approves), do and include the result.
 Report: summary = the review as you would post it (Markdown); findings = each gap or risk. Do not post anything.`,
         verify: () => ({ kind: 'report', why: 'A read-only mission: the review is the result.' }),
+    },
+    {
+        key: 'code-review', title: 'Review a pull request\'s code',
+        about: 'Reviews every change of a pull request (code, tests, configuration) like a senior reviewer: correctness, the framework\'s standards, test quality, security, readability. Each comment is on a file and line with a suggested fix. Reads only: you choose which comments to post to the pull request.',
+        inputs: [{ key: 'repository', label: 'Repository', required: true }, { key: 'pr', label: 'Pull request number', required: true, kind: 'number' }],
+        writes: false, budget: { minutes: 40, modelCalls: 120, attempts: 2 },
+        goal: (c) => `Goal: a code review of pull request ${c.inputs.pr} in ${c.inputs.repository}, comment by comment.
+1. Get everything in one call: studio_call GET /api/ado/prs/${encodeURIComponent(c.inputs.repository)}/${c.inputs.pr}/review-context: every changed file with its diff, the framework's standards check on the new version (standards), and the review threads (do not repeat a point an open thread already makes). Read a whole file (studio_call GET /api/file) when the diff is not enough.
+2. Review every change. Look for: bugs and wrong logic; the framework's standards (page objects with @CSGetElement elements and descriptions, no raw page.locator/getByRole, steps reused instead of near-duplicates, Scenario Outlines with JSON data and runFlag, no hard-coded addresses, passwords or fixed waits); test quality (each check really checks something, no flaky waits, scenarios independent, negative cases where the story needs them); security (secrets, injection); naming and readability; anything that will break other tests. Keep the standards findings that are real problems; drop noise.
+3. Each comment: file (repository path), line (in the new version of the file), severity (blocker: must fix before merging; major; minor; nit), category, message (what is wrong and why, in one or two sentences), suggestion (the corrected code or text when you can give it).
+4. Report with mission_report: comments; summary = your overall verdict (approve, approve with suggestions, or changes needed) and the two or three most important points. Do not post anything: the person chooses what to post.`,
+        verify: (_c, r) => (r.comments?.length || /approve/i.test(r.summary) ? { kind: 'report', why: 'A read-only mission: the review is the result.' } : { kind: 'fail', why: 'Report the review: its comments (file, line, severity, message), or an approval in the summary when there is nothing to comment.' }),
+    },
+    {
+        key: 'fix-review', title: 'Fix a pull request\'s review comments',
+        about: 'Works on the pull request\'s own branch: addresses every open review comment (from people or the code review agent), keeps to the framework\'s standards, runs the affected tests, and drafts a reply for each thread. You check the changes, then push them to the branch and post the replies.',
+        inputs: [{ key: 'repository', label: 'Repository', required: true }, { key: 'pr', label: 'Pull request number', required: true, kind: 'number' }, P, E],
+        writes: true, prBranch: true, budget: { minutes: 60, modelCalls: 200, attempts: 3 },
+        goal: (c) => `Goal: every open review comment on pull request ${c.inputs.pr} in ${c.inputs.repository} is addressed, on the pull request's own branch (your copy starts at its head).
+1. Read the comments: studio_call GET /api/ado/prs/${encodeURIComponent(c.inputs.repository)}/${c.inputs.pr}/review-context (threads: id, status, file, line, comments; and the changed files with their diffs). Work on the active threads.
+2. For each one, change the code in your copy to address it, the way the reviewer asked or better. If a comment is wrong, unclear, or needs the author's decision, do not change code for it: explain why in its reply.
+3. Keep to the framework's standards (the Studio checks your changes before it runs the tests). Run the features your changes affect with tests_run (project ${c.inputs.project}, environment ${c.inputs.env}) until they pass.
+4. Report with mission_report: threads = every thread you worked on (thread id, fixed true/false, reply: what you changed, or why not, in a sentence or two, as a reply to the reviewer); verify.features = the feature files that prove the changes. Do not push or post anything: the person checks your changes, then pushes them and posts the replies.`,
+        verify: (c, r) => {
+            const features = [...new Set([...c.changedFiles.filter((f) => f.endsWith('.feature')), ...(r.verify?.features ?? [])])];
+            if (!r.threads?.length) return { kind: 'fail', why: 'Report each thread you worked on (threads: thread id, fixed, reply).' };
+            if (!features.length) return c.changedFiles.length ? { kind: 'fail', why: 'Name the feature files that prove your changes (verify.features).' } : { kind: 'report', why: 'No code was changed: the replies explain each thread.' };
+            return { kind: 'tests', request: { project: c.inputs.project, env: c.inputs.env, features, headless: true }, repeat: 1, why: `The ${features.length} feature(s) the fixes affect run in the copy of the pull request's branch.` };
+        },
     },
 ];
 
@@ -313,7 +349,7 @@ export interface MissionRun {
     budget: Budget; used: { activeMs: number; modelCalls: number; inputTokens: number; outputTokens: number; cost: number; attempts: number };
     session?: string;
     /** The mission's copy: folder relative to the repository, its branch, the commit it started from. */
-    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean };
+    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } };
     commit?: string;
     changes: Array<{ path: string; status: string }>;
     timeline: Array<{ at: string; text: string; kind: 'phase' | 'note' | 'tool' | 'verify' | 'ask' | 'error' | 'team'; refused?: boolean }>;
@@ -327,7 +363,7 @@ export interface MissionRun {
     report?: MissionReport;
     verifications: Verification[];
     memory: Array<{ id: string; note: string; state: 'proposed' | 'accepted' | 'dismissed' }>;
-    result?: { kind: 'applied' | 'pr' | 'discarded'; at: string; detail?: string };
+    result?: { kind: 'applied' | 'pr' | 'discarded' | 'pushed'; at: string; detail?: string };
 }
 
 export type ExploreKind = 'covered' | 'bug' | 'risk' | 'question' | 'idea';
@@ -370,6 +406,8 @@ export interface MissionDeps {
     browser?: Pick<StudioBrowser, 'screenshot' | 'pageNow'>;
     /** A browser of its own for a team member that explores (closed when its task ends). */
     newBrowser?: () => StudioBrowser;
+    /** A pull request's source branch fetched: the copy of a mission that works on the pull request starts there. */
+    prSource?: (repository: string, pr: number) => Promise<{ commit: string; remote: string; sourceBranch: string }>;
     /** The framework's standards check on files written in the mission's copy (as the Recorder and generators apply it). */
     standards?: (files: Array<{ path: string; text: string }>, project: string, env: string) => StandardsFinding[];
 }
@@ -489,7 +527,15 @@ export class MissionEngine {
         const live = this.live.get(m.id)!;
         const t = live.template;
         if (t.writes) {
-            const base = (await runGit(['rev-parse', 'HEAD'], { cwd: this.d.repoRoot })).stdout.trim();
+            let base = (await runGit(['rev-parse', 'HEAD'], { cwd: this.d.repoRoot })).stdout.trim();
+            let pr: NonNullable<MissionRun['copy']>['pr'];
+            if (t.prBranch) {
+                if (!this.d.prSource) throw new Error('pull requests cannot be fetched here.');
+                const id = Number(m.inputs.pr);
+                const src = await this.d.prSource(m.inputs.repository, id);
+                base = src.commit;
+                pr = { repository: m.inputs.repository, id, sourceBranch: src.sourceBranch, remote: src.remote };
+            }
             const dirty = (await runGit(['status', '--porcelain', '--untracked-files=no'], { cwd: this.d.repoRoot })).stdout.trim().length > 0;
             const dir = missionDir(this.d.repoRoot, this.d.gitDir, m.id);
             const branch = `cs-studio/mission-${m.id}`;
@@ -498,8 +544,8 @@ export class MissionEngine {
             const r = await runGit(['worktree', 'add', '-b', branch, dir, base], { cwd: this.d.repoRoot, allowFailure: true });
             if (r.code !== 0) throw new Error(`the mission's copy could not be made: ${r.stderr.trim().split('\n').pop()}`);
             const prep = await prepareCopy(this.d.repoRoot, dir);
-            m.copy = { rel: path.relative(this.d.repoRoot, dir).split(path.sep).join('/'), branch, base, ...(dirty ? { dirtyAtStart: true } : {}) };
-            this.note(m, `Working in its own copy on branch ${branch} (from ${base.slice(0, 8)}).${dirty ? ' Your working copy has changes not committed: the mission does not see them.' : ''}${prep.notes.length ? ` ${prep.notes.join(' ')}` : ''}`, 'phase');
+            m.copy = { rel: path.relative(this.d.repoRoot, dir).split(path.sep).join('/'), branch, base, ...(dirty && !pr ? { dirtyAtStart: true } : {}), ...(pr ? { pr } : {}) };
+            this.note(m, `Working in its own copy on branch ${branch} (from ${pr ? `the pull request's branch ${pr.sourceBranch}, ` : ''}${base.slice(0, 8)}).${dirty ? ' Your working copy has changes not committed: the mission does not see them.' : ''}${prep.notes.length ? ` ${prep.notes.join(' ')}` : ''}`, 'phase');
         }
         // No run given: the tests run first in the mission's copy, and their failures are the goal.
         let ranFirst: RunSummary | undefined;
@@ -737,6 +783,8 @@ export class MissionEngine {
                     findings: { type: 'array', items: obj({ scenario: { type: 'string' }, cause: { type: 'string', enum: ['test', 'product', 'environment', 'flaky', 'data', 'unknown'] }, detail: { type: 'string' }, fixed: { type: 'boolean' } }, ['detail']) },
                     verify: obj({ features: { type: 'array', items: { type: 'string' } }, scenarios: { type: 'array', items: { type: 'string' } }, tags: { type: 'string' } }),
                     bugs: { type: 'array', items: obj({ title: { type: 'string' }, detail: { type: 'string' } }, ['title', 'detail']) },
+                    comments: { type: 'array', description: 'A code review\'s comments: each on a file (repository path) and line of the pull request\'s new version.', items: obj({ file: { type: 'string' }, line: { type: 'number' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'nit'] }, category: { type: 'string' }, message: { type: 'string' }, suggestion: { type: 'string' } }, ['file', 'severity', 'message']) },
+                    threads: { type: 'array', description: 'For fixing review comments: each thread you worked on, whether you fixed it, and the reply to post on it.', items: obj({ thread: { type: 'number' }, fixed: { type: 'boolean' }, reply: { type: 'string' } }, ['thread', 'fixed', 'reply']) },
                 }, ['outcome', 'summary']),
                 handler: async (a: MissionReport) => {
                     if (!['done', 'partial', 'blocked'].includes(a.outcome)) return 'outcome: done, partial or blocked.';
@@ -761,7 +809,10 @@ export class MissionEngine {
                         if (claims) summary = `Nothing was changed (this mission only reads)${lastRunFailed ? ' and its last test run failed' : ''}. The agent reported: ${summary}`;
                     }
                     if (live0) live0.claimPending = undefined;
-                    m.report = { outcome: a.outcome, summary, ...(findings ? { findings } : {}), ...(a.verify ? { verify: a.verify } : {}), ...(Array.isArray(a.bugs) ? { bugs: a.bugs.slice(0, 50) } : {}) };
+                    const comments = Array.isArray(a.comments) ? a.comments.slice(0, 200).filter((c) => c && typeof c.file === 'string' && typeof c.message === 'string' && c.message.trim())
+                        .map((c) => ({ file: c.file.replace(/\\/g, '/').replace(/^\/+/, '').slice(0, 1024), ...(Number.isInteger(c.line) && c.line! > 0 ? { line: c.line } : {}), severity: (['blocker', 'major', 'minor', 'nit'] as const).includes(c.severity) ? c.severity : 'minor' as const, ...(c.category ? { category: String(c.category).slice(0, 60) } : {}), message: String(c.message).slice(0, 4000), ...(c.suggestion ? { suggestion: String(c.suggestion).slice(0, 4000) } : {}) })) : undefined;
+                    const threads = Array.isArray(a.threads) ? a.threads.slice(0, 200).filter((x) => x && Number.isInteger(x.thread) && x.thread > 0).map((x) => ({ thread: x.thread, fixed: x.fixed === true, reply: String(x.reply ?? '').slice(0, 4000) })) : undefined;
+                    m.report = { outcome: a.outcome, summary, ...(findings ? { findings } : {}), ...(a.verify ? { verify: a.verify } : {}), ...(Array.isArray(a.bugs) ? { bugs: a.bugs.slice(0, 50) } : {}), ...(comments?.length ? { comments } : {}), ...(threads?.length ? { threads } : {}) };
                     this.note(m, `Reported ${a.outcome}: ${short(m.report.summary, 300)}`, 'phase');
                     return a.outcome === 'blocked' ? 'Reported as blocked. Stop now.' : 'Reported. The Studio verifies it now in your copy: stop and wait; if it fails you will get the failures.';
                 },
@@ -1144,6 +1195,33 @@ export class MissionEngine {
         await this.removeCopy(m);
         this.note(m, `${by} brought the changes into the working copy.`, 'phase');
         return { files: m.changes.map((c) => c.path) };
+    }
+
+    /** A review comment of the report posted to the pull request (its thread). */
+    commentPosted(id: string, index: number, thread: number, by: string) {
+        const m = this.get(id);
+        const c = m?.report?.comments?.[index];
+        if (!m || !c) return;
+        c.posted = { thread, at: now(), by };
+        this.changed(m);
+    }
+
+    /** The fixes pushed to the pull request's own branch (fast-forward). */
+    pushedToPr(id: string, commit: string, by: string) {
+        const m = this.get(id);
+        if (!m?.copy?.pr) return;
+        m.copy.pr.pushed = { at: now(), by, commit };
+        m.result = { kind: 'pushed', at: now(), detail: `${m.copy.pr.sourceBranch} ${commit}` };
+        this.note(m, `${by} pushed the fixes to ${m.copy.pr.sourceBranch} (pull request ${m.copy.pr.id}).`, 'phase');
+    }
+
+    /** A thread's reply posted (and the thread resolved when it was fixed). */
+    threadAnswered(id: string, thread: number, resolved: boolean, by: string) {
+        const m = this.get(id);
+        const t = m?.report?.threads?.find((x) => x.thread === thread);
+        if (!m || !t) return;
+        t.posted = { at: now(), by, resolved };
+        this.changed(m);
     }
 
     /** After the branch was published as a pull request. */

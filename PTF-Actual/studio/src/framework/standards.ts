@@ -29,6 +29,12 @@ import type { ChangePlan, Finding } from './plan';
 export const SENSITIVE_KEY = /pass(word|code|phrase)?|pwd|secret|\bpin\b|otp|token|api.?key|ssn|card.?number|cvv|security.?code/i;
 const SAFE_VALUE = /^(ENCRYPTED:|\{env:|\{config:|<[^>]+>$|\$\{|__CS_ENCRYPT_\d+__$|\*+$)/;
 
+/** What kind of framework file a path is (for a plan of files to check). */
+export function kindOfPath(p: string): 'feature' | 'data' | 'config' | 'steps' | 'page' | 'other' {
+    return p.endsWith('.feature') ? 'feature' : p.endsWith('.json') ? 'data' : p.endsWith('.env') ? 'config'
+        : isStepFile(path.basename(p)) ? 'steps' : /(^|\/)pages?\//.test(p) || /Page\.ts$/.test(p) ? 'page' : 'other';
+}
+
 const RAW_GET_BY = /\bpage\s*\.\s*getBy(Role|Text|Label|Placeholder|TestId|AltText|Title)\s*\(/;
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
 const isComment = (l: string) => /^\s*(\/\/|\*|\/\*|#)/.test(l);

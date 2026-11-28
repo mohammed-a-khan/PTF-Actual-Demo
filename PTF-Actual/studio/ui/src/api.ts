@@ -134,17 +134,19 @@ export interface ExploreNoteDef { id: string; kind: 'covered' | 'bug' | 'risk' |
 export interface MissionDef {
     id: string; key: string; title: string; inputs: Record<string, string>; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; autonomy: 'supervised' | 'autonomous';
     createdAt: string; endedAt?: string; budget: MissionBudgetDef; used: MissionUsedDef; session?: string;
-    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean }; commit?: string; changes: Array<{ path: string; status: string }>;
+    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } }; commit?: string; changes: Array<{ path: string; status: string }>;
     timeline: Array<{ at: string; text: string; kind: string }>;
     approvals?: Array<{ id: string; title: string; detail: string; kind: string; who?: string }>;
     exploration?: { notes: ExploreNoteDef[] };
     team?: Array<{ id: string; member: string; name: string; task: string; session?: string; state: 'working' | 'done' | 'failed' | 'stopped'; answer?: string; startedAt: string; endedAt?: string; used?: { modelCalls: number; cost: number } }>;
     checkpoints: Array<{ id: string; kind: 'question' | 'plan'; question: string; content?: string; options?: string[]; at: string; answer?: string; answeredAt?: string; by?: string }>;
-    report?: { outcome: string; summary: string; findings?: Array<{ scenario?: string; cause?: string; detail: string; fixed?: boolean }>; verify?: { features?: string[]; scenarios?: string[]; tags?: string }; bugs?: Array<{ title: string; detail: string; filed?: { id: number; url: string; by: string; at: string } }> };
+    report?: { outcome: string; summary: string; findings?: Array<{ scenario?: string; cause?: string; detail: string; fixed?: boolean }>; verify?: { features?: string[]; scenarios?: string[]; tags?: string }; bugs?: Array<{ title: string; detail: string; filed?: { id: number; url: string; by: string; at: string } }>;
+        comments?: ReviewCommentDef[]; threads?: Array<{ thread: number; fixed: boolean; reply: string; posted?: { at: string; by: string; resolved: boolean } }> };
     verifications: Array<{ at: string; attempt: number; passed: boolean; why: string; runs: Array<{ id: string; state: string; passed?: number; failed?: number }>; failures: Array<{ name: string; error?: string }> }>;
     memory: Array<{ id: string; note: string; state: 'proposed' | 'accepted' | 'dismissed' }>;
     result?: { kind: string; at: string; detail?: string };
 }
+export interface ReviewCommentDef { file: string; line?: number; severity: 'blocker' | 'major' | 'minor' | 'nit'; category?: string; message: string; suggestion?: string; posted?: { thread: number; at: string; by: string } }
 export interface SecretUseDef { file: string; line?: number; key?: string; where: string; env?: string }
 export interface SecretUsageDef { secrets: Array<{ name: string; project?: string; env?: string; updatedAt: string; ageDays: number; rotate: boolean; uses: SecretUseDef[] }>; missing: Array<{ name: string; uses: SecretUseDef[] }>; rotateDays: number }
 export type KnowledgeKind = 'repo' | 'folder' | 'ado-wiki' | 'ado-workitems' | 'history' | 'url';
@@ -1177,6 +1179,10 @@ export const api = {
     missionDiff: (id: string) => request<string | undefined>('GET', `/api/missions/${encodeURIComponent(id)}/diff`),
     missionApply: (id: string) => request<{ files: string[] }>('POST', `/api/missions/${encodeURIComponent(id)}/apply`, { confirm: true }),
     missionDiscard: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/discard`, { confirm: true }),
+    /** Post a code review's comments (indexes; edited messages by index) and a vote to the pull request. */
+    missionReviewPost: (id: string, b: { comments: number[]; edits?: Record<string, string>; vote?: number }) => request<{ posted: Array<{ index: number; thread: number }>; failed: Array<{ index: number; error: string }> }>('POST', withPrProject(`/api/missions/${encodeURIComponent(id)}/review/post`), { ...b, confirm: true }),
+    /** Push a fixing mission's commit to the pull request's branch (fast-forward) and post its replies (resolving the fixed threads). */
+    missionReviewFixes: (id: string, b: { push: boolean; threads: Array<{ thread: number; reply?: string; resolve?: boolean }> }) => request<{ pushed?: string; replies: Array<{ thread: number; resolved: boolean }>; failed: Array<{ thread?: number; error: string }> }>('POST', withPrProject(`/api/missions/${encodeURIComponent(id)}/review-fixes/apply`), { ...b, confirm: true }),
     missionPublish: (id: string, b: { repository: string; target: string; title?: string; draft?: boolean }) => request<{ id: number; url: string }>('POST', withPrProject(`/api/missions/${encodeURIComponent(id)}/publish`), { ...b, confirm: true }),
     missionMemory: (id: string, note: string, accept: boolean) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/memory/${encodeURIComponent(note)}`, { accept }),
     teamNotes: () => request<{ file: string; text: string }>('GET', '/api/missions-memory'),

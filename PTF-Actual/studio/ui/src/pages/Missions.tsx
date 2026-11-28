@@ -4,6 +4,7 @@
  * pull request, or discard it. Team notes for agents and the team's triggers are here too.
  */
 import React from 'react';
+import { ReviewComments, ReviewThreads } from '../components/MissionReview';
 import { Alert, App, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, List, Modal, Popconfirm, Progress, Radio, Result, Row, Select, Space, Table, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
 import { AimOutlined, ArrowLeftOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, ExperimentOutlined, FileTextOutlined, PauseCircleOutlined, PullRequestOutlined, ReloadOutlined, TeamOutlined, HistoryOutlined, RocketOutlined, SafetyCertificateOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api, ApiError, ExploreNoteDef, MissionDef, MissionStateDef, MissionSummaryDef, MissionTemplateDef, RunInfo } from '../api';
@@ -325,6 +326,8 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
                             <Space direction="vertical" size={12} style={{ width: '100%' }}>
                                 {!m.report && !m.verifications.length ? <Empty description={finished ? 'No report.' : 'The agent is working on it.'} /> : null}
                                 {m.report && <Card size="small" title={`Report (${m.report.outcome})`}><Markdown text={m.report.summary} /></Card>}
+                                <ReviewComments key={`c-${m.id}`} m={m} finished={!!finished} onDone={() => { load(); onChanged(); }} />
+                                <ReviewThreads key={`t-${m.id}`} m={m} finished={!!finished} onDone={() => { load(); onChanged(); }} />
                                 {m.report?.findings?.length ? <Table size="small" pagination={false} rowKey={(_, i) => String(i)} dataSource={m.report.findings} columns={[
                                     { title: 'Scenario', dataIndex: 'scenario', width: 220, render: (x?: string) => x ?? '—' },
                                     { title: 'Cause', dataIndex: 'cause', width: 110, render: (x?: string) => (x ? <Tag color={x === 'product' ? 'red' : x === 'test' ? 'blue' : 'default'}>{x}</Tag> : null) },

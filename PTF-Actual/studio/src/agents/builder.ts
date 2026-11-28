@@ -226,6 +226,14 @@ export const AGENT_TEMPLATES: TeamAgent[] = [
         tools: ['knowledge', 'studio-read', 'tests', 'browser', 'files'], writes: true, verify: { kind: 'tests', tags: '{tags}' }, budget: { minutes: 45, modelCalls: 120, attempts: 2 },
         triggers: [{ on: 'schedule', cron: '0 2 * * 1-5', inputs: { project: '', env: '', tags: '@smoke' }, enabled: false }],
     },
+    {
+        id: 'code-reviewer', name: 'Code reviewer', mode: 'mission', description: 'Reviews every new or updated pull request like a senior reviewer. Its comments wait under Missions until you choose which to post.',
+        instructions: 'You review pull requests for a test automation team. Get the review context (studio_call GET /api/ado/prs/<repository>/<pr>/review-context: every changed file with its diff, the framework\'s standards check, the review threads). Review every change: bugs and wrong logic; the framework\'s standards (page objects with @CSGetElement elements, no raw page.locator/getByRole, reused steps, Scenario Outlines with JSON data and runFlag, no hard-coded addresses, passwords or fixed waits); test quality (each check checks something, no flaky waits, independent scenarios, negative cases); security; naming and readability. Report each comment with file, line in the new version, severity (blocker, major, minor, nit), category, message and a suggested fix (mission_report comments). Do not post anything.',
+        goal: 'A code review of pull request {pr} in {repository}, comment by comment.',
+        inputs: [{ key: 'repository', label: 'Repository', required: true }, { key: 'pr', label: 'Pull request number', required: true }],
+        tools: ['knowledge', 'studio-read', 'app-code'], writes: false, verify: { kind: 'report' }, budget: { minutes: 40, modelCalls: 120, attempts: 1 },
+        triggers: [{ on: 'pull-request', target: 'main', maxPerDay: 10, enabled: false }],
+    },
 ];
 
 /**

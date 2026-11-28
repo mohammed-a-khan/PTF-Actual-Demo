@@ -123,7 +123,7 @@ test('builder routes: list with templates and tool groups; save (policy models),
         const call = async (method: string, url: string, payload?: unknown) => { const r = await srv.app.inject({ method: method as never, url, headers: { authorization: 'Bearer tk' }, ...(payload ? { payload: payload as never } : {}) }); return { status: r.statusCode, json: (() => { try { return r.json(); } catch { return r.body; } })() as any }; }; // eslint-disable-line @typescript-eslint/no-explicit-any
         const v = (await call('GET', '/api/agent-builder')).json;
         assert.deepEqual(v.agents, []);
-        assert.deepEqual(v.templates.map((t: { id: string }) => t.id), ['test-reviewer', 'failure-analyst', 'story-to-tests', 'nightly-health']);
+        assert.deepEqual(v.templates.map((t: { id: string }) => t.id), ['test-reviewer', 'failure-analyst', 'story-to-tests', 'nightly-health', 'code-reviewer']);
         assert.ok(v.groups.some((g: { id: string }) => g.id === 'files'));
         assert.deepEqual(v.policyModels, ['gpt-mini']);
         assert.ok(v.reserved.includes('fix-failing'));

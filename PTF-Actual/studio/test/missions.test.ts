@@ -274,7 +274,7 @@ test('mission routes: templates, start with a fake agent, answer, memory accepte
         const srv = createServer({ repoRoot: dir, store, userName: 'Tester', token: 'tk', missionAgent: a.agent, missionRunTests: async () => ({ id: 'x', state: 'passed' }) });
         const call = async (method: string, url: string, payload?: unknown) => { const r = await srv.app.inject({ method: method as never, url, headers: { authorization: 'Bearer tk' }, ...(payload ? { payload: payload as never } : {}) }); return { status: r.statusCode, json: (() => { try { return r.json(); } catch { return r.body; } })() as any }; }; // eslint-disable-line @typescript-eslint/no-explicit-any
         const list = await call('GET', '/api/missions');
-        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'team-story', 'explore-app']);
+        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'code-review', 'fix-review', 'team-story', 'explore-app']);
         assert.equal((await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: {} })).status, 400);
         const st = await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: { project: 'shop', scope: 'sprint 12' } });
         assert.equal(st.status, 200, JSON.stringify(st.json));
@@ -530,5 +530,73 @@ test('written code that breaks the framework\'s standards goes back to the agent
         assert.match(m.verifications[1].standards?.[0].message ?? '', /45 \(fragile\)/, 'the linter\'s scores do not block; they are notes');
         const { missionMarkdown } = await import('../src/agents/missions');
         assert.match(missionMarkdown(m), /### Standards notes[\s\S]*PayPage\.ts:1` \(locator-lint\)/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('code review: comments on files and lines, cleaned up; read only; a review without comments needs a verdict; posting is recorded', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([
+            async ({ tool }) => { await tool('mission_report', { outcome: 'done', summary: 'Looks fine.' }); },
+            async ({ tool, text }) => {
+                assert.match(text, /verification failed[\s\S]*comments \(file, line, severity, message\)/i);
+                await tool('mission_report', { outcome: 'done', summary: 'Changes needed.', comments: [
+                    { file: '\\test\\shop\\pages\\PayPage.ts', line: 12, severity: 'blocker', category: 'framework', message: 'Raw page.locator: use a @CSGetElement element.', suggestion: '@CSGetElement({ role: "button[name=Pay]" })' },
+                    { file: 'test/shop/features/pay.feature', line: 0, severity: 'whatever', message: 'Add a negative case.' },
+                    { file: 'x', severity: 'nit', message: '   ' },
+                ] });
+            },
+        ]);
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 50, runInfo: () => undefined, runTests: async () => { throw new Error('no runs'); } });
+        const m = await e.start('code-review', { repository: 'shop-tests', pr: '7' });
+        await until(() => m.state === 'succeeded');
+        assert.equal(m.copy, undefined, 'reads only: no copy');
+        assert.deepEqual(m.report!.comments, [
+            { file: 'test/shop/pages/PayPage.ts', line: 12, severity: 'blocker', category: 'framework', message: 'Raw page.locator: use a @CSGetElement element.', suggestion: '@CSGetElement({ role: "button[name=Pay]" })' },
+            { file: 'test/shop/features/pay.feature', severity: 'minor', message: 'Add a negative case.' },
+        ], 'paths normalised, a bad line and severity fixed, an empty comment dropped');
+        e.commentPosted(m.id, 0, 301, 'Tester');
+        assert.equal(m.report!.comments![0].posted!.thread, 301);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('fixing review comments: the copy starts at the pull request\'s branch; threads reported; the affected features run; pushing is recorded', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        // The pull request's branch: one commit ahead of main with the reviewed page.
+        await runGit(['checkout', '-q', '-b', 'feature/pay'], { cwd: dir });
+        fs.mkdirSync(path.join(dir, 'test/shop/pages'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'test/shop/pages/PayPage.ts'), 'await this.page.locator(".pay").click();\n');
+        await runGit(['add', '-A'], { cwd: dir }); await runGit(['commit', '-q', '-m', 'pay page'], { cwd: dir });
+        const head = (await runGit(['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+        await runGit(['checkout', '-q', 'main'], { cwd: dir });
+        const ran: string[][] = [];
+        const a = fakeAgent([
+            async ({ tool, dir: wd }) => {
+                assert.equal(fs.readFileSync(path.join(wd, 'test/shop/pages/PayPage.ts'), 'utf8').includes('page.locator'), true, 'the copy has the pull request\'s code');
+                fs.writeFileSync(path.join(wd, 'test/shop/pages/PayPage.ts'), 'await this.payButton.click();\n');
+                fs.writeFileSync(path.join(wd, 'test/shop/features/pay.feature'), 'Feature: Pay\n');
+                await tool('mission_report', { outcome: 'done', summary: 'Fixed.', threads: [{ thread: 11, fixed: true, reply: 'Now a @CSGetElement element.' }, { thread: 12, fixed: false, reply: 'Kept: the author chose this name.' }, { thread: -1, fixed: true, reply: 'x' }], verify: { features: ['test/shop/features/pay.feature'] } });
+            },
+        ]);
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 50, runInfo: () => undefined,
+            prSource: async (r, id) => { assert.deepEqual([r, id], ['shop-tests', 7]); return { commit: head, remote: 'origin', sourceBranch: 'feature/pay' }; },
+            runTests: async (req) => { ran.push(req.features ?? []); return { id: 'r1', state: 'passed', summary: summary([['Pay', 'passed']]) }; } });
+        const m = await e.start('fix-review', { repository: 'shop-tests', pr: '7', project: 'shop', env: 'qa' });
+        await until(() => m.state === 'succeeded');
+        assert.equal(m.copy!.base, head, 'the copy started at the pull request\'s head, not at main');
+        assert.deepEqual(m.copy!.pr, { repository: 'shop-tests', id: 7, sourceBranch: 'feature/pay', remote: 'origin' });
+        assert.deepEqual(m.report!.threads, [{ thread: 11, fixed: true, reply: 'Now a @CSGetElement element.' }, { thread: 12, fixed: false, reply: 'Kept: the author chose this name.' }]);
+        assert.deepEqual(ran, [['test/shop/features/pay.feature']]);
+        assert.ok(m.commit, 'the fixes are committed on the mission\'s branch');
+        assert.equal((await runGit(['rev-parse', `${m.commit}^`], { cwd: dir })).stdout.trim(), head, 'one commit on top of the pull request\'s head (a fast-forward for its branch)');
+        e.pushedToPr(m.id, m.commit!, 'Tester'); e.threadAnswered(m.id, 11, true, 'Tester');
+        assert.equal(m.result!.kind, 'pushed'); assert.equal(m.report!.threads![0].posted!.resolved, true);
+        // Without the pull request's branch available, the mission does not start.
+        fs.mkdirSync(path.join(tmp, 'g2'), { recursive: true });
+        const e2 = new MissionEngine({ repoRoot: dir, gitDir: path.join(tmp, 'g2'), agent: fakeAgent([]).agent, log: () => undefined, tickMs: 50, runInfo: () => undefined, runTests: async () => ({ id: 'x', state: 'passed' }) });
+        const m2 = await e2.start('fix-review', { repository: 'shop-tests', pr: '7', project: 'shop', env: 'qa' });
+        await until(() => m2.state === 'failed');
+        assert.match(m2.reason!, /pull requests cannot be fetched/);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
