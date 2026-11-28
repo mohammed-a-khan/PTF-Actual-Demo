@@ -190,7 +190,10 @@ export function adoSettingsFor(repoRoot: string, store: SecretStore, storeProjec
         return { orgUrl, project: adoProject, pat: '', bearer, apiVersion: get('ADO_API_VERSION')?.value };
     }
     const patName = personal.adoPatSecret;
-    const pat = store.resolve(patName, { project: storeProject, env }) ?? '';
+    // The secret store first; then the environment (a pipeline passes the token as a secret variable, as it does for the framework).
+    let stored: string | undefined;
+    try { stored = store.resolve(patName, { project: storeProject, env }) ?? undefined; } catch { stored = undefined; }
+    const pat = stored || (processEnv[patName] ?? '').trim();
     if (!pat) {
         const patEntry = get('ADO_PAT');
         const legacy = patEntry && patEntry.from.source.startsWith('config/') && /^ENCRYPTED:/.test(patEntry.from.raw);
@@ -200,7 +203,6 @@ export function adoSettingsFor(repoRoot: string, store: SecretStore, storeProjec
     }
     // The Studio's own connection (proxy, certificates) comes from Settings → Network, not from the
     // framework's ADO_PROXY_* (those apply to the framework's own ADO publishing during test runs).
-    void processEnv;
     return { orgUrl, project: adoProject, pat, apiVersion: get('ADO_API_VERSION')?.value };
 }
 

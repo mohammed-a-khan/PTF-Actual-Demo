@@ -57,6 +57,15 @@ test('ADO settings come from framework config; PAT from the store', () => {
     assert.equal((withEnvProxy as { connection?: unknown }).connection, undefined);
 });
 
+test('in a pipeline, the token can come from the environment (the store wins when it has one)', () => {
+    assert.equal(adoSettingsFor(repo, store, 'repo', 'orders', 'SIT', { ADO_PAT: 'from-env' }).pat, 'pat-value-123', 'the store first');
+    const empty = { resolve: () => null } as unknown as typeof store;
+    assert.equal(adoSettingsFor(repo, empty, 'repo', 'orders', 'SIT', { ADO_PAT: ' from-env ' }).pat, 'from-env');
+    const broken = { resolve: () => { throw new Error('no store'); } } as unknown as typeof store;
+    assert.equal(adoSettingsFor(repo, broken, 'repo', 'orders', 'SIT', { ADO_PAT: 'from-env' }).pat, 'from-env', 'no store on a build agent');
+    assert.throws(() => adoSettingsFor(repo, empty, 'repo', 'orders', 'SIT', {}), /Save your Azure DevOps personal access token/);
+});
+
 function fakeAdo(groups: any[]) {
     const calls: AdoRequest[] = [];
     let nextId = 100;
