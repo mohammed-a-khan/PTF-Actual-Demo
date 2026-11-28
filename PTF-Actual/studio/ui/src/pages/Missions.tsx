@@ -341,7 +341,8 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
                                     <List size="small" dataSource={m.verifications} renderItem={(x) => (
                                         <List.Item><Space direction="vertical" size={2} style={{ width: '100%' }}>
                                             <Space>{x.passed ? <CheckCircleFilled style={{ color: '#2e7d32' }} /> : <CloseCircleFilled style={{ color: '#c62828' }} />}<Typography.Text>Attempt {x.attempt}: {x.why}</Typography.Text></Space>
-                                            {x.runs.length > 0 && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{x.runs.map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join(' · ')}</Typography.Text>}
+                                            {x.runs.length > 0 && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{x.runs.map((r) => `${r.regression ? 'what the changes reach' : 'run'} ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join(' · ')}</Typography.Text>}
+                                            {(x.notes ?? []).map((n, i) => <Typography.Text key={`n${i}`} type="warning" style={{ fontSize: 12 }}>{n}</Typography.Text>)}
                                             {x.failures.map((f, i) => <Typography.Text key={i} type="danger" style={{ fontSize: 12 }}>{f.name}{f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}</Typography.Text>)}
                                         </Space></List.Item>
                                     )} />

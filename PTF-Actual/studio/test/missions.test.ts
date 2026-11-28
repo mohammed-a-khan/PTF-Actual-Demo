@@ -614,3 +614,47 @@ test('automate-testcase: the goal reads the test case and keeps its expected res
     if (v.kind === 'tests') { assert.deepEqual(v.request.features, ['test/shop/features/logout.feature']); assert.equal(v.request.tags, '@TestCaseId:1315'); }
     assert.equal(t.verify({ ...c, changedFiles: ['test/shop/steps/x.ts'] }, { outcome: 'done', summary: '' } as never).kind, 'fail');
 });
+
+test('the proof also runs what the changes reach: a scenario they break fails the mission; one failing before too does not', async () => {
+    for (const failingBefore of [false, true]) {
+        const { tmp, dir, gitDir } = await repo();
+        try {
+            const ran: Array<{ req: RunRequest; workdir?: string }> = [];
+            const a = fakeAgent([
+                async ({ tool, dir: wd }) => {
+                    fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:1315\n  Scenario: Sign out\n');
+                    fs.mkdirSync(path.join(wd, 'test/shop/steps'), { recursive: true });
+                    fs.writeFileSync(path.join(wd, 'test/shop/steps/session.steps.ts'), '// changed\n');
+                    await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+                },
+            ]);
+            const e = new MissionEngine({
+                repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+                impacted: (_copy, changes, project) => { assert.equal(project, 'shop'); assert.ok(changes.some((c) => c.path === 'test/shop/steps/session.steps.ts')); return ['test/shop/features/logout.feature', 'test/shop/features/login.feature']; },
+                runTests: async (req, workdir) => {
+                    ran.push({ req, workdir });
+                    if (req.features?.includes('test/shop/features/login.feature')) {
+                        const ok = !workdir && !failingBefore; // on the unchanged working copy
+                        return { id: `r${ran.length}`, state: ok ? 'passed' : 'failed', summary: summary([['Sign in', ok ? 'passed' : 'failed', ok ? undefined : 'Locator #menu not found']]) };
+                    }
+                    return { id: `r${ran.length}`, state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                },
+            });
+            const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '1315' });
+            await until(() => m.verifications.length > 0 && m.state !== 'verifying');
+            const v = m.verifications[0];
+            assert.deepEqual(ran[1].req.features, ['test/shop/features/login.feature'], 'the reached feature, not the proof again');
+            assert.equal(ran[1].workdir, m.copy!.rel);
+            assert.equal(ran[2].workdir, undefined, 'the failure is tried on the unchanged working copy');
+            assert.deepEqual(ran[2].req.scenarios, ['Sign in']);
+            if (failingBefore) {
+                assert.equal(v.passed, true);
+                assert.match(v.notes!.join(' '), /Already failing before the mission's changes.*Sign in/);
+            } else {
+                assert.equal(v.passed, false);
+                assert.match(v.why, /broke 1 scenario/);
+                assert.equal(v.failures[0].name, 'Sign in (broken by the changes)');
+            }
+        } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    }
+});

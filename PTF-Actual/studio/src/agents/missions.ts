@@ -151,7 +151,7 @@ Report with verify.features = the feature files you wrote.`,
         writes: true, budget: { minutes: 75, modelCalls: 220, attempts: 3 },
         goal: (c) => `Goal: Azure DevOps test case ${c.inputs.testCase} is automated in project ${c.inputs.project}, environment ${c.inputs.env}, by one scenario that does what its steps say, and that scenario passes.
 1. Read the test case: studio_call GET /api/ado/workitems/${c.inputs.testCase} (its steps with expected results, its parameters and their rows, the story it tests). A test case with parameters becomes a Scenario Outline whose rows are its parameter rows, in a JSON data file with runFlag.
-2. Read the project's features, steps and pages first. Each test step becomes Gherkin steps that match existing step definitions wherever one fits; each expected result becomes a Then step that really checks it (never drop or weaken an expected result). Write new steps and page elements only where nothing fits, to the framework's standards (page objects with @CSGetElement and descriptions, no raw locators, no fixed waits, no hard-coded addresses or passwords).
+2. Read the project's features, steps and pages first. Each test step becomes Gherkin steps that match existing step definitions wherever one fits; each expected result becomes a Then step that really checks it (never drop or weaken an expected result). Write new steps, page methods and elements only where nothing fits (add new ones; never change what an existing step or page method does: other scenarios use them), to the framework's standards (page objects with @CSGetElement and descriptions, no raw locators, no fixed waits, no hard-coded addresses or passwords).
 3. Put the scenario in the feature of the same area (or a new feature) and tag it @TestCaseId:${c.inputs.testCase}. Keep the test case's order of steps; if a step cannot be automated (a manual judgement, an outside system), say so in findings instead of faking it.
 4. Explore the screens in the Studio browser for locators and data (application: ${c.inputs.url || `the BASE_URL of ${c.inputs.env}`}). Run the scenario with tests_run until it passes; run it once more.
 Report with verify.features = the feature file with the scenario, and findings for every test step you could not automate as written. Do not change the test case in Azure DevOps.`,
@@ -349,7 +349,9 @@ export const FINISHED: MissionState[] = ['succeeded', 'partial', 'failed', 'bloc
 
 export interface Verification { at: string; attempt: number; passed: boolean; why: string;
     /** Accepted on the report alone (a mission that only reads): nothing was run to verify it. */
-    reportOnly?: boolean; runs: Array<{ id: string; state: string; passed?: number; failed?: number }>; failures: Array<{ name: string; error?: string }>;
+    reportOnly?: boolean; runs: Array<{ id: string; state: string; passed?: number; failed?: number; /** The run of the other features the changes reach. */ regression?: boolean }>; failures: Array<{ name: string; error?: string }>;
+    /** What the reviewer should know (e.g. scenarios that failed before the mission too). */
+    notes?: string[];
     /** The framework's standards on the changed files: what did not block (notes for the review). */
     standards?: StandardsFinding[] }
 export interface StandardsFinding { level: 'error' | 'warning' | 'info'; rule: string; file?: string; line?: number; message: string }
@@ -427,6 +429,8 @@ export interface MissionDeps {
     prSource?: (repository: string, pr: number) => Promise<{ commit: string; remote: string; sourceBranch: string }>;
     /** The framework's standards check on files written in the mission's copy (as the Recorder and generators apply it). */
     standards?: (files: Array<{ path: string; text: string }>, project: string, env: string) => StandardsFinding[];
+    /** Other features the copy's changes reach (steps, page objects, data they use): run after the proof, so a change that breaks them is caught. */
+    impacted?: (copyDir: string, changes: Array<{ path: string; status: string }>, project: string) => string[];
 }
 
 const now = () => new Date().toISOString();
@@ -1048,6 +1052,7 @@ export class MissionEngine {
                 }
                 if (i === plan.repeat - 1) v.passed = true;
             }
+            if (v.passed && m.copy) await this.regressions(m, plan.request, v);
         } else v.failures = [{ name: 'proof', error: plan.why }];
         m.verifications.push(v);
         this.note(m, v.passed ? (plan.kind === 'tests' ? `Verified: ${v.runs.length} run(s) passed.` : 'Report accepted (nothing was run to verify it).') : `Verification failed: ${v.failures.map((f) => `${f.name}${f.error ? ` — ${short(f.error.replace(/\s+/g, ' '), 200)}` : ''}`).join('; ')}`, 'verify');
@@ -1062,6 +1067,34 @@ export class MissionEngine {
         m.state = 'working';
         this.changed(m);
         await this.d.agent.send(m.session!, `The Studio's verification failed (${v.why}):\n${v.failures.map((f) => `- ${f.name}${f.error ? `: ${f.error.slice(0, 1500)}` : ''}`).join('\n')}\nFix it and call mission_report again (attempt ${m.used.attempts + 1} of ${m.budget.attempts}).`);
+    }
+
+    /**
+     * What else the changes reach: the features using a changed step file, page object or data file run once in the
+     * copy. A scenario that fails there is run on the unchanged working copy too: only one that passes there and fails
+     * in the copy is the mission's doing (a scenario failing either way is not held against it, and is noted).
+     */
+    private async regressions(m: MissionRun, req: RunRequest, v: Verification) {
+        const project = req.project; const env = req.env;
+        if (!this.d.impacted || !project || !env || !m.copy) return;
+        const proved = new Set(req.features ?? []);
+        let features: string[] = [];
+        try { features = this.d.impacted(this.copyDir(m), m.changes ?? [], project).filter((f) => !proved.has(f)).slice(0, 15); } catch { return; }
+        if (!features.length) return;
+        this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed.`, 'verify');
+        const r = await this.d.runTests({ project, env, features, headless: true }, m.copy.rel);
+        v.runs.push({ id: r.id, state: r.state, passed: r.summary?.passed, failed: r.summary?.failed, regression: true });
+        const failed = (r.summary?.scenarios ?? []).filter((x) => x.status === 'failed');
+        if (!failed.length) return;
+        const before = await this.d.runTests({ project, env, features, scenarios: failed.map((x) => x.name), headless: true }, undefined);
+        const failedBefore = new Set((before.summary?.scenarios ?? []).filter((x) => x.status === 'failed').map((x) => x.name));
+        const broken = failed.filter((x) => !failedBefore.has(x.name));
+        const already = failed.filter((x) => failedBefore.has(x.name));
+        if (already.length) v.notes = [...(v.notes ?? []), `Already failing before the mission's changes (not counted): ${already.map((x) => `"${x.name}"`).join(', ')}.`];
+        if (!broken.length) return;
+        v.passed = false;
+        v.why = `The changes broke ${broken.length} scenario(s) that pass without them.`;
+        v.failures = broken.map((x) => ({ name: `${x.name} (broken by the changes)`, ...(x.error ? { error: x.error.slice(0, 2000) } : {}) }));
     }
 
     /**
@@ -1395,7 +1428,7 @@ export function missionMarkdown(m: MissionRun): string {
     if (m.report) out.push('### Report', '', m.report.summary, '');
     if (m.report?.findings?.length) out.push('### Findings', '', '| Scenario | Cause | Finding | Fixed |', '|---|---|---|---|', ...m.report.findings.map((f) => `| ${(f.scenario ?? '—').replace(/\|/g, '\\|')} | ${f.cause ?? ''} | ${f.detail.replace(/\|/g, '\\|').replace(/\n/g, ' ')} | ${f.fixed ? 'yes' : ''} |`), '');
     if (m.report?.bugs?.length) out.push('### Application bugs found', '', ...m.report.bugs.map((b) => `- **${b.title}**${b.filed ? ` (bug ${b.filed.id})` : ''}: ${b.detail}`), '');
-    if (m.verifications.length) out.push('### Verification', '', ...m.verifications.map((x) => `- Attempt ${x.attempt}: ${x.reportOnly ? 'report accepted (not run)' : x.passed ? 'passed' : 'failed'} — ${x.why}${x.runs.length ? ` (${x.runs.map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join('; ')})` : ''}${x.failures.length ? `\n  ${x.failures.map((f) => `${f.name}${f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}`).join('\n  ')}` : ''}`), '');
+    if (m.verifications.length) out.push('### Verification', '', ...m.verifications.map((x) => `- Attempt ${x.attempt}: ${x.reportOnly ? 'report accepted (not run)' : x.passed ? 'passed' : 'failed'} — ${x.why}${x.runs.length ? ` (${x.runs.map((r) => `${r.regression ? 'what the changes reach, run' : 'run'} ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join('; ')})` : ''}${(x.notes ?? []).map((n) => `\n  ${n}`).join('')}${x.failures.length ? `\n  ${x.failures.map((f) => `${f.name}${f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}`).join('\n  ')}` : ''}`), '');
     const notes = m.verifications.at(-1)?.standards ?? [];
     if (notes.length) out.push('### Standards notes', '', ...notes.map((f) => `- \`${f.file ?? ''}${f.line ? `:${f.line}` : ''}\` (${f.rule}): ${f.message.slice(0, 300)}`), '');
     if (m.changes.length) out.push('### Changes', '', ...m.changes.map((c) => `- ${c.status === 'A' ? 'new' : c.status === 'D' ? 'deleted' : 'changed'}: \`${c.path}\``), '');
