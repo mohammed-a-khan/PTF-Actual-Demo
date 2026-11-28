@@ -2993,6 +2993,28 @@ export function createServer(opts: ServerOptions): StudioServer {
             system: Object.fromEntries(Object.entries({ Browser: browser ?? values.BROWSER, 'Operating system': `${os.type()} ${os.release()}`, Framework: fw, Commit: commit, Branch: branch || undefined, Run: latest?.run }).filter(([, v]) => !!v)) as Record<string, string>,
             ...(existing ? { existing } : {}),
         };
+        // What the failing step really does: its definition, the page methods it calls and their elements, its SQL
+        // (secrets masked), so the wording names what was being done and the cause can be judged.
+        const sc0 = facts.scenarios[0];
+        const failedName = facts.latest?.failedStep?.name ?? facts.latest?.steps.find((x) => x.status === 'failed')?.text;
+        if (sc0?.file && sc0.line && failedName) {
+            try {
+                const ft = ws.read(sc0.file);
+                if (!ft.binary) {
+                    const tf = await gatherFacts(sc0.file, ft.content, sc0.line, {
+                        readFile: (rel) => { try { const r = ws.read(rel); return r.binary ? null : r.content; } catch { return null; } },
+                        stepDefs: stepDefs(sc0.file), config: values, env: t.env, rows: async () => [],
+                        pages: (() => { try { return projectModel(t.project, t.env).pages; } catch { return []; } })(),
+                        secrets: opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : [],
+                    });
+                    const bare = (x: string) => x.replace(/^(Given|When|Then|And|But|\*)\s+/, '').trim();
+                    // An outline's step has <placeholders>; the run's has the values.
+                    const like = (pattern: string) => new RegExp(`^${bare(pattern).split(/<[^>]+>/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+                    const st = tf.steps.find((x) => bare(x.text) === bare(failedName)) ?? tf.steps.find((x) => like(x.text).test(bare(failedName)));
+                    if (st) facts.code = { step: st.text, ...(st.def ? { definition: `${st.def.file}:${st.def.line}` } : {}), ...(st.code ? { code: triageMask(st.code) } : {}), ...(st.elements?.length ? { elements: st.elements } : {}), ...(st.sql.length ? { sql: st.sql.map((q) => ({ key: q.key, query: triageMask(q.query) })) } : {}) };
+                }
+            } catch { /* no code: the wording goes by the step text */ }
+        }
         return { facts, t, ...(evidenceRoot ? { evidenceRoot } : {}) };
     };
     app.post('/api/bugs/draft', async (req) => {

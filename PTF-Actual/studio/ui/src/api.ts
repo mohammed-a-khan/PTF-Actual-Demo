@@ -1279,5 +1279,5 @@ export interface BugDraftDef {
     title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;
     preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;
     attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];
-    analysis?: string; wording: 'rules' | 'copilot'; notes: string[];
+    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];
 }

@@ -93,9 +93,10 @@ export function BugWriter({ tag, project, onClose, onFiled }: { tag: string; pro
                         </div>
                         <Space wrap>
                             <span className="bw-label">Severity</span>
-                            <Select size="small" style={{ width: 130 }} value={d.severity} onChange={(v) => set({ severity: v })} options={SEVERITIES.map((x) => ({ value: x, label: x }))} aria-label="Severity" />
+                            <Select size="small" style={{ width: 130 }} value={d.severity} onChange={(v) => set({ severity: v, severityReason: undefined })} options={SEVERITIES.map((x) => ({ value: x, label: x }))} aria-label="Severity" />
                             <span className="bw-label">Priority</span>
                             <Select size="small" style={{ width: 70 }} value={d.priority} onChange={(v) => set({ priority: v })} options={[1, 2, 3, 4].map((x) => ({ value: x, label: x }))} aria-label="Priority" />
+                            {d.severityReason && <Typography.Text type="secondary" style={{ fontSize: 12 }}><RobotOutlined /> Copilot: {d.severityReason}</Typography.Text>}
                         </Space>
                         <div>
                             <div className="bw-label">Summary</div>

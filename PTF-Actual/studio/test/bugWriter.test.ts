@@ -1,7 +1,7 @@
 /** Bug writer: a failure as a bug a person would have filed (src/quality/bugWriter.ts). */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { ATTACH_DEFAULT_MAX, applyBugWording, BugFacts, bugHtml, readableError, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../src/quality/bugWriter';
+import { ATTACH_DEFAULT_MAX, applyBugWording, BugFacts, bugHtml, bugPrompt, readableError, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../src/quality/bugWriter';
 import { AdoClient, AdoRequest } from '../src/ado/client';
 
 const facts = (over: Partial<BugFacts> = {}): BugFacts => ({
@@ -101,4 +101,25 @@ test('uploadAttachment sends the bytes as they are', async () => {
     assert.ok(seen[0].bytes?.equals(bytes)); assert.equal(seen[0].body, undefined);
     const bad = new AdoClient({ orgUrl: 'https://dev.azure.com/acme', project: 'p', pat: 'x', transport: async () => ({ status: 403, body: '' }) });
     await assert.rejects(bad.uploadAttachment('a.png', bytes), /Work Items \(Read & write\)/);
+});
+
+test('Copilot severity: taken with its reason when it is one of the four, priority follows', () => {
+    const d = ruleBugDraft(facts());
+    for (const sev of ['1 - Critical', '1', 'critical']) {
+        const r = applyBugWording(d, { title: 't', summary: 's', severity: sev, severityReason: 'Nobody can sign in.' });
+        assert.equal(r.severity, '1 - Critical', sev); assert.equal(r.priority, 1); assert.equal(r.severityReason, 'Nobody can sign in.');
+    }
+    const odd = applyBugWording(d, { title: 't', summary: 's', severity: 'Blocker' });
+    assert.equal(odd.severity, d.severity); assert.equal(odd.severityReason, undefined);
+    assert.match(bugHtml({ ...applyBugWording(d, { title: 't', summary: 's', likelyCause: 'c', severity: '4', severityReason: 'Only the test.' }) }, facts()), /Severity 4 - Low: Only the test\./);
+    assert.equal(applyBugWording(d, { title: 't', summary: 's', severityReason: 'password is hunter22' }, ['hunter22']).wording, 'rules', 'a secret in the reason is refused too');
+});
+
+test('the prompt carries what the failing step really does', () => {
+    const f = facts({ code: { step: 'the dashboard should be visible', code: 'await this.dashboardHeader.waitFor()', elements: [{ name: 'DashboardPage.dashboardHeader', description: 'Dashboard header' }], sql: [{ key: 'Q_USER', query: 'select 1' }] } });
+    const p = JSON.parse(bugPrompt(f, ruleBugDraft(f)));
+    assert.equal(p.failingStepCode.elements[0].description, 'Dashboard header');
+    assert.match(p.failingStepCode.code, /dashboardHeader/);
+    assert.equal(p.failingStepCode.sql[0].key, 'Q_USER');
+    assert.equal(JSON.parse(bugPrompt(facts(), ruleBugDraft(facts()))).failingStepCode, undefined);
 });

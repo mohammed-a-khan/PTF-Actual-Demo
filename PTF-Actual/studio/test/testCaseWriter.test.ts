@@ -1,7 +1,7 @@
 /** Test case writer: scenarios as test cases a person would have written (src/ado/testCaseWriter.ts). */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { actionText, applyWording, automationIdOf, draftHash, expectedText, gatherFacts, isBookkeepingTag, isCheck, methodBody, parseScenario, readable, ruleDraft, sqlIn } from '../src/ado/testCaseWriter';
+import { actionText, applyWording, maskCode, automationIdOf, draftHash, expectedText, gatherFacts, isBookkeepingTag, isCheck, methodBody, parseScenario, readable, ruleDraft, sqlIn } from '../src/ado/testCaseWriter';
 import { nameGuid } from '../src/ado/testPlans';
 import { filterRows } from '../src/data/rowFilter';
 import { extractStepDefs } from '../src/lang/steps';
@@ -170,4 +170,8 @@ test('what a step really does: its code and the page methods it calls, elements 
     assert.equal(maskCode(r.code).includes('hunter22'), false, 'a value next to a password name is masked');
     assert.equal(maskCode("fill('S3cr3t!x')", ['S3cr3t!x']), "fill('***')", 'a stored secret value is masked anywhere');
     assert.equal(expectedFromCode(r), 'Dashboard heading is shown.', 'what the code waits for is what the tester sees');
+});
+
+test('maskCode hides password values but not a reporter\'s pass()', () => {
+    assert.equal(maskCode("CSReporter.pass('Logged in'); login(password: 'hunter22')"), "CSReporter.pass('Logged in'); login(password: '***')");
 });

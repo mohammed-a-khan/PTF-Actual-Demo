@@ -173,7 +173,7 @@ export function methodByName(text: string, name: string): string {
 
 /** Code with secrets masked: string values next to password-like names, and known secret values. */
 export function maskCode(code: string, secrets: string[] = []): string {
-    let out = code.replace(/\b(\w*(?:pass(?:word|code)?|pwd|secret|token|api_?key)\w*)(\s*[:=,(]\s*)(['"`])([^'"`\n]{2,})\3/gi, (_m, k: string, sep: string, q: string) => `${k}${sep}${q}***${q}`);
+    let out = code.replace(/\b(?!pass\b)(\w*(?:pass(?:word|code)?|pwd|secret|token|api_?key)\w*)(\s*[:=,(]\s*)(['"`])([^'"`\n]{2,})\3/gi, (_m, k: string, sep: string, q: string) => `${k}${sep}${q}***${q}`);
     for (const v of secrets) if (v && v.length >= 4) out = out.split(v).join('***');
     return out;
 }
