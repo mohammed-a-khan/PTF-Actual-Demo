@@ -123,3 +123,10 @@ test('the prompt carries what the failing step really does', () => {
     assert.equal(p.failingStepCode.sql[0].key, 'Q_USER');
     assert.equal(JSON.parse(bugPrompt(facts(), ruleBugDraft(facts()))).failingStepCode, undefined);
 });
+
+test('Copilot writes the expected result too; blank lines leave the error', () => {
+    const d = ruleBugDraft(facts());
+    assert.equal(applyBugWording(d, { title: 't', summary: 's', expected: 'The dashboard opens.' }).expected, 'The dashboard opens.');
+    assert.equal(applyBugWording(d, { title: 't', summary: 's' }).expected, d.expected);
+    assert.equal(readableError('strict mode violation: 3 elements:\n\n\n  1) <a>x</a>\n  2) <b>x</b>\n  3) <i>x</i>'), 'strict mode violation: 3 elements:\n1) <a>x</a>\n2) <b>x</b>\n… and 1 more');
+});

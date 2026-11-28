@@ -60,7 +60,7 @@ export function readableError(e: string): string {
     // A strict-mode violation lists every element it matched: the first two are enough.
     const listed = lines.filter((l) => /^\s*\d+\)\s/.test(l));
     const kept = listed.length > 2 ? [...lines.filter((l) => !/^\s*\d+\)\s/.test(l)), ...listed.slice(0, 2).map((l) => l.trim().slice(0, 200)), `… and ${listed.length - 2} more`] : lines;
-    return kept.join('\n').replace(/^(Error|AssertionError|TimeoutError):\s*/i, '').replace(/^locator\.\w+: Error: /, '').trim().slice(0, 1500);
+    return kept.filter((l, i, a) => l.trim() || (i > 0 && a[i - 1].trim() && a[i + 1]?.trim())).join('\n').replace(/^(Error|AssertionError|TimeoutError):\s*/i, '').replace(/^locator\.\w+: Error: /, '').trim().slice(0, 1500);
 }
 
 export function ruleBugDraft(f: BugFacts): BugDraft {
@@ -144,10 +144,11 @@ Write:
 - summary: two or three sentences: what the user cannot do, where, since when / how often.
 - likelyCause: your best explanation from the evidence (the error, the step, the history): product defect, test problem, environment or data, and why. Say how sure you are. Do not invent facts.
 - steps: the reproduction steps a person follows, in plain words, the same number as the draft's, the failing one last. Keep the draft's step if you cannot improve it.
+- expected: what should have happened at the failing step, in one plain sentence a tester checks (e.g. "The main menu shows Admin, PIM, Leave, …" or "The Leave page opens"), from the step and its code.
 - severity: one of "1 - Critical" (a core flow is blocked for everyone, data loss, security), "2 - High" (a main feature does not work, no easy way round), "3 - Medium" (a feature partly works or has a way round), "4 - Low" (cosmetic, wording, a test or environment problem). severityReason: one sentence why.
 You also get failingStepCode: what the failing step really does (its step definition, the page methods it calls, the page elements with their descriptions, the SQL it runs). Use it to say in the product's words what was being done and checked (e.g. "the Dashboard header" rather than "the user is logged in"), and to judge the cause: a locator that matched several elements or an element that is not there points to a test or page change; a value that differs points to the product or the data; a time-out on a page load points to the environment. Never copy code, selectors or SQL into the bug.
 Never include secrets, passwords or tokens, code, stack traces or locators.
-Answer with JSON only: {"title": "...", "summary": "...", "likelyCause": "...", "severity": "...", "severityReason": "...", "steps": ["...", "..."]}`;
+Answer with JSON only: {"title": "...", "summary": "...", "expected": "...", "likelyCause": "...", "severity": "...", "severityReason": "...", "steps": ["...", "..."]}`;
 
 export function bugPrompt(f: BugFacts, d: BugDraft): string {
     return JSON.stringify({
@@ -162,10 +163,10 @@ export function bugPrompt(f: BugFacts, d: BugDraft): string {
 
 /** Copilot's title, summary, likely cause and steps, when they keep to the rules; else the draft with a note why. */
 export function applyBugWording(d: BugDraft, answer: unknown, secrets: string[] = []): BugDraft {
-    const a = answer as { title?: unknown; summary?: unknown; likelyCause?: unknown; steps?: unknown; severity?: unknown; severityReason?: unknown } | undefined;
+    const a = answer as { title?: unknown; summary?: unknown; likelyCause?: unknown; expected?: unknown; steps?: unknown; severity?: unknown; severityReason?: unknown } | undefined;
     const bad = (why: string): BugDraft => ({ ...d, notes: [...d.notes, `Copilot's wording was not used: ${why}`] });
     if (!a || typeof a.title !== 'string' || !a.title.trim() || typeof a.summary !== 'string') return bad('no title or summary in its answer.');
-    const all = [a.title, a.summary, a.likelyCause, a.severityReason, ...(Array.isArray(a.steps) ? a.steps : [])].map((x) => String(x ?? '')).join('\n');
+    const all = [a.title, a.summary, a.expected, a.likelyCause, a.severityReason, ...(Array.isArray(a.steps) ? a.steps : [])].map((x) => String(x ?? '')).join('\n');
     for (const v of secrets) if (v && v.length >= 4 && all.includes(v)) return bad('it wrote a secret value.');
     if (/\n\s+at\s+\S+\s+\(|\bawait\s+\w|getBy\w+\(|locator\(/.test(all)) return bad('it wrote code or a stack trace.');
     let steps = d.steps;
@@ -175,5 +176,5 @@ export function applyBugWording(d: BugDraft, answer: unknown, secrets: string[] 
     const sevText = typeof a.severity === 'string' || typeof a.severity === 'number' ? String(a.severity).trim().toLowerCase() : '';
     const sev = sevText ? SEVERITIES.find((x) => x.toLowerCase() === sevText || x.slice(0, 1) === sevText.slice(0, 1) && /^[1-4](\b|$)/.test(sevText) || x.slice(4).toLowerCase() === sevText) : undefined;
     const sevPart = sev ? { severity: sev, priority: Number(sev.slice(0, 1)) as BugDraft['priority'], ...(typeof a.severityReason === 'string' && a.severityReason.trim() ? { severityReason: a.severityReason.trim().slice(0, 500) } : {}) } : {};
-    return { ...d, ...sevPart, title: a.title.trim().slice(0, 250), summary: a.summary.trim().slice(0, 3000), ...(typeof a.likelyCause === 'string' && a.likelyCause.trim() ? { analysis: a.likelyCause.trim().slice(0, 3000) } : {}), steps, wording: 'copilot' };
+    return { ...d, ...sevPart, ...(typeof a.expected === 'string' && a.expected.trim() ? { expected: a.expected.trim().slice(0, 1000) } : {}), title: a.title.trim().slice(0, 250), summary: a.summary.trim().slice(0, 3000), ...(typeof a.likelyCause === 'string' && a.likelyCause.trim() ? { analysis: a.likelyCause.trim().slice(0, 3000) } : {}), steps, wording: 'copilot' };
 }
