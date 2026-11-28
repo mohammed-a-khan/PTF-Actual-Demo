@@ -14,7 +14,7 @@
  *    (testplan/Plans/{plan}/Suites/{suite}/TestCase) need "Work Items (Read & write)" and "Test Management (Read & write)".
  */
 import { AdoClient } from './client';
-import { TestStep } from './workItems';
+import { parseParameters, stepsWithShared, TestStep } from './workItems';
 
 export interface TestPlan { id: number; name: string; state: string; rootSuite: number; iteration?: string; areaPath?: string; owner?: string; web: string }
 export interface TestSuite { id: number; name: string; type: string; parent: number | null; requirementId?: number; query?: string }
@@ -97,6 +97,33 @@ export class TestPlans {
                 automatedTestName: w.fields['Microsoft.VSTS.TCM.AutomatedTestName'] as string | undefined,
                 steps: w.fields['Microsoft.VSTS.TCM.Steps'] as string | undefined,
             });
+        }
+        return out;
+    }
+
+    /** What test cases say now, with their revisions: title, steps (shared steps counted, not expanded), parameters, who changed them last. */
+    async testCaseContents(ids: number[]): Promise<Map<number, { rev: number; title: string; steps: TestStep[]; shared: number; parameters?: { names: string[]; rows: Array<Record<string, string>> }; changedBy?: string; changedDate?: string; state?: string; automatedTestName?: string }>> {
+        const out = new Map<number, { rev: number; title: string; steps: TestStep[]; shared: number; parameters?: { names: string[]; rows: Array<Record<string, string>> }; changedBy?: string; changedDate?: string; state?: string; automatedTestName?: string }>();
+        for (let i = 0; i < ids.length; i += 200) {
+            const chunk = ids.slice(i, i + 200);
+            if (!chunk.length) break;
+            const r = await this.ado.post<{ value: Array<{ id: number; rev: number; fields: Record<string, unknown> }> }>('wit/workitemsbatch', {
+                ids: chunk, fields: ['System.Id', 'System.Title', 'System.State', 'System.ChangedBy', 'System.ChangedDate', 'Microsoft.VSTS.TCM.Steps', 'Microsoft.VSTS.TCM.Parameters', 'Microsoft.VSTS.TCM.LocalDataSource', 'Microsoft.VSTS.TCM.AutomatedTestName'], errorPolicy: 'omit',
+            }, 'project', 'Work Items (Read)');
+            for (const w of r.value ?? []) {
+                if (!w) continue;
+                const xml = w.fields['Microsoft.VSTS.TCM.Steps'] as string | undefined;
+                const all = stepsWithShared(xml);
+                const params = parseParameters(w.fields['Microsoft.VSTS.TCM.Parameters'] as string | undefined, w.fields['Microsoft.VSTS.TCM.LocalDataSource'] as string | undefined);
+                const by = w.fields['System.ChangedBy'] as { displayName?: string } | string | undefined;
+                out.set(w.id, {
+                    rev: w.rev, title: String(w.fields['System.Title'] ?? ''),
+                    steps: all.flatMap((x) => ('step' in x ? [x.step] : [])), shared: all.filter((x) => 'shared' in x).length,
+                    ...(params.names.length ? { parameters: { names: params.names, rows: params.rows } } : {}),
+                    changedBy: typeof by === 'string' ? by : by?.displayName, changedDate: w.fields['System.ChangedDate'] as string | undefined,
+                    state: w.fields['System.State'] as string | undefined, automatedTestName: w.fields['Microsoft.VSTS.TCM.AutomatedTestName'] as string | undefined,
+                });
+            }
         }
         return out;
     }

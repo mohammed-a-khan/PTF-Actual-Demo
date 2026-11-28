@@ -186,7 +186,7 @@ export function TestCaseWriter({ file, lines, onClose }: { file: string; lines?:
                 <Table size="small" rowKey="line" pagination={false} dataSource={done} columns={[
                     { title: 'Scenario', dataIndex: 'name' },
                     { title: 'Test case', render: (_v, r: TcPublishResultDef) => (r.id ? `#${r.id}` : '') },
-                    { title: 'Result', render: (_v, r: TcPublishResultDef) => r.action ? <Tag color={r.action === 'created' ? 'green' : r.action === 'updated' ? 'blue' : 'default'} bordered={false}>{r.action}</Tag> : r.skipped ? <Typography.Text type="warning">{r.skipped}</Typography.Text> : <Typography.Text type="danger">{r.error}</Typography.Text> },
+                    { title: 'Result', render: (_v, r: TcPublishResultDef) => r.action ? <span><Tag color={r.action === 'created' ? 'green' : r.action === 'updated' ? 'blue' : 'default'} bordered={false}>{r.action}</Tag>{r.note && <Typography.Text type="warning" style={{ fontSize: 12 }}>{r.note}</Typography.Text>}</span> : r.skipped ? <Typography.Text type="warning">{r.skipped}</Typography.Text> : <Typography.Text type="danger">{r.error}</Typography.Text> },
                 ]} />
             ) : loading || !items ? <div style={{ flex: 1, display: 'grid', placeItems: 'center' }}><Spin tip={copilot ? 'Copilot is wording the test cases…' : 'Reading the scenarios…'}><div style={{ width: 200, height: 40 }} /></Spin></div>
                 : !items.length ? <Empty description="No scenario in this file" />

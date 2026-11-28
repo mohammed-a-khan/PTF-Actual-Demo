@@ -618,7 +618,7 @@ export interface TcDraftItemDef {
     facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };
     existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };
 }
-export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }
+export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string; note?: string }
 export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
 export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }
 export interface BisectInfo {
@@ -1251,6 +1251,10 @@ export const api = {
     healPreview: (key: string, healed: string) => request<HealPreview>('POST', '/api/healing/preview', { key, healed }),
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
+    syncReview: (b: { testCases: number[]; project?: string; env?: string; adoProject?: string }) => request<{ items: SyncItemDef[]; unlinked: number[] }>('POST', '/api/testcases/sync-review', b),
+    syncAccept: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true; rev: number }>('POST', '/api/testcases/sync-accept', { ...b, confirm: true }),
+    pullDraft: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ current: string[]; proposed?: string[]; summary?: string; unmatched?: string[]; newSteps?: string[]; rev?: number; fileHash?: string; error?: string }>('POST', '/api/testcases/pull-draft', b),
+    pullApply: (b: SyncRefDef & { block: string[]; fileHash?: string; project?: string; env?: string; adoProject?: string }) => request<{ ok: true; hash: string; renamed?: string; note?: string }>('POST', '/api/testcases/pull-apply', { ...b, confirm: true }),
     bugDraft: (b: { tag: string; qualityProject?: string; project?: string; env?: string; copilot?: boolean }) => request<{ facts: BugFactsDef; draft: BugDraftDef }>('POST', '/api/bugs/draft', b),
     bugFile: (b: { tag: string; draft: BugDraftDef; mode: 'new' | 'existing'; qualityProject?: string; project?: string; env?: string }) => request<{ id: number; url: string; mode: 'new' | 'existing'; notes: string[] }>('POST', '/api/bugs/file', { ...b, confirm: true }),
     testcaseDraft: (b: { file: string; lines?: number[]; copilot?: boolean; project?: string; env?: string }) => request<{ file: string; project: string; env: string; items: TcDraftItemDef[]; defaults?: { plan?: number; suite?: number }; adoProblem?: string }>('POST', '/api/testcases/draft', b),
@@ -1280,4 +1284,14 @@ export interface BugDraftDef {
     preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;
     attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];
     analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];
+}
+export type SyncStateDef = 'in-sync' | 'code-changed' | 'ado-changed' | 'both-changed' | 'no-baseline' | 'missing';
+export interface SyncStepDef { action: string; expected: string }
+export interface SyncRefDef { testCase: number; file: string; line: number; name: string }
+export interface SyncItemDef extends SyncRefDef {
+    state: SyncStateDef; adoChanged: string[]; codeChanged: boolean;
+    ado?: { rev: number; title: string; steps: SyncStepDef[]; shared: number; parameters?: { names: string[]; rows: number }; changedBy?: string; changedDate?: string; state?: string };
+    base?: { title: string; steps: SyncStepDef[]; at: string };
+    changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;
+    scenarioSteps: SyncStepDef[];
 }

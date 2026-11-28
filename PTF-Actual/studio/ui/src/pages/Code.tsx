@@ -18,6 +18,7 @@ import { handlesSaveFiles, SAVE_FILES_EVENT, SaveFilesRequest } from '../runSign
 import { CodeEditor, CodeEditorHandle } from '../editor/CodeEditor';
 import { refreshAgentReview, reviewOf, useAgentReview } from '../agentReview';
 import { TestCaseWriter } from '../components/TestCaseWriter';
+import { SyncReview } from '../components/SyncReview';
 import { hunksOf, keepHunk, undoHunk, changeCount } from '../../../src/agents/hunks';
 import type { AgentReviewFile } from '../api';
 import { copilotProvider, CopilotStatusItem } from '../editor/copilot';
@@ -676,6 +677,7 @@ export function Code() {
     };
     const [blame, setBlame] = React.useState<{ file: string; line?: number } | null>(null);
     const [tcWriter, setTcWriter] = React.useState<{ file: string; lines?: number[] } | null>(null);
+    const [tcSync, setTcSync] = React.useState<{ file: string; ids: number[] } | null>(null);
     const [renaming, setRenaming] = React.useState<{ path: string; text: string; offset: number; from: string; to: string; preview?: StepRename; busy?: boolean; error?: string } | null>(null);
     const startRename = async (path: string, text: string, offset: number) => {
         const t = tabsRef.current.find((x) => x.path === path);
@@ -949,6 +951,7 @@ export function Code() {
                 { key: 'runFeature', label: 'Run this feature', onClick: () => void runFrom(path) },
                 { key: 'tcScenario', label: 'Write this scenario as an Azure DevOps test case…', disabled: !sc, onClick: () => sc && setTcWriter({ file: path, lines: [sc.line] }) },
                 { key: 'tcFeature', label: 'Write the feature\'s test cases in Azure DevOps…', onClick: () => setTcWriter({ file: path }) },
+                { key: 'tcSync', label: 'Compare with the Azure DevOps test cases…', disabled: !/@TestCaseId:/i.test(at.text), onClick: () => setTcSync({ file: path, ids: [...new Set([...at.text.matchAll(/@TestCaseId:\{?([\d,\s]+)\}?/gi)].flatMap((m) => m[1].split(',').map((x) => Number(x.trim())).filter((n) => n > 0)))] }) },
             ] : [],
             file: [
                 { key: 'copyPath', label: 'Copy path', onClick: () => copyText({ message }, path, 'Path') },
@@ -1358,6 +1361,9 @@ export function Code() {
             </Modal>
             {blame && <BlameView file={blame.file} line={blame.line} onClose={() => setBlame(null)} />}
             {tcWriter && <TestCaseWriter file={tcWriter.file} lines={tcWriter.lines} onClose={() => setTcWriter(null)} />}
+            {tcSync && <Modal open width={1100} footer={null} title={`${tcSync.file}: scenarios and their Azure DevOps test cases`} onCancel={() => setTcSync(null)} styles={{ body: { maxHeight: '75vh', overflow: 'auto' } }}>
+                <SyncReview testCases={tcSync.ids} scope={{}} titles={new Map()} only={tcSync.file} />
+            </Modal>}
             {ctx.element}
             <Modal open={!!renaming} title="Rename step" width={760} destroyOnClose onCancel={() => setRenaming(null)}
                 footer={<Space>

@@ -15,6 +15,7 @@ import { CodeOutlined, ExportOutlined, MoreOutlined, PlayCircleOutlined, PlusOut
 import { AdoPublishing, AdoScope, api, RepoScenario, TestPlanDef, TestPointDef, TestSuiteDef } from '../api';
 import { errText, loadRunTarget, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
+import { SyncReview } from '../components/SyncReview';
 import '../styles-tests.css';
 
 const OUTCOME: Record<string, string> = { passed: 'success', failed: 'error', blocked: 'warning', 'not applicable': 'default', 'in progress': 'processing', paused: 'default', 'not run': 'default' };
@@ -85,7 +86,7 @@ export function TestPlans() {
     const [find, setFind] = React.useState('');
     const [adding, setAdding] = React.useState(false);
     // The suite's test cases, or how they are covered and published (remembered on this computer).
-    const [tpTab, setTpTabRaw] = React.useState<string>(() => { try { return localStorage.getItem('cs-studio-testplans-tab') === 'coverage' ? 'coverage' : 'cases'; } catch { return 'cases'; } });
+    const [tpTab, setTpTabRaw] = React.useState<string>(() => { try { const v = localStorage.getItem('cs-studio-testplans-tab'); return v === 'coverage' || v === 'sync' ? v : 'cases'; } catch { return 'cases'; } });
     const setTpTab = (k: string) => { setTpTabRaw(k); try { localStorage.setItem('cs-studio-testplans-tab', k); } catch { /* private mode */ } };
 
     const loadPlans = React.useCallback(async () => {
@@ -233,6 +234,7 @@ export function TestPlans() {
                                 ] }}><Button size="small" type="text" icon={<MoreOutlined />} aria-label="Actions" /></Dropdown> },
                             ]} />
                     </div> },
+                        { key: 'sync', label: 'Sync with code', children: tpTab === 'sync' ? <SyncReview testCases={[...cases]} scope={scope} titles={new Map(points.map((p) => [p.testCase, p.title]))} /> : null },
                         { key: 'coverage', label: <>Coverage and publishing{data && (data.missing.length + (multiConfig ? 1 : 0)) > 0 ? <span className="q-count" style={{ color: '#d48806' }}>{data.missing.length + (multiConfig ? 1 : 0)}</span> : null}</>, children: <div style={{ padding: '8px 0' }}>
                     {data && (data.missing.length > 0 || multiConfig > 0) && <div style={{ padding: '0 12px' }}>
                         {data.missing.length > 0 && <Alert type="warning" showIcon icon={<WarningOutlined />} style={{ marginBottom: 8 }}

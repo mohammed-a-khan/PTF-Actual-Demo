@@ -36,6 +36,7 @@ import { FINISHED as MISSION_FINISHED, label as missionLabel, MissionAgent, Miss
 import { TEAM_MEMORY_FILE } from '../agents/host';
 import { BASELINE_MAX } from '../agents/baselines';
 import { changeCount } from '../agents/hunks';
+import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, classify as syncClassify, PULL_INSTRUCTIONS, pullPrompt, replaceBlock, scenarioBlock, scenarioFingerprint, stepChanges, SyncBaseline } from '../ado/syncReview';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
@@ -1410,7 +1411,13 @@ export function createServer(opts: ServerOptions): StudioServer {
     // A scenario as a test case a person would have written: facts (data rows, environment, SQL per step), the
     // rules' wording, optionally Copilot's (checked), a preview to edit, then create or update in Azure DevOps.
     const writerFile = () => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'testcase-writer.json');
-    type WriterMemo = Record<string, { id: number; rev: number; hash: string; at: string }>;
+    /** Changed in Azure DevOps since the Studio wrote it: a newer revision whose title, steps or parameters differ from what was written (a state or priority change is not). Without a baseline, any newer revision. */
+    const editedInAdo = async (tp: TestPlans, m: { id: number; rev: number; base?: SyncBaseline } | undefined, id: number, rev: number): Promise<boolean> => {
+        if (!m || m.id !== id || rev <= m.rev) return false;
+        if (!m.base) return true;
+        try { const now = (await tp.testCaseContents([id])).get(id); return !now || contentDiffers(m.base, adoContent(now)).length > 0; } catch { return true; }
+    };
+    type WriterMemo = Record<string, { id: number; rev: number; hash: string; at: string; /** What the test case and its scenario said when they last matched (the two-way sync's baseline). */ base?: SyncBaseline }>;
     const writerMemo = (): WriterMemo => { try { return JSON.parse(fs.readFileSync(writerFile(), 'utf8')) as WriterMemo; } catch { return {}; } };
     const saveWriterMemo = (m: WriterMemo) => { fs.mkdirSync(path.dirname(writerFile()), { recursive: true }); fs.writeFileSync(writerFile(), JSON.stringify(m, null, 1)); };
     const scenarioLines = (text: string) => text.split(/\r?\n/).flatMap((l, i) => (/^\s*(Scenario Outline|Scenario Template|Scenario|Example)\s*:/.test(l) ? [i + 1] : []));
@@ -1462,7 +1469,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                     if (id) {
                         const st = await tp.testCaseState(id);
                         const m = memo[facts.automationId];
-                        existing = { id, ...(st ? { title: st.title, changedBy: st.changedBy, changedDate: st.changedDate } : {}), changedInAdo: !!(m && st && m.id === id && st.rev > m.rev), samePublished: !!(m && m.id === id && m.hash === draftHash(draft)) };
+                        existing = { id, ...(st ? { title: st.title, changedBy: st.changedBy, changedDate: st.changedDate } : {}), changedInAdo: !!(st && await editedInAdo(tp!, m, id, st.rev)), samePublished: !!(m && m.id === id && m.hash === draftHash(draft)) };
                     }
                 } catch (e) { adoProblem ??= (e as Error).message; }
             }
@@ -1490,7 +1497,9 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!p) throw new BadRequest('That test plan is not in the project.');
         const targets = adoPublishing(t.project, t.env).targets;
         const memo = writerMemo();
-        const results: Array<{ line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }> = [];
+        const results: Array<{ line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string; note?: string }> = [];
+        // Adding to the suite can fail on its own (e.g. a token without the Test Management scope): said, not hidden.
+        const intoSuite = async (id: number): Promise<{ note?: string }> => { try { await tp.addToSuite(plan, suite, [id]); return {}; } catch (e) { return { note: `Not added to suite ${suite}: ${(e as Error).message}` }; } };
         for (const it of list) {
             const line = posInt(it.line, 'line'), name = str(it.name, 'name', { max: 1000 });
             const cur = ws.read(file);
@@ -1511,13 +1520,16 @@ export function createServer(opts: ServerOptions): StudioServer {
                     const st = await tp.testCaseState(want);
                     if (!st) { results.push({ line, name, skipped: `Test case ${want} could not be read (deleted, or another project).` }); continue; }
                     // Edited in Azure DevOps since the Studio published it: asked each time (never overwritten silently).
-                    if (m && m.id === want && st.rev > m.rev && it.overwrite !== true) { results.push({ line, name, id: want, skipped: `Changed in Azure DevOps since it was published (by ${st.changedBy ?? 'someone'}, ${st.changedDate ?? ''}): choose Overwrite to replace it.` }); continue; }
-                    if (m && m.id === want && st.rev === m.rev && m.hash === hash) { results.push({ line, name, id: want, action: 'unchanged' }); await tp.addToSuite(plan, suite, [want]).catch(() => undefined); continue; }
+                    if (it.overwrite !== true && await editedInAdo(tp, m, want, st.rev)) { results.push({ line, name, id: want, skipped: `Changed in Azure DevOps since it was published (by ${st.changedBy ?? 'someone'}, ${st.changedDate ?? ''}): choose Overwrite to replace it.` }); continue; }
+                    if (m && m.id === want && m.hash === hash && !(await editedInAdo(tp, m, want, st.rev))) { results.push({ line, name, id: want, action: 'unchanged', ...(await intoSuite(want)) }); continue; }
                 }
                 const w = await tp.writeTestCase(want ?? null, { ...draft, areaPath: p.areaPath, iterationPath: p.iteration, automation: { name: sc.name, storage: file } });
-                await tp.addToSuite(plan, suite, [w.id]).catch(() => undefined);
-                memo[guid] = { id: w.id, rev: w.rev, hash, at: new Date().toISOString() };
-                results.push({ line, name, id: w.id, action: want ? 'updated' : 'created' });
+                const added = await intoSuite(w.id);
+                // The baseline as Azure DevOps keeps it (read back: its HTML round trip is what later reads compare with).
+                let base: SyncBaseline | undefined, rev = w.rev;
+                try { const back = (await tp.testCaseContents([w.id])).get(w.id); if (back) { rev = back.rev; base = syncBaselineOf(back, scenarioFingerprint(cur.binary ? '' : cur.content, line)); } } catch { /* no baseline: the sync review shows it side by side */ }
+                memo[guid] = { id: w.id, rev, hash, at: new Date().toISOString(), ...(base ? { base } : {}) };
+                results.push({ line, name, id: w.id, action: want ? 'updated' : 'created', ...added });
                 if (b.writeTags !== false) {
                     const now = ws.read(file);
                     if (!now.binary) {
@@ -1531,6 +1543,109 @@ export function createServer(opts: ServerOptions): StudioServer {
         }
         saveWriterMemo(memo);
         return { results };
+    });
+    // ---------------------------------------------------------------------------------------- two-way sync
+    /** The scenario (file, line, name) still there, and the test case it is tagged with. */
+    const syncScenario = (b: Record<string, unknown>) => {
+        const file = str(b.file, 'file', { max: 1024 }), line = posInt(b.line, 'line'), name = str(b.name, 'name', { max: 1000 }).trim();
+        const testCase = posInt(b.testCase, 'test case');
+        const f = ws.read(file);
+        if (f.binary) throw new BadRequest(`${file} is not a text file.`);
+        const sc = parseScenario(f.content, line);
+        if (!sc || sc.name !== name) throw new BadRequest(`"${name}" is no longer on line ${line} of ${file}: refresh.`);
+        return { file, line, name, testCase, text: f.content, hash: f.hash, guid: automationIdOf(file, name) };
+    };
+    const syncTarget = (b: Record<string, unknown>, file: string) => adoTarget({ ...(typeof b.project === 'string' ? { project: b.project } : { project: projectOf(file) ?? '' }), ...(typeof b.env === 'string' ? { env: b.env } : {}) } as Record<string, string>);
+    /** Each test case's scenarios: what changed on which side since they last matched. */
+    app.post('/api/testcases/sync-review', async (req) => {
+        const b = body(req);
+        const ids = Array.isArray(b.testCases) ? [...new Set((b.testCases as unknown[]).map((x) => posInt(x, 'test case')))].slice(0, 300) : [];
+        if (!ids.length) throw new BadRequest('Choose the test cases to compare.');
+        const automated = automatedScenarios(opts.repoRoot);
+        const pairs = ids.flatMap((id) => (automated.get(id) ?? []).map((sc) => ({ id, ...sc })));
+        if (!pairs.length) return { items: [], unlinked: ids };
+        const { tp } = testPlansFor({ ...(typeof b.project === 'string' ? { project: b.project } : {}), ...(typeof b.env === 'string' ? { env: b.env } : {}), ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        const now = await tp.testCaseContents([...new Set(pairs.map((x) => x.id))]);
+        const memo = writerMemo();
+        const texts = new Map<string, string | null>();
+        const textOf = (f: string) => { if (!texts.has(f)) { try { const r = ws.read(f); texts.set(f, r.binary ? null : r.content); } catch { texts.set(f, null); } } return texts.get(f)!; };
+        const items = pairs.map((x) => {
+            const text = textOf(x.file);
+            const scenarioNow = text ? scenarioFingerprint(text, x.line) : '';
+            const steps = text ? scenarioTestSteps(text, x.line)?.steps ?? [] : [];
+            const m = memo[automationIdOf(x.file, x.name)];
+            const base = m && m.id === x.id ? m.base : undefined;
+            const tc = now.get(x.id);
+            const ado = tc ? { rev: tc.rev, content: adoContent(tc) } : null;
+            const c = syncClassify({ ...(base ? { base, baseRev: m!.rev } : {}), scenarioNow, ado });
+            return {
+                testCase: x.id, file: x.file, line: x.line, name: x.name, state: c.state, adoChanged: c.adoChanged, codeChanged: c.codeChanged,
+                ...(tc ? { ado: { rev: tc.rev, title: tc.title, steps: tc.steps.map((s) => ({ action: s.action, expected: s.expected })), shared: tc.shared, ...(tc.parameters ? { parameters: { names: tc.parameters.names, rows: tc.parameters.rows.length } } : {}), changedBy: tc.changedBy, changedDate: tc.changedDate, state: tc.state } } : {}),
+                ...(base ? { base: { title: base.title, steps: base.steps, at: m!.at }, changes: stepChanges(base.steps, tc ? adoContent(tc).steps : []) } : {}),
+                scenarioSteps: steps.map((s) => ({ action: s.action, expected: s.expected })),
+            };
+        });
+        return { items, unlinked: ids.filter((id) => !automated.get(id)?.length) };
+    });
+    /** "These match now": the test case as it is and the scenario as it is become the baseline. */
+    app.post('/api/testcases/sync-accept', async (req) => {
+        const b = body(req);
+        if (b.confirm !== true) throw new BadRequest('Confirm.');
+        const x = syncScenario(b);
+        const t = syncTarget(b, x.file);
+        const { tp } = testPlansFor({ project: t.project, env: t.env, ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        const tc = (await tp.testCaseContents([x.testCase])).get(x.testCase);
+        if (!tc) throw new BadRequest(`Test case ${x.testCase} could not be read (deleted, or another project).`);
+        const memo = writerMemo();
+        memo[x.guid] = { ...(memo[x.guid]?.id === x.testCase ? memo[x.guid] : { hash: '' }), id: x.testCase, rev: tc.rev, at: new Date().toISOString(), base: syncBaselineOf(tc, scenarioFingerprint(x.text, x.line)) };
+        saveWriterMemo(memo);
+        log('ado.testcase.sync-accept', `Marked test case ${x.testCase} and "${x.name}" (${x.file}) as matching`, { id: x.testCase, file: x.file });
+        return { ok: true, rev: tc.rev };
+    });
+    /** The test case's changes made in Azure DevOps, as a change to the scenario (Copilot, with the project's step definitions). Nothing is written. */
+    app.post('/api/testcases/pull-draft', async (req) => {
+        const b = body(req);
+        const x = syncScenario(b);
+        const t = syncTarget(b, x.file);
+        const { tp } = testPlansFor({ project: t.project, env: t.env, ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        const tc = (await tp.testCaseContents([x.testCase])).get(x.testCase);
+        if (!tc) throw new BadRequest(`Test case ${x.testCase} could not be read (deleted, or another project).`);
+        const m = writerMemo()[x.guid];
+        const before = m && m.id === x.testCase && m.base ? m.base.steps : [];
+        const nowSteps = adoContent(tc).steps;
+        const changes = stepChanges(before, nowSteps);
+        const block = scenarioBlock(x.text, x.line)!;
+        const defs = stepDefs(x.file);
+        const indent = /^(\s*)/.exec(block.lines[0])![1];
+        const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Scenario update from test case ${x.testCase}`, instructions: PULL_INSTRUCTIONS, message: pullPrompt({ scenario: block.lines.join('\n'), before, now: { title: tc.title, steps: nowSteps }, changes, defs }), timeoutMs: 180_000 });
+        if (r.error) return { current: block.lines, error: `Copilot did not answer: ${r.error}` };
+        const checked = checkPulled(jsonIn(r.answer), { name: x.name, defs, secrets: opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : [], indent });
+        if ('error' in checked) return { current: block.lines, error: `Copilot's change was not used: ${checked.error}` };
+        return { current: block.lines, proposed: checked.block, summary: checked.summary, unmatched: checked.unmatched, newSteps: checked.newSteps, rev: tc.rev, fileHash: x.hash };
+    });
+    /** Write the scenario's new block (the reviewed proposal) and make it and the test case the baseline. */
+    app.post('/api/testcases/pull-apply', async (req) => {
+        const b = body(req);
+        if (b.confirm !== true) throw new BadRequest('Confirm changing the scenario.');
+        const x = syncScenario(b);
+        const block = Array.isArray(b.block) ? (b.block as unknown[]).map((l) => String(l).replace(/[\r\n]+/g, ' ').slice(0, 4000)).slice(0, 500) : [];
+        if (!block.length || !/^\s*(Scenario Outline|Scenario Template|Scenario|Example)\s*:/.test(block[0])) throw new BadRequest('The new scenario must start with its Scenario line.');
+        if (typeof b.fileHash === 'string' && b.fileHash !== x.hash) throw new BadRequest(`${x.file} changed since the proposal was made: make it again.`);
+        const next = replaceBlock(x.text, x.line, block);
+        const w = ws.write(x.file, next, x.hash);
+        const newName = /:\s*(.*)$/.exec(block[0])![1].trim();
+        const t = syncTarget(b, x.file);
+        const { tp } = testPlansFor({ project: t.project, env: t.env, ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        const tc = (await tp.testCaseContents([x.testCase])).get(x.testCase);
+        const memo = writerMemo();
+        const guid = automationIdOf(x.file, newName);
+        if (tc) {
+            memo[guid] = { ...(memo[x.guid]?.id === x.testCase ? memo[x.guid] : { hash: '' }), id: x.testCase, rev: tc.rev, at: new Date().toISOString(), base: syncBaselineOf(tc, scenarioFingerprint(next, x.line)) };
+            if (guid !== x.guid) delete memo[x.guid];
+            saveWriterMemo(memo);
+        }
+        log('ado.testcase.pull', `Changed "${x.name}" (${x.file}) to match test case ${x.testCase}`, { id: x.testCase, file: x.file });
+        return { ok: true, hash: w.hash, ...(newName !== x.name ? { renamed: newName, note: 'The scenario was renamed: its automation id changes, so the test case is linked to it again the next time it is written.' } : {}) };
     });
     // Replace a test case's steps with its scenario's (optionally marking it automated by the scenario).
     app.post('/api/ado/testcases/:id/sync', async (req) => {

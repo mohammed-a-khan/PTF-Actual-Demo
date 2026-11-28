@@ -3103,6 +3103,42 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "syncReview",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/sync-review",
+  "args": "b: { testCases: number[]; project?: string; env?: string; adoProject?: string }",
+  "body": "b",
+  "result": "{ items: SyncItemDef[]; unlinked: number[] }"
+ },
+ {
+  "name": "syncAccept",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/sync-accept",
+  "args": "b: SyncRefDef & { project?: string; env?: string; adoProject?: string }",
+  "body": "{ ...b, confirm: true }",
+  "result": "{ ok: true; rev: number }"
+ },
+ {
+  "name": "pullDraft",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/pull-draft",
+  "args": "b: SyncRefDef & { project?: string; env?: string; adoProject?: string }",
+  "body": "b",
+  "result": "{ current: string[]; proposed?: string[]; summary?: string; unmatched?: string[]; newSteps?: string[]; rev?: number; fileHash?: string; error?: string }"
+ },
+ {
+  "name": "pullApply",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/pull-apply",
+  "args": "b: SyncRefDef & { block: string[]; fileHash?: string; project?: string; env?: string; adoProject?: string }",
+  "body": "{ ...b, confirm: true }",
+  "result": "{ ok: true; hash: string; renamed?: string; note?: string }"
+ },
+ {
   "name": "bugDraft",
   "area": "bugs",
   "method": "POST",
@@ -3498,7 +3534,7 @@ export const TYPES: Record<string, string> = {
  "AdoScope": "export interface AdoScope { adoProject?: string; project?: string; env?: string }",
  "TcDraftDef": "export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }",
  "TcDraftItemDef": "export interface TcDraftItemDef {\n    line: number; name: string; automationId: string; draft: TcDraftDef;\n    facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };\n    existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };\n}",
- "TcPublishResultDef": "export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }",
+ "TcPublishResultDef": "export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string; note?: string }",
  "RunInfo": "export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }",
  "BisectStep": "export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }",
  "BisectInfo": "export interface BisectInfo {\n    state: 'running' | 'found' | 'inconclusive' | 'error' | 'stopped'; good: string; bad: string; commits: number; estimate: number; steps: BisectStep[];\n    current?: { commit: string; subject: string }; result?: { commit: string; subject: string; author: string; date: string; files: string[] };\n    candidates?: Array<{ commit: string; subject: string }>; message?: string; startedAt: string; endedAt?: string; feature: string; scenario: string; project: string; env: string;\n}",
@@ -3545,5 +3581,9 @@ export const TYPES: Record<string, string> = {
  "LogLine": "export interface LogLine { n: number; stream: 'out' | 'err' | 'studio'; text: string }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
- "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}"
+ "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",
+ "SyncStateDef": "export type SyncStateDef = 'in-sync' | 'code-changed' | 'ado-changed' | 'both-changed' | 'no-baseline' | 'missing';",
+ "SyncStepDef": "export interface SyncStepDef { action: string; expected: string }",
+ "SyncRefDef": "export interface SyncRefDef { testCase: number; file: string; line: number; name: string }",
+ "SyncItemDef": "export interface SyncItemDef extends SyncRefDef {\n    state: SyncStateDef; adoChanged: string[]; codeChanged: boolean;\n    ado?: { rev: number; title: string; steps: SyncStepDef[]; shared: number; parameters?: { names: string[]; rows: number }; changedBy?: string; changedDate?: string; state?: string };\n    base?: { title: string; steps: SyncStepDef[]; at: string };\n    changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;\n    scenarioSteps: SyncStepDef[];\n}"
 };
