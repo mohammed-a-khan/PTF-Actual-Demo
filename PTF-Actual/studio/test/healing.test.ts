@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as ts from 'typescript';
-import { groupHeals, healedOption, healsInReport, HealEvent, proposeEdit, filesDeclaring } from '../src/quality/healing';
+import { groupHeals, healedOption, healsInReport, HealEvent, proposeEdit, filesDeclaring, healRisk } from '../src/quality/healing';
 
 const PAGE = `import { CSBasePage, CSPage, CSGetElement } from '@example.org/cs-playwright-test-framework/core';
 import { CSWebElement } from '@example.org/cs-playwright-test-framework/element';
@@ -111,4 +111,17 @@ test('filesDeclaring: the page class in TypeScript files of the repository only'
     put('test/shop/pages/OrdersPageExtra.ts', 'export class OrdersPageExtra {}');
     assert.deepEqual(filesDeclaring(root, 'OrdersPage'), ['test/shop/pages/OrdersPage.ts']);
     fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('heal risk: a loose match in a check is risky; a precise one in an action is not', () => {
+    const g = (strategy: string, confidence: number, steps: string[], variants = 1) => ({ strategy, confidence, variants: Array.from({ length: variants }, (_, i) => ({ healed: `#v${i}`, count: 1 })), events: steps.map((step) => ev({ step, strategy, confidence })) });
+    const high = healRisk(g('fuzzy-text', 90, ['Then the order status should be "Approved"']));
+    assert.equal(high.level, 'high'); assert.match(high.reasons[0], /used in a check/);
+    assert.equal(healRisk(g('alternative', 95, ['Then I should see the dashboard'], 2)).level, 'high', 'a check healed to different locators');
+    assert.equal(healRisk(g('alternative', 95, ['Then I should see the dashboard'])).level, 'medium', 'a check, precise and stable');
+    assert.equal(healRisk(g('visual', 95, ['When I click Save'])).level, 'medium', 'an action found by a visual match');
+    assert.equal(healRisk(g('accessibility-tree', 60, ['When I click Save'])).level, 'medium');
+    assert.match(healRisk(g('accessibility-tree', 60, ['When I click Save'])).reasons.join(' '), /Low confidence \(60%\)/);
+    const low = healRisk(g('alternative', 95, ['When I click Save', 'And I click Save']));
+    assert.equal(low.level, 'low'); assert.match(low.reasons[0], /action step/);
 });

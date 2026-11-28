@@ -18,6 +18,7 @@ const STATUS: Record<HealStatus, { label: string; color: string; about: string }
     confirmed: { label: 'Confirmed', color: 'success', about: 'A run after the change found the element without healing.' },
     dismissed: { label: 'Dismissed', color: 'default', about: 'Left as it is. Shown again if it heals to another locator.' },
 };
+const RISK = { low: { label: 'Low risk', color: 'success' }, medium: { label: 'Check it', color: 'warning' }, high: { label: 'Risky', color: 'error' } } as const;
 const HOW: Record<string, string> = {
     alternative: 'Alternative locator', 'accessibility-tree': 'Accessibility tree', fingerprint: 'Fingerprint', 'fuzzy-text': 'Text search', visual: 'Visual match',
 };
@@ -98,6 +99,11 @@ export function Healing() {
     };
     const apply = async () => {
         if (!current || !preview || 'error' in preview) return;
+        if (current.risk?.level === 'high' && !(await new Promise<boolean>((ok) => modal.confirm({
+            title: 'Update the page object with a risky heal?', okText: 'Update anyway', okButtonProps: { danger: true },
+            content: <Space direction="vertical"><Typography.Text>{current.risk!.reasons[0]}</Typography.Text><Typography.Text type="secondary">Open the run's evidence (screenshot or trace) and make sure the healed locator finds the same element the check is about. Then run the scenario once with the new locator.</Typography.Text></Space>,
+            onOk: () => ok(true), onCancel: () => ok(false),
+        })))) return;
         setBusy(true);
         try {
             const r = await api.healApply(current.key, choice ?? current.healed, preview.baseHash);
@@ -144,6 +150,7 @@ export function Healing() {
                             { title: 'Found with', key: 'healed', ellipsis: { showTitle: false }, width: 210, render: (_, g) => <span title={g.healed}><span className="mono h-found">{g.healed}</span>{g.variants.length > 1 && <Typography.Text type="secondary" style={{ fontSize: 12 }}> +{g.variants.length - 1} other</Typography.Text>}</span> },
                             { title: 'How', key: 'how', width: 180, ellipsis: true, render: (_, g) => <Space size={4}><Tag bordered={false}>{HOW[g.strategy] ?? g.strategy}</Tag><Typography.Text type="secondary" style={{ fontSize: 12 }}>{g.confidence}%</Typography.Text></Space> },
                             { title: 'Seen', key: 'seen', width: 110, render: (_, g) => <Tooltip title={`First ${new Date(g.firstSeen).toLocaleString()}, last ${new Date(g.lastSeen).toLocaleString()}`}><span>{g.count}× in {g.runs} run{g.runs === 1 ? '' : 's'}<br /><Typography.Text type="secondary" style={{ fontSize: 12 }}>{ago(g.lastSeen)}</Typography.Text></span></Tooltip> },
+                            { title: 'Risk', key: 'risk', width: 100, render: (_, g) => g.risk ? <Tooltip title={<ul style={{ margin: 0, paddingInlineStart: 16 }}>{g.risk.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}><Tag bordered={false} color={RISK[g.risk.level].color}>{RISK[g.risk.level].label}</Tag></Tooltip> : null },
                             { title: 'Status', dataIndex: 'status', width: 130, fixed: 'right', render: (s: HealStatus) => <Tooltip title={STATUS[s].about}><Tag bordered={false} color={STATUS[s].color}>{STATUS[s].label}</Tag></Tooltip> },
                         ]} />}
             </div>
@@ -170,6 +177,9 @@ export function Healing() {
                         <div><span>Found by</span><b>{HOW[current.strategy] ?? current.strategy} · {current.confidence}% confidence</b></div>
                         <div><span>Seen</span><b>{current.count}× in {current.runs} run{current.runs === 1 ? '' : 's'}, last {ago(current.lastSeen)}</b></div>
                     </div>
+                    {current.risk && current.risk.level !== 'low' && current.status === 'review' && <Alert type={current.risk.level === 'high' ? 'error' : 'warning'} showIcon style={{ marginBottom: 12 }}
+                        message={current.risk.level === 'high' ? 'Risky: this heal could make a check pass on the wrong element.' : 'Check this heal before updating the page object.'}
+                        description={<ul style={{ margin: 0, paddingInlineStart: 18 }}>{current.risk.reasons.map((r) => <li key={r}>{r}</li>)}</ul>} />}
                     {current.strategy !== 'alternative' && current.status === 'review' && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Found by the self-healing engine: check it is the right element before updating the page object (open the run's evidence, or run it once with the new locator)." />}
 
                     <Tabs size="small" activeKey={drawerTab} onChange={setDrawerTab} items={[

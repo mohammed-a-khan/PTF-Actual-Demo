@@ -600,7 +600,8 @@ export interface A11yCheck { url: string; scenario?: string; feature?: string; a
 export interface HealGroup { key: string; element: string; pageClass?: string; property?: string; original: string; healed: string; variants: Array<{ healed: string; count: number }>; strategy: string; confidence: number; count: number; runs: number; firstSeen: string; lastSeen: string; scenarios: Array<{ name: string; feature: string; project?: string; env?: string }>; status: HealStatus; decidedAt?: string;
     /** The page object change made here: where, before and after, and whether it is committed yet. */
     change?: { file: string; line?: number; before?: string; after?: string; at: string; healed: string; uncommitted?: boolean; commit?: { sha: string; subject: string; date: string } };
-    events: HealEvent[] }
+    events: HealEvent[];
+    risk?: { level: 'low' | 'medium' | 'high'; reasons: string[] } }
 export interface HealPreview { file: string; baseHash: string; line: number; before: string; after: string; option: { key: string; value: string } }
 export interface TestPlanDef { id: number; name: string; state: string; rootSuite: number; iteration?: string; areaPath?: string; owner?: string; web: string }
 export interface TestSuiteDef { id: number; name: string; type: string; parent: number | null; requirementId?: number; query?: string }

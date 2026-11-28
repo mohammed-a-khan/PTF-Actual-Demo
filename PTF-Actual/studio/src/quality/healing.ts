@@ -34,6 +34,32 @@ export interface HealGroup {
     /** The page object change made from the Studio ("Update page object"): where, and the line before and after. */
     change?: { file: string; line?: number; before?: string; after?: string; at: string; healed: string };
     events: HealEvent[];
+    /** How safe it is to take the healed locator (see healRisk). */
+    risk?: HealRisk;
+}
+export interface HealRisk { level: 'low' | 'medium' | 'high'; reasons: string[] }
+
+/** Strategies that find "something like" the element rather than the element (a different one can match). */
+const WEAK = new Set(['fuzzy-text', 'visual', 'fingerprint']);
+const CHECK_STEP = /^\s*(Then\b|And\s+(I\s+)?(should|verify|see|check|expect)|But\b)|\b(should|verify|verifies|expect|assert|is (shown|displayed|visible)|are (shown|displayed))\b/i;
+
+/**
+ * How safe a heal is to keep. Healing is dangerous when the element is used in a check: a loose match can make
+ * the check look at another element and pass when the application is wrong. So: used in a check, found by a
+ * loose strategy or with low confidence, or healed to different locators in different runs, each raise it.
+ */
+export function healRisk(g: Pick<HealGroup, 'strategy' | 'confidence' | 'variants' | 'events'>): HealRisk {
+    const reasons: string[] = [];
+    const inCheck = g.events.some((e) => CHECK_STEP.test(e.step));
+    const weak = WEAK.has(g.strategy) || g.confidence < 80; // confidence is a percentage
+    const unstable = g.variants.length > 1;
+    if (inCheck) reasons.push('It is used in a check: a wrong match makes the check look at another element and pass when it should fail.');
+    if (WEAK.has(g.strategy)) reasons.push(`Found by ${g.strategy === 'fuzzy-text' ? 'a text search' : g.strategy === 'visual' ? 'a visual match' : 'a fingerprint'}, which finds something like the element, not the element.`);
+    else if (g.confidence < 80) reasons.push(`Low confidence (${g.confidence}%).`);
+    if (unstable) reasons.push(`Healed to ${g.variants.length} different locators in different runs: the page has several candidates.`);
+    const level: HealRisk['level'] = inCheck && (weak || unstable) ? 'high' : inCheck || weak || unstable ? 'medium' : 'low';
+    if (level === 'low') reasons.push('An action step, found by a precise strategy, the same way every time.');
+    return { level, reasons };
 }
 export interface HealDecision { healed: string; action: 'applied' | 'dismissed'; at: string; file?: string;
     /** The page object line changed, and the decorator before and after (kept to show where and what changed). */
@@ -109,6 +135,7 @@ export function groupHeals(events: HealEvent[], decisions: Record<string, HealDe
             events: evs.slice(-50),
         });
     }
+    for (const g of groups) g.risk = healRisk(g);
     const order: Record<HealStatus, number> = { review: 0, applied: 1, confirmed: 2, dismissed: 3 };
     return groups.sort((a, b) => order[a.status] - order[b.status] || b.lastSeen.localeCompare(a.lastSeen));
 }
