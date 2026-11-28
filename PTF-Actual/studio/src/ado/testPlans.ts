@@ -115,6 +115,48 @@ export class TestPlans {
         return r.id;
     }
 
+    /** The test case automated by this scenario (its AutomatedTestId), when there is one that is not closed. */
+    async findByAutomationId(guid: string): Promise<number | null> {
+        const query = `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.WorkItemType] = 'Test Case' AND [Microsoft.VSTS.TCM.AutomatedTestId] = '${guid.replace(/'/g, "''")}' AND [System.State] <> 'Closed' ORDER BY [System.Id]`;
+        const r = await this.ado.post<{ workItems: Array<{ id: number }> }>('wit/wiql?$top=5', { query });
+        return r.workItems[0]?.id ?? null;
+    }
+
+    /** A test case's revision, title and when / by whom it last changed (to tell edits made in Azure DevOps). */
+    async testCaseState(id: number): Promise<{ id: number; rev: number; title: string; changedBy?: string; changedDate?: string; state?: string } | null> {
+        try {
+            const w = await this.ado.get<{ id: number; rev: number; fields: Record<string, unknown> }>(`wit/workitems/${id}?fields=System.Title,System.ChangedBy,System.ChangedDate,System.State`);
+            const by = w.fields['System.ChangedBy'] as { displayName?: string } | string | undefined;
+            return { id: w.id, rev: w.rev, title: String(w.fields['System.Title'] ?? ''), changedBy: typeof by === 'string' ? by : by?.displayName, changedDate: w.fields['System.ChangedDate'] as string | undefined, state: w.fields['System.State'] as string | undefined };
+        } catch { return null; }
+    }
+
+    /**
+     * Create (id null) or update a test case with everything the test case writer puts in it: title, steps,
+     * parameters, description, tags, priority, area / iteration (on create) and the automation fields of its
+     * scenario. Returns its id and its revision after the write.
+     */
+    async writeTestCase(id: number | null, t: { title: string; steps: TestStep[]; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; tags: string[]; priority?: number; areaPath?: string; iterationPath?: string; automation: { name: string; storage: string } }): Promise<{ id: number; rev: number }> {
+        const ops: Array<{ op: 'add'; path: string; value: string | number }> = [
+            { op: 'add', path: '/fields/System.Title', value: t.title.slice(0, 255) },
+            { op: 'add', path: '/fields/Microsoft.VSTS.TCM.Steps', value: stepsXml(t.steps) },
+            { op: 'add', path: '/fields/System.Description', value: t.description },
+            { op: 'add', path: '/fields/System.Tags', value: t.tags.join('; ') },
+            { op: 'add', path: '/fields/Microsoft.VSTS.TCM.Parameters', value: t.parameters?.names.length ? parametersXml(t.parameters.names) : '' },
+            { op: 'add', path: '/fields/Microsoft.VSTS.TCM.LocalDataSource', value: t.parameters?.names.length ? localDataSourceXml(t.parameters.names, t.parameters.rows) : '' },
+            ...automationOps(t.automation.name, t.automation.storage),
+        ];
+        if (t.priority) ops.push({ op: 'add', path: '/fields/Microsoft.VSTS.Common.Priority', value: t.priority });
+        if (id === null) {
+            if (t.areaPath) ops.push({ op: 'add', path: '/fields/System.AreaPath', value: t.areaPath });
+            if (t.iterationPath) ops.push({ op: 'add', path: '/fields/System.IterationPath', value: t.iterationPath });
+            const r = await this.ado.jsonPatch<{ id: number; rev: number }>('POST', 'wit/workitems/$Test%20Case', ops);
+            return { id: r.id, rev: r.rev };
+        }
+        const r = await this.ado.jsonPatch<{ id: number; rev: number }>('PATCH', `wit/workitems/${id}`, ops);
+        return { id: r.id, rev: r.rev };
+    }
+
     /** Replace a test case's steps (and mark it automated by the scenario when given). */
     async updateTestCase(id: number, steps: TestStep[], automation?: { name: string; storage: string }, parameters?: { names: string[]; rows: Array<Record<string, string>> }): Promise<void> {
         await this.ado.jsonPatch('PATCH', `wit/workitems/${id}`, [

@@ -609,6 +609,14 @@ export interface AdoPublishing { project: string; env: string; enabled: boolean;
     /** ADO_TEST_CONFIGURATION; whether the installed framework combines several scenarios' results and chooses configurations. */
     configuration: string; combines: boolean; chooses: boolean }
 export interface AdoScope { adoProject?: string; project?: string; env?: string }
+/** Test case writer: a scenario's draft test case (src/ado/testCaseWriter.ts). */
+export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }
+export interface TcDraftItemDef {
+    line: number; name: string; automationId: string; draft: TcDraftDef;
+    facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };
+    existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };
+}
+export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }
 export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
 export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }
 export interface BisectInfo {
@@ -1237,6 +1245,8 @@ export const api = {
     healPreview: (key: string, healed: string) => request<HealPreview>('POST', '/api/healing/preview', { key, healed }),
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
+    testcaseDraft: (b: { file: string; lines?: number[]; copilot?: boolean; project?: string; env?: string }) => request<{ file: string; project: string; env: string; items: TcDraftItemDef[]; defaults?: { plan?: number; suite?: number }; adoProblem?: string }>('POST', '/api/testcases/draft', b),
+    testcasePublish: (b: { file: string; plan: number; suite: number; items: Array<{ line: number; name: string; draft: TcDraftDef; testCaseId?: number | null; overwrite?: boolean }>; writeTags: boolean; project?: string; env?: string; adoProject?: string }) => request<{ results: TcPublishResultDef[] }>('POST', '/api/testcases/publish', { ...b, confirm: true }),
     testPlans: (s: AdoScope & { inactive?: boolean }) => request<{ project: string; env: string; adoProject: string; plans: TestPlanDef[] }>('GET', '/api/ado/testplans' + q({ ...s })),
     testSuites: (plan: number, s: AdoScope) => request<{ suites: TestSuiteDef[] }>('GET', `/api/ado/testplans/${plan}/suites` + q({ ...s })),
     testPoints: (plan: number, suite: number, s: AdoScope) => request<{ points: TestPointDef[]; publishing: AdoPublishing; missing: Array<{ testCase: number; file: string; line: number; name: string }> }>('GET', `/api/ado/testplans/${plan}/suites/${suite}/points` + q({ ...s })),

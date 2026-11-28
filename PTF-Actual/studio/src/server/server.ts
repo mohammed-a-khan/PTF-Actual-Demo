@@ -35,6 +35,8 @@ import { FINISHED as MISSION_FINISHED, label as missionLabel, MissionAgent, Miss
 import { TEAM_MEMORY_FILE } from '../agents/host';
 import { BASELINE_MAX } from '../agents/baselines';
 import { changeCount } from '../agents/hunks';
+import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
+import { askOnce, jsonIn } from '../agents/oneShot';
 import { ChangedElsewhere, checkVersion as checkAgentVersion, fileVersion as agentFileVersion, textVersion } from '../agents/version';
 import { htmlText, KnowledgeBase, KnowledgeDoc, KNOWLEDGE_FILE } from '../agents/knowledge';
 import { deliver, deliverInbox, Delivery, NotifyChannel, NotifyStore, previousState, runNote, secretName as notifySecret, shouldNotify, validateChannels, validateWebhook } from '../notify/notify';
@@ -1401,6 +1403,130 @@ export function createServer(opts: ServerOptions): StudioServer {
             log('ado.testcase.create', `Created test case ${id} "${sc.name}" in plan ${plan} suite ${suite} and tagged the scenario (${file})`, { id, plan, suite, file });
         }
         return { created };
+    });
+    // ---------------------------------------------------------------- test case writer (src/ado/testCaseWriter.ts)
+    // A scenario as a test case a person would have written: facts (data rows, environment, SQL per step), the
+    // rules' wording, optionally Copilot's (checked), a preview to edit, then create or update in Azure DevOps.
+    const writerFile = () => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'testcase-writer.json');
+    type WriterMemo = Record<string, { id: number; rev: number; hash: string; at: string }>;
+    const writerMemo = (): WriterMemo => { try { return JSON.parse(fs.readFileSync(writerFile(), 'utf8')) as WriterMemo; } catch { return {}; } };
+    const saveWriterMemo = (m: WriterMemo) => { fs.mkdirSync(path.dirname(writerFile()), { recursive: true }); fs.writeFileSync(writerFile(), JSON.stringify(m, null, 1)); };
+    const scenarioLines = (text: string) => text.split(/\r?\n/).flatMap((l, i) => (/^\s*(Scenario Outline|Scenario Template|Scenario|Example)\s*:/.test(l) ? [i + 1] : []));
+    const pinnedTestCase = (text: string, line: number): number | null => {
+        const lines = text.split(/\r?\n/);
+        for (let i = line - 2; i >= 0 && /^\s*(@|#|$)/.test(lines[i]); i--) {
+            const m = /@TestCaseId:\{?(\d+)/i.exec(lines[i]);
+            if (m) return Number(m[1]);
+        }
+        return null;
+    };
+    app.post('/api/testcases/draft', async (req) => {
+        const b = body(req);
+        const file = str(b.file, 'file', { max: 1024 });
+        if (!file.endsWith('.feature')) throw new BadRequest('Choose a feature file.');
+        const f = ws.read(file);
+        if (f.binary) throw new BadRequest(`${file} is not a text file.`);
+        const all = scenarioLines(f.content);
+        const lines = Array.isArray(b.lines) && b.lines.length ? (b.lines as unknown[]).map((x) => posInt(x, 'line')).filter((l) => all.includes(l)) : all;
+        if (!lines.length) throw new BadRequest(`No scenario in ${file}.`);
+        const t = adoTarget({ ...(typeof b.project === 'string' ? { project: b.project } : { project: projectOf(file) ?? '' }), ...(typeof b.env === 'string' ? { env: b.env } : {}) } as Record<string, string>);
+        const config = resolveFor(t.project, t.env).values ?? {};
+        const deps: FactsDeps = {
+            readFile: (rel) => { try { const r = ws.read(rel); return r.binary ? null : r.content; } catch { return null; } },
+            stepDefs: stepDefs(file), config, env: t.env,
+            rows: async (src) => dataRowsFor(t.project, t.env, { kind: 'file', file: src.source.trim(), sheet: src.sheet, path: (src.type ?? path.extname(src.source).slice(1)).toLowerCase() === 'json' ? src.path || '$' : undefined }),
+        };
+        // Azure DevOps: where each scenario's test case is (its tag, else its automation id), and whether someone
+        // changed it there since the Studio last published it.
+        let tp: TestPlans | null = null, adoProblem: string | undefined;
+        try { tp = testPlansFor({ project: t.project, env: t.env } as Record<string, string>).tp; } catch (e) { adoProblem = (e as Error).message; }
+        const memo = writerMemo();
+        const useCopilot = b.copilot === true;
+        const secrets = opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : [];
+        const items = [];
+        for (const line of lines.slice(0, 30)) {
+            const facts = await gatherFacts(file, f.content, line, deps);
+            let draft = ruleDraft(facts);
+            if (useCopilot) {
+                const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Test case wording: ${facts.scenario.name}`, instructions: WRITER_INSTRUCTIONS, message: copilotPrompt(facts, draft), timeoutMs: 120_000 });
+                draft = r.error ? { ...draft, notes: [...draft.notes, `Copilot did not answer: ${r.error}`] } : applyWording(draft, jsonIn(r.answer), secrets);
+            }
+            let existing: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string; url?: string } | undefined;
+            if (tp) {
+                try {
+                    const id = pinnedTestCase(f.content, line) ?? await tp.findByAutomationId(facts.automationId);
+                    if (id) {
+                        const st = await tp.testCaseState(id);
+                        const m = memo[facts.automationId];
+                        existing = { id, ...(st ? { title: st.title, changedBy: st.changedBy, changedDate: st.changedDate } : {}), changedInAdo: !!(m && st && m.id === id && st.rev > m.rev), samePublished: !!(m && m.id === id && m.hash === draftHash(draft)) };
+                    }
+                } catch (e) { adoProblem ??= (e as Error).message; }
+            }
+            items.push({
+                line, name: facts.scenario.name, automationId: facts.automationId,
+                facts: { steps: facts.steps.map((s) => ({ keyword: s.keyword, text: s.text, line: s.line, background: s.background, def: s.def, sql: s.sql.map((q) => q.key) })), rows: facts.rows.length, rowsTotal: facts.rowsTotal, data: facts.data, env: facts.env, tags: facts.tags },
+                draft, ...(existing ? { existing } : {}),
+            });
+        }
+        // The plan and suite the scenarios' tags or the project's configuration name (what the dialog starts with).
+        let defaults: { plan?: number; suite?: number } = {};
+        try { const tg = adoPublishing(t.project, t.env).targets.find((x) => x.file === file && x.plan); if (tg) defaults = { plan: tg.plan, ...(tg.suite ? { suite: tg.suite } : {}) }; } catch { /* none */ }
+        return { file, project: t.project, env: t.env, items, defaults, ...(adoProblem ? { adoProblem } : {}) };
+    });
+    app.post('/api/testcases/publish', async (req) => {
+        const b = body(req);
+        if (b.confirm !== true) throw new BadRequest('Confirm writing the test cases to Azure DevOps.');
+        const file = str(b.file, 'file', { max: 1024 });
+        const plan = posInt(b.plan, 'plan'), suite = posInt(b.suite, 'suite');
+        const list = Array.isArray(b.items) ? (b.items as Array<Record<string, unknown>>).slice(0, 30) : [];
+        if (!list.length) throw new BadRequest('Choose the test cases to write.');
+        const t = adoTarget({ ...(typeof b.project === 'string' ? { project: b.project } : { project: projectOf(file) ?? '' }), ...(typeof b.env === 'string' ? { env: b.env } : {}) } as Record<string, string>);
+        const { tp } = testPlansFor({ project: t.project, env: t.env, ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        const p = (await tp.plans(true)).find((x) => x.id === plan);
+        if (!p) throw new BadRequest('That test plan is not in the project.');
+        const targets = adoPublishing(t.project, t.env).targets;
+        const memo = writerMemo();
+        const results: Array<{ line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }> = [];
+        for (const it of list) {
+            const line = posInt(it.line, 'line'), name = str(it.name, 'name', { max: 1000 });
+            const cur = ws.read(file);
+            const sc = cur.binary ? null : parseScenario(cur.content, line);
+            if (!sc || sc.name !== name.trim()) { results.push({ line, name, skipped: `"${name}" is no longer on line ${line}: draft it again.` }); continue; }
+            const d = it.draft as Record<string, unknown> | undefined;
+            const steps = Array.isArray(d?.steps) ? (d!.steps as Array<Record<string, unknown>>).slice(0, 200).map((x) => ({ action: content(x?.action ?? '').slice(0, 4000), expected: content(x?.expected ?? '').slice(0, 4000) })).filter((x) => x.action.trim()) : [];
+            if (!steps.length) { results.push({ line, name, skipped: 'The test case has no steps.' }); continue; }
+            const parameters = d?.parameters && typeof d.parameters === 'object' && Array.isArray((d.parameters as { names?: unknown }).names)
+                ? { names: ((d.parameters as { names: unknown[] }).names).map((n) => str(n, 'parameter', { max: 100 })), rows: (((d.parameters as { rows?: unknown[] }).rows) ?? []).slice(0, 500).map((r) => Object.fromEntries(Object.entries((r ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '').slice(0, 2000)]))) } : undefined;
+            const draft = { title: str(d?.title ?? name, 'title', { max: 255 }), steps, ...(parameters?.names.length ? { parameters } : {}), description: content(d?.description ?? '').slice(0, 100_000), tags: Array.isArray(d?.tags) ? (d!.tags as unknown[]).map((x) => String(x).slice(0, 100)).filter((x) => !isBookkeepingTag(x)).slice(0, 50) : [], ...(typeof d?.priority === 'number' ? { priority: d.priority } : {}) };
+            const guid = automationIdOf(file, sc.name);
+            try {
+                const want = it.testCaseId === null ? null : typeof it.testCaseId === 'number' ? it.testCaseId : ((cur.binary ? null : pinnedTestCase(cur.content, line)) ?? await tp.findByAutomationId(guid));
+                const hash = draftHash(draft);
+                const m = memo[guid];
+                if (want) {
+                    const st = await tp.testCaseState(want);
+                    if (!st) { results.push({ line, name, skipped: `Test case ${want} could not be read (deleted, or another project).` }); continue; }
+                    // Edited in Azure DevOps since the Studio published it: asked each time (never overwritten silently).
+                    if (m && m.id === want && st.rev > m.rev && it.overwrite !== true) { results.push({ line, name, id: want, skipped: `Changed in Azure DevOps since it was published (by ${st.changedBy ?? 'someone'}, ${st.changedDate ?? ''}): choose Overwrite to replace it.` }); continue; }
+                    if (m && m.id === want && st.rev === m.rev && m.hash === hash) { results.push({ line, name, id: want, action: 'unchanged' }); await tp.addToSuite(plan, suite, [want]).catch(() => undefined); continue; }
+                }
+                const w = await tp.writeTestCase(want ?? null, { ...draft, areaPath: p.areaPath, iterationPath: p.iteration, automation: { name: sc.name, storage: file } });
+                await tp.addToSuite(plan, suite, [w.id]).catch(() => undefined);
+                memo[guid] = { id: w.id, rev: w.rev, hash, at: new Date().toISOString() };
+                results.push({ line, name, id: w.id, action: want ? 'updated' : 'created' });
+                if (b.writeTags !== false) {
+                    const now = ws.read(file);
+                    if (!now.binary) {
+                        const tgt = targets.find((x) => x.file === file && x.line === line) ?? {};
+                        const next = withScenarioTags(now.content, line, sc.name, [`@TestCaseId:${w.id}`, ...tagsToPublishTo(tgt, plan, suite)]);
+                        if (next !== now.content) ws.write(file, next, now.hash);
+                    }
+                }
+                log('ado.testcase.write', `${want ? 'Updated' : 'Created'} test case ${w.id} "${draft.title}" from "${sc.name}" (${file}) in plan ${plan} suite ${suite}`, { id: w.id, plan, suite, file });
+            } catch (e) { results.push({ line, name, error: (e as Error).message }); }
+        }
+        saveWriterMemo(memo);
+        return { results };
     });
     // Replace a test case's steps with its scenario's (optionally marking it automated by the scenario).
     app.post('/api/ado/testcases/:id/sync', async (req) => {

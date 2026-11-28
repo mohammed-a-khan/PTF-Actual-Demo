@@ -25,7 +25,7 @@ const kindsText = (u: PublishPreviewDef['upload']) => (['screenshot', 'video', '
 const fromText: Record<string, string> = { scenario: 'scenario tags', feature: 'feature tags', config: 'config ADO_TEST_PLAN_ID / ADO_TEST_SUITE_ID', chosen: 'chosen here' };
 
 /** Suites with their path ("Root › Login › Smoke"). */
-function suitePaths(list: TestSuiteDef[]): Array<{ id: number; path: string }> {
+export function suitePaths(list: TestSuiteDef[]): Array<{ id: number; path: string }> {
     const by = new Map(list.map((s) => [s.id, s]));
     const pathOf = (id: number, depth = 0): string => { const s = by.get(id)!; return s.parent && by.has(s.parent) && depth < 30 ? `${pathOf(s.parent, depth + 1)} › ${s.name}` : s.name; };
     return list.map((s) => ({ id: s.id, path: pathOf(s.id) })).sort((a, b) => a.path.localeCompare(b.path));

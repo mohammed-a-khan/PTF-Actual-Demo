@@ -3,6 +3,7 @@
  * same meaning as the project code the Studio writes for a test (codegen/helper.ts: ApiResponseChecks),
  * so a check that passes on Send passes in the test run. A test runs both on the same cases.
  */
+import { filterRows as applyFilter } from '../data/rowFilter';
 import { schemaErrors } from './schema';
 import type { ApiCheck, ApiExtract, DbItemsRule, Expected, Operator } from './model';
 import { JsonPath } from './jsonPath';
@@ -346,25 +347,7 @@ export function fromCell(c: unknown): unknown {
     return c;
 }
 
-/**
- * Rows chosen by an Examples filter as the framework reads it: conditions separated by ; (all must
- * hold), each column=value, column!=value, column>value or column<value.
- */
+/** Rows chosen by an Examples filter as the framework reads it (src/data/rowFilter.ts). */
 export function filterRows(rows: Array<Record<string, string>>, filter?: string): Array<Record<string, string>> {
-    const conds = (filter ?? '').split(/[;&]/).map((x) => x.trim()).filter(Boolean).map((c) => {
-        const m = /^([^!=<>]+?)\s*(!=|>=|<=|=|>|<)\s*(.*)$/.exec(c);
-        return m ? { col: m[1].trim(), op: m[2], val: m[3].trim().replace(/^['"]|['"]$/g, '') } : null;
-    }).filter((x): x is { col: string; op: string; val: string } => !!x);
-    return rows.filter((r) => conds.every(({ col, op, val }) => {
-        const a = String(r[col] ?? '');
-        const na = Number(a), nb = Number(val), num = a.trim() !== '' && val !== '' && !isNaN(na) && !isNaN(nb);
-        switch (op) {
-            case '=': return a === val;
-            case '!=': return a !== val;
-            case '>': return num ? na > nb : a > val;
-            case '<': return num ? na < nb : a < val;
-            case '>=': return num ? na >= nb : a >= val;
-            default: return num ? na <= nb : a <= val;
-        }
-    }));
+    return applyFilter(rows, filter);
 }

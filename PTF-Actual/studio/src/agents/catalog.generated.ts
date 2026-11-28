@@ -3103,6 +3103,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "testcaseDraft",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/draft",
+  "args": "b: { file: string; lines?: number[]; copilot?: boolean; project?: string; env?: string }",
+  "body": "b",
+  "result": "{ file: string; project: string; env: string; items: TcDraftItemDef[]; defaults?: { plan?: number; suite?: number }; adoProblem?: string }"
+ },
+ {
+  "name": "testcasePublish",
+  "area": "testcases",
+  "method": "POST",
+  "path": "/api/testcases/publish",
+  "args": "b: { file: string; plan: number; suite: number; items: Array<{ line: number; name: string; draft: TcDraftDef; testCaseId?: number | null; overwrite?: boolean }>; writeTags: boolean; project?: string; env?: string; adoProject?: string }",
+  "body": "{ ...b, confirm: true }",
+  "result": "{ results: TcPublishResultDef[] }"
+ },
+ {
   "name": "testPlans",
   "area": "ado",
   "method": "GET",
@@ -3459,6 +3477,9 @@ export const TYPES: Record<string, string> = {
  "TestPointDef": "export interface TestPointDef { id: number; testCase: number; title: string; state?: string; configuration: string; tester?: string; outcome: string; lastRun?: string; lastRunBy?: string; runId?: number; isAutomated: boolean; active: boolean; scenarios: Array<RepoScenario & { status: 'here' | 'elsewhere' | 'unpublished' }>; automationStatus?: string; automatedTestName?: string }",
  "AdoPublishing": "export interface AdoPublishing { project: string; env: string; enabled: boolean; plan: number | null; suite: number | null;\n    /** ADO_TEST_CONFIGURATION; whether the installed framework combines several scenarios' results and chooses configurations. */\n    configuration: string; combines: boolean; chooses: boolean }",
  "AdoScope": "export interface AdoScope { adoProject?: string; project?: string; env?: string }",
+ "TcDraftDef": "export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }",
+ "TcDraftItemDef": "export interface TcDraftItemDef {\n    line: number; name: string; automationId: string; draft: TcDraftDef;\n    facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };\n    existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };\n}",
+ "TcPublishResultDef": "export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string }",
  "RunInfo": "export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }",
  "BisectStep": "export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }",
  "BisectInfo": "export interface BisectInfo {\n    state: 'running' | 'found' | 'inconclusive' | 'error' | 'stopped'; good: string; bad: string; commits: number; estimate: number; steps: BisectStep[];\n    current?: { commit: string; subject: string }; result?: { commit: string; subject: string; author: string; date: string; files: string[] };\n    candidates?: Array<{ commit: string; subject: string }>; message?: string; startedAt: string; endedAt?: string; feature: string; scenario: string; project: string; env: string;\n}",
