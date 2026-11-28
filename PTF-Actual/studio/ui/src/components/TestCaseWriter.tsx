@@ -51,7 +51,13 @@ export function TestCaseWriter({ file, lines, onClose }: { file: string; lines?:
             })
             .catch((e) => setErr(errText(e))).finally(() => setLoading(false));
     }, [file, lines]);
-    React.useEffect(() => { draft(false); }, [draft]);
+    // Copilot words the test cases whenever it is ready (signed in, or a key / token set); the rules only when it is not.
+    React.useEffect(() => {
+        let live = true;
+        api.agentStatus().then((st) => { const ready = !!st.sdk?.installed && (!!st.auth?.isAuthenticated || st.providerKeySet || st.copilotTokenSet); if (live) { setCopilot(ready); draft(ready); } })
+            .catch(() => live && draft(false));
+        return () => { live = false; };
+    }, [draft]);
     React.useEffect(() => {
         if (!meta) return;
         api.testPlans({ project: meta.project, env: meta.env }).then((r) => { setPlans(r.plans); }).catch((e) => { setPlans([]); setErr(errText(e)); });
@@ -170,7 +176,7 @@ export function TestCaseWriter({ file, lines, onClose }: { file: string; lines?:
                 <Typography.Text className="mono" style={{ fontSize: 12 }}>{file}</Typography.Text>
                 {meta && <Tag bordered={false}>{meta.project} · {meta.env}</Tag>}
                 <span style={{ flex: 1 }} />
-                <Tooltip title="Copilot rewrites each test case's wording from the scenario, its data and its SQL. Its answer is checked (no Gherkin, no code, parameters kept, no secrets); the rules' wording stays when it fails.">
+                <Tooltip title="Copilot writes each test case from what the scenario's code really does and checks (its step definitions, page methods and elements), its data and its SQL. Its answer is checked (no Gherkin, no code, parameters kept, no secrets); simple rules write it when Copilot is not set up.">
                     <Space size={6}><RobotOutlined /><span>Word with Copilot</span><Switch size="small" checked={copilot} disabled={loading} onChange={(v) => { setCopilot(v); draft(v); }} /></Space>
                 </Tooltip>
             </div>

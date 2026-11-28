@@ -1434,6 +1434,8 @@ export function createServer(opts: ServerOptions): StudioServer {
         const deps: FactsDeps = {
             readFile: (rel) => { try { const r = ws.read(rel); return r.binary ? null : r.content; } catch { return null; } },
             stepDefs: stepDefs(file), config, env: t.env,
+            pages: (() => { try { return projectModel(t.project, t.env).pages; } catch { return []; } })(),
+            secrets: opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : [],
             rows: async (src) => dataRowsFor(t.project, t.env, { kind: 'file', file: src.source.trim(), sheet: src.sheet, path: (src.type ?? path.extname(src.source).slice(1)).toLowerCase() === 'json' ? src.path || '$' : undefined }),
         };
         // Azure DevOps: where each scenario's test case is (its tag, else its automation id), and whether someone

@@ -17,6 +17,7 @@ import { nameGuid } from './testPlans';
 import { definitionFor, StepDef } from '../lang/steps';
 import { SENSITIVE_KEY } from '../framework/standards';
 import { filterRows, DataRow } from '../data/rowFilter';
+import type { ExistingPage } from '../framework/code';
 
 export interface WriterStep {
     keyword: string; text: string; line: number; background: boolean;
@@ -26,6 +27,10 @@ export interface WriterStep {
     def?: { file: string; line: number };
     /** SQL the step's code uses (configuration keys whose value is a query). */
     sql: Array<{ key: string; query: string }>;
+    /** What the step really does: its definition's code and the page methods it calls (secrets masked, trimmed). */
+    code?: string;
+    /** The page elements that code uses, with their descriptions (what a tester sees). */
+    elements?: Array<{ name: string; description: string }>;
 }
 export interface ExamplesSource { source: string; type?: string; path?: string; filter?: string; sheet?: string }
 export interface TcFacts {
@@ -125,6 +130,10 @@ export interface FactsDeps {
     /** Rows of a data source (all of them; the filter is applied here). */
     rows: (src: ExamplesSource) => Promise<DataRow[]>;
     env: string;
+    /** The project's page objects (to follow a step into the page methods it calls and the elements they use). */
+    pages?: ExistingPage[];
+    /** Secret values (the Studio's store): never sent anywhere. */
+    secrets?: string[];
 }
 
 const SQL = /^\s*(select|insert|update|delete|with|exec|execute|merge|call|begin)\b/i;
@@ -154,6 +163,54 @@ export function sqlIn(code: string, config: Record<string, string>): Array<{ key
     return [...out].map(([key, query]) => ({ key, query }));
 }
 
+/** The body of a class's method by its name (async or not, any modifiers). */
+export function methodByName(text: string, name: string): string {
+    const m = new RegExp(`(?:^|\\n)\\s*(?:public |private |protected |static |async )*${name.replace(/[$]/g, '\\$')}\\s*(?:<[^>]*>)?\\(`).exec(text);
+    if (!m) return '';
+    const line = text.slice(0, m.index + (text[m.index] === '\n' ? 1 : 0)).split('\n').length;
+    return methodBody(text, line);
+}
+
+/** Code with secrets masked: string values next to password-like names, and known secret values. */
+export function maskCode(code: string, secrets: string[] = []): string {
+    let out = code.replace(/\b(\w*(?:pass(?:word|code)?|pwd|secret|token|api_?key)\w*)(\s*[:=,(]\s*)(['"`])([^'"`\n]{2,})\3/gi, (_m, k: string, sep: string, q: string) => `${k}${sep}${q}***${q}`);
+    for (const v of secrets) if (v && v.length >= 4) out = out.split(v).join('***');
+    return out;
+}
+
+/**
+ * What a step really does: its definition's body, then (one level) the page methods it calls through its @Page
+ * fields, and the elements those use with their descriptions.
+ */
+export function stepCode(defFileText: string, defLine: number, pages: ExistingPage[]): { code: string; elements: Array<{ name: string; description: string }> } {
+    const body = methodBody(defFileText, defLine);
+    // @Page('id') private field!: Class;  /  private field!: Class (a page class)
+    const fields = new Map<string, ExistingPage>();
+    for (const m of defFileText.matchAll(/(?:@Page\(\s*['"`]([^'"`]+)['"`]\s*\)\s*)?(?:private|public|protected)?\s*(?:readonly\s+)?(\w+)!?\s*:\s*(\w+)/g)) {
+        const page = pages.find((p) => p.className === m[3] || (m[1] && p.id === m[1]));
+        if (page) fields.set(m[2], page);
+    }
+    const parts = [body.trim()];
+    const elements = new Map<string, string>();
+    const addElements = (code: string, page: ExistingPage, via: RegExp) => {
+        for (const e of code.matchAll(via)) {
+            const el = page.elements.find((x) => x.prop === e[1]);
+            if (el) elements.set(`${page.className}.${el.prop}`, el.description || el.text || el.name || el.prop);
+        }
+    };
+    for (const [field, page] of fields) {
+        const calls = [...new Set([...body.matchAll(new RegExp(`this\\.${field}\\.(\\w+)\\s*\\(`, 'g'))].map((x) => x[1]))];
+        addElements(body, page, new RegExp(`this\\.${field}\\.(\\w+)\\b`, 'g'));
+        for (const c of calls.slice(0, 4)) {
+            const b = methodByName(page.text, c);
+            if (!b) continue;
+            parts.push(`// ${page.className}.${c}()\n${b.trim()}`);
+            addElements(b, page, /this\.(\w+)\b/g);
+        }
+    }
+    return { code: parts.filter(Boolean).join('\n').slice(0, 2000), elements: [...elements].map(([name, description]) => ({ name, description })).slice(0, 12) };
+}
+
 export async function gatherFacts(featurePath: string, featureText: string, line: number, d: FactsDeps): Promise<TcFacts> {
     const sc = parseScenario(featureText, line);
     if (!sc) throw new Error(`No scenario on line ${line} of ${featurePath}.`);
@@ -161,12 +218,14 @@ export async function gatherFacts(featurePath: string, featureText: string, line
     const steps: WriterStep[] = sc.steps.map((s) => {
         const def = definitionFor(featureText, s.line, d.stepDefs);
         let sql: WriterStep['sql'] = [];
+        let code: string | undefined, elements: WriterStep['elements'];
         if (def && !def.builtIn) {
             const k = `${def.file}:${def.line}`;
-            if (!bodies.has(k)) { const t = d.readFile(def.file); bodies.set(k, t ? methodBody(t, def.line) : ''); }
-            sql = sqlIn(bodies.get(k)!, d.config);
+            if (!bodies.has(k)) { const t = d.readFile(def.file); bodies.set(k, t ? JSON.stringify(stepCode(t, def.line, d.pages ?? [])) : ''); }
+            const sc2 = bodies.get(k) ? JSON.parse(bodies.get(k)!) as ReturnType<typeof stepCode> : null;
+            if (sc2) { sql = sqlIn(sc2.code, d.config); code = maskCode(sc2.code, d.secrets); elements = sc2.elements; }
         }
-        return { ...s, ...(def ? { def: { file: def.file, line: def.line } } : {}), sql };
+        return { ...s, ...(def ? { def: { file: def.file, line: def.line } } : {}), sql, ...(code ? { code } : {}), ...(elements?.length ? { elements } : {}) };
     });
     let rows: DataRow[] = [], rowsTotal = 0, problem: string | undefined;
     if (sc.table) { rows = sc.table; rowsTotal = rows.length; }
@@ -298,6 +357,18 @@ export function inferredExpected(action: string): string {
     return '';
 }
 
+/** What a step's code waits for or checks, as a tester sees it ("The Dashboard heading is shown"). */
+export function expectedFromCode(s: Pick<WriterStep, 'code' | 'elements'>): string {
+    if (!s.code || !s.elements?.length) return '';
+    const seen: string[] = [];
+    for (const e of s.elements) {
+        const prop = e.name.split('.').pop()!;
+        const re = new RegExp(`(?:\\b${prop}\\b[^;\\n]*\\.(?:waitForVisible|waitFor|isVisible|toBeVisible|assertVisible|shouldBeVisible)|(?:toBeVisible|assertVisible|toHaveText|toContainText)\\([^)]*\\b${prop}\\b)`);
+        if (re.test(s.code)) seen.push(cap(e.description.replace(/\.$/, '')));
+    }
+    return seen.length ? `${seen.slice(0, 3).join(', ')} ${seen.length === 1 ? 'is' : 'are'} shown.` : '';
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** Steps with <name> placeholders turned into @name parameters (and quoted placeholders unquoted). */
@@ -322,7 +393,15 @@ export function ruleDraft(f: TcFacts): TcDraft {
         else { const cur = steps[steps.length - 1]; cur.expected = cur.expected ? `${cur.expected}\n${exp}` : exp; }
         last = 'expected';
     }
-    for (const s of steps) if (!s.expected) s.expected = inferredExpected(s.action);
+    // An action with no check: what its code waits for or checks (an element's description), else a rule's guess.
+    let ai = -1;
+    const actionSteps = f.steps.filter((s) => { const kw = s.keyword === 'Then' || isCheck(s.text) ? 'expected' : 'action'; return kw === 'action'; });
+    for (const st of steps) {
+        ai++;
+        if (st.expected) continue;
+        const src = actionSteps[ai];
+        st.expected = (src && expectedFromCode(src)) || inferredExpected(st.action);
+    }
     // Parameters: the data columns the steps use, one row per data row.
     const pnames = [...names].filter((n) => usedNames.has(n));
     const parameters = f.scenario.outline && pnames.length ? { names: pnames, rows: f.rows.map((r) => Object.fromEntries(pnames.map((n) => [n, r[n] ?? '']))) } : undefined;
@@ -354,6 +433,7 @@ export function ruleDraft(f: TcFacts): TcDraft {
 // ------------------------------------------------------------------------------------------------ Copilot
 
 export const WRITER_INSTRUCTIONS = `You write Azure DevOps manual test cases from automated BDD scenarios, for testers who do not read code.
+For each Gherkin step you get the code that runs it (its step definition and the page methods it calls) and the page elements it uses with their descriptions. Read the code to learn what the step really does and, above all, what it checks (its assertions): the expected results come from those checks, in the tester's words. The draft is only a starting point made by simple rules: improve it.
 Rules:
 - Each step: one short imperative sentence a person follows in the application ("Click Search", "Enter @user in User name"). No Given/When/Then/And, no "I", no code, locators, CSS, XPath, method or file names.
 - Each expected result: what the tester sees, concrete and observable ("The System Users list shows only users with the role ESS"). Use the values and checks the scenario really makes; do not invent checks.
@@ -367,7 +447,11 @@ Answer with JSON only: {"title": "...", "steps": [{"action": "...", "expected": 
 export function copilotPrompt(f: TcFacts, d: TcDraft): string {
     return JSON.stringify({
         feature: f.featureName, scenario: f.scenario.name, environment: f.env.name,
-        gherkin: f.steps.map((s) => `${s.keyword} ${s.text}${s.sql.length ? `   [uses SQL: ${s.sql.map((q) => q.key).join(', ')}]` : ''}`),
+        steps: f.steps.map((s) => ({
+            gherkin: `${s.keyword} ${s.text}`, ...(s.table?.length ? { table: s.table } : {}),
+            ...(s.code ? { code: s.code } : {}), ...(s.elements?.length ? { elements: s.elements } : {}),
+            ...(s.sql.length ? { sql: s.sql.map((q) => ({ key: q.key, query: q.query.slice(0, 400) })) } : {}),
+        })),
         parameters: d.parameters?.names ?? [], exampleRow: d.parameters?.rows[0] ?? {},
         draft: { title: d.title, steps: d.steps },
     }, null, 1);

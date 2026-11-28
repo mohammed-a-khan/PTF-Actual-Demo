@@ -146,3 +146,28 @@ test('one question to Copilot: a session without tools, its answer, then it ends
     const slow = await askOnce({ ...agent, async send() { /* never answers */ } } as never, { repoRoot: '/r', title: 'T', instructions: 'I', message: 'x', timeoutMs: 50 });
     assert.match(slow.error!, /No answer within/);
 });
+
+test('what a step really does: its code and the page methods it calls, elements with their descriptions, secrets masked', async () => {
+    const { stepCode, maskCode, expectedFromCode } = await import('../src/ado/testCaseWriter');
+    const steps = `export class LoginSteps {
+    @Page('login') private loginPage!: LoginPage;
+    @CSBDDStepDef('I log in')
+    async login() {
+        await this.loginPage.signIn();
+    }
+}`;
+    const page = { className: 'LoginPage', id: 'login', file: 'p.ts', methods: [], text: `class LoginPage {
+    public async signIn(): Promise<void> {
+        await this.username.fill('admin');
+        await this.password.fill(password = 'hunter22');
+        await this.loginButton.click();
+        await this.dashboardHeading.waitForVisible();
+    }
+}`, elements: [{ prop: 'username', description: 'User name field' }, { prop: 'loginButton', description: 'Login button' }, { prop: 'dashboardHeading', description: 'Dashboard heading' }] };
+    const r = stepCode(steps, 3, [page]);
+    assert.match(r.code, /this\.loginPage\.signIn\(\)[\s\S]*\/\/ LoginPage\.signIn\(\)[\s\S]*loginButton\.click/);
+    assert.deepEqual(r.elements.map((e) => e.description), ['User name field', 'Login button', 'Dashboard heading']);
+    assert.equal(maskCode(r.code).includes('hunter22'), false, 'a value next to a password name is masked');
+    assert.equal(maskCode("fill('S3cr3t!x')", ['S3cr3t!x']), "fill('***')", 'a stored secret value is masked anywhere');
+    assert.equal(expectedFromCode(r), 'Dashboard heading is shown.', 'what the code waits for is what the tester sees');
+});
