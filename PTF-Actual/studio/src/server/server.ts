@@ -19,6 +19,7 @@ import { installHooks } from '../git/hooks';
 import { frameworkDefaultKeys, HealthCheck, missingKeys, nodeCheck, playwrightBrowsers, usedConfigKeys } from '../doctor/doctor';
 import { safeRepoPath, writeFileInRepo } from '../core/safePath';
 import * as path from 'path';
+import * as os from 'os';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { DiffOptions, GitService, INDEX_LOCK_MESSAGE, Override, STALE_HUNK_MESSAGE } from '../git/service';
 import { GitError } from '../git/run';
@@ -37,6 +38,7 @@ import { BASELINE_MAX } from '../agents/baselines';
 import { changeCount } from '../agents/hunks';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
+import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
 import { ChangedElsewhere, checkVersion as checkAgentVersion, fileVersion as agentFileVersion, textVersion } from '../agents/version';
 import { htmlText, KnowledgeBase, KnowledgeDoc, KNOWLEDGE_FILE } from '../agents/knowledge';
 import { deliver, deliverInbox, Delivery, NotifyChannel, NotifyStore, previousState, runNote, secretName as notifySecret, shouldNotify, validateChannels, validateWebhook } from '../notify/notify';
@@ -2927,6 +2929,151 @@ export function createServer(opts: ServerOptions): StudioServer {
         }
         log('triage.bugs', `Updated bugs from the test results: ${results.filter((r) => r.ok).map((r) => `${r.kind}${r.bug ? ` ${r.bug}` : ''}`).join(', ') || 'none'}`);
         return { results };
+    });
+    // ---------------------------------------------------------------- bug writer (src/quality/bugWriter.ts)
+    // A cause of failure as a bug a person would have written: the steps as they ran (the failing one marked),
+    // expected vs actual, evidence attached, test cases and stories linked, where and with what it failed; an open
+    // bug for the same cause gets a "seen again" comment instead. Copilot may word it (checked); a preview first.
+    const bugFactsFor = async (b: Record<string, unknown>): Promise<{ facts: BugFacts; t: { project: string; env: string }; evidenceRoot?: string }> => {
+        const tag = tagParam(b.tag);
+        const { catalog, runs, project } = qualityRuns({ project: typeof b.qualityProject === 'string' ? b.qualityProject : 'all' });
+        const report = buildQuality({ runs, catalog, window: 200, project, gate: readQualityState().gate });
+        const g = report.groups.find((x) => signatureTag(x.signature) === tag);
+        if (!g) throw new BadRequest('That cause of failure is not in the recent runs any more.');
+        // The latest result of this cause, and the run it was in.
+        const scs = g.scenarios.map((x) => report.scenarios.find((y) => y.key === x.key)).filter((x): x is NonNullable<typeof x> => !!x);
+        const hits = scs.flatMap((sc) => sc.results.filter((r) => r.status === 'failed' && r.signature === g.signature).map((r) => ({ sc, r }))).sort((a, b2) => a.r.at.localeCompare(b2.r.at));
+        const last = hits.at(-1);
+        const qrun = last ? runs.find((x) => x.run.id === last.r.run)?.run : undefined;
+        const t = adoTarget({ ...(b.project ? { project: String(b.project) } : qrun?.project ? { project: qrun.project } : {}), ...(b.env ? { env: String(b.env) } : qrun?.env ? { env: qrun.env } : {}) });
+        let latest: BugFacts['latest'], evidenceRoot: string | undefined, browser: string | undefined, commit: string | undefined;
+        if (last) {
+            try {
+                const sr = runner.get(last.r.run);
+                const base = sr ? runner.base(sr) : opts.repoRoot;
+                const reportDir = sr?.summary?.reportDir ?? qrun?.reportDir;
+                if (reportDir) {
+                    const ev = readEvidence(base, reportDir, { features: indexFeatures(base), ...(sr ? { ran: sr.request.features } : {}) });
+                    const es = ev.scenarios.find((x) => x.name === last.sc.name && x.status === 'failed') ?? ev.scenarios.find((x) => x.name === last.sc.name);
+                    evidenceRoot = path.join(base, ev.resultsRoot);
+                    if (es) latest = { run: last.r.run, at: last.r.at, scenario: es.name, steps: es.steps.map((st) => ({ text: triageMask(st.text), status: st.status, ...(st.error ? { error: triageMask(st.error) } : {}) })), ...(es.failedStep ? { failedStep: { name: triageMask(es.failedStep.name), ...(es.failedStep.error ? { error: triageMask(es.failedStep.error) } : {}) } } : {}), files: [...es.files, ...(es.failedStep?.screenshot && !es.files.some((f) => f.file === es.failedStep!.screenshot!.file) ? [es.failedStep.screenshot] : []), ...ev.run.filter((f) => ['log', 'console', 'har'].includes(f.kind))].map((f) => ({ kind: f.kind, file: f.file, name: f.name, size: f.size })) };
+                }
+                browser = (sr?.request as { browser?: string } | undefined)?.browser;
+                commit = sr?.commit;
+            } catch { /* no evidence: the bug says so */ }
+        }
+        // Each scenario's test cases (@TestCaseId) and stories (@LinkedStory / @Story) from its tags.
+        const tagIds = (file: string | undefined, line: number | undefined, re: RegExp) => {
+            if (!file || !line) return [];
+            try {
+                const lines = ws.read(file).binary ? [] : (ws.read(file) as { content: string }).content.split(/\r?\n/);
+                const out: number[] = [];
+                for (let i = line - 2; i >= 0 && /^\s*(@|#|$)/.test(lines[i]); i--) for (const m of lines[i].matchAll(re)) for (const n of (m[1] ?? '').split(',')) if (/^\d+$/.test(n.trim())) out.push(Number(n));
+                for (const l of lines) { if (/^\s*Feature\s*:/.test(l)) break; if (/^\s*@/.test(l)) for (const m of l.matchAll(re)) for (const n of (m[1] ?? '').split(',')) if (/^\d+$/.test(n.trim())) out.push(Number(n)); }
+                return [...new Set(out)];
+            } catch { return []; }
+        };
+        const values = (() => { try { return resolveFor(t.project, t.env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const fw = (() => { try { return JSON.parse(fs.readFileSync(path.join(opts.repoRoot, 'node_modules', '@mdakhan.mak', 'cs-playwright-test-framework', 'package.json'), 'utf8')).version as string; } catch { return undefined; } })();
+        commit ??= (await runGit(['rev-parse', '--short', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim() || undefined;
+        const branch = (await runGit(['branch', '--show-current'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
+        // An open bug for this cause already.
+        let existing: BugFacts['existing'];
+        try {
+            const ado = adoClient(t.project, t.env);
+            const [bugs, states] = await Promise.all([bugsOf(ado, [tag], []), bugStates(ado)]);
+            const open = bugs.find((x) => !states.done.has(x.state));
+            if (open) existing = { id: open.id, title: triageMask(open.title), state: open.state, url: open.url ?? '' };
+        } catch { /* Azure DevOps not reachable: a new bug */ }
+        const facts: BugFacts = {
+            tag, signature: triageMask(g.signature), category: g.category, sample: triageMask(g.sample), failures: g.failures, runs: g.runs, firstSeen: g.firstSeen, lastSeen: g.lastSeen,
+            scenarios: g.scenarios.map((x) => { const sc = report.scenarios.find((y) => y.key === x.key); return { name: x.name, feature: x.feature, ...(sc?.file ? { file: sc.file, line: sc.line } : {}), testCases: tagIds(sc?.file, sc?.line, /@TestCaseId:\{?([\d,\s]+)\}?/gi), stories: tagIds(sc?.file, sc?.line, /@(?:LinkedStory|Story|UserStory):\{?([\d,\s]+)\}?/gi) }; }),
+            ...(latest ? { latest } : {}),
+            env: { name: t.env, ...(values.BASE_URL ? { baseUrl: values.BASE_URL } : {}) },
+            system: Object.fromEntries(Object.entries({ Browser: browser ?? values.BROWSER, 'Operating system': `${os.type()} ${os.release()}`, Framework: fw, Commit: commit, Branch: branch || undefined, Run: latest?.run }).filter(([, v]) => !!v)) as Record<string, string>,
+            ...(existing ? { existing } : {}),
+        };
+        return { facts, t, ...(evidenceRoot ? { evidenceRoot } : {}) };
+    };
+    app.post('/api/bugs/draft', async (req) => {
+        const b = body(req);
+        const { facts } = await bugFactsFor(b);
+        let draft = ruleBugDraft(facts);
+        if (b.copilot === true) {
+            const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Bug report: ${facts.scenarios[0]?.name ?? facts.tag}`, instructions: BUG_INSTRUCTIONS, message: bugPrompt(facts, draft), timeoutMs: 120_000 });
+            draft = r.error ? { ...draft, notes: [...draft.notes, `Copilot did not answer: ${r.error}`] } : applyBugWording(draft, jsonIn(r.answer), opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : []);
+        }
+        return { facts: { ...facts, latest: facts.latest ? { ...facts.latest, steps: facts.latest.steps.slice(0, 80) } : undefined }, draft };
+    });
+    app.post('/api/bugs/file', async (req) => {
+        const b = body(req);
+        if (b.confirm !== true) throw new BadRequest('Confirm filing the bug.');
+        const { facts, t, evidenceRoot } = await bugFactsFor(b);
+        const d0 = (b.draft ?? {}) as Record<string, unknown>;
+        const base = ruleBugDraft(facts);
+        const pickNames = new Set(Array.isArray(d0.attach) ? (d0.attach as Array<{ file?: unknown; pick?: unknown }>).filter((a) => a.pick === true).map((a) => String(a.file)) : base.attach.filter((a) => a.pick).map((a) => a.file));
+        const draft: BugDraft = {
+            ...base,
+            title: triageMask(str(d0.title ?? base.title, 'title', { max: 255 })),
+            summary: triageMask(content(d0.summary ?? base.summary).slice(0, 5000)),
+            severity: (['1 - Critical', '2 - High', '3 - Medium', '4 - Low'] as const).includes(d0.severity as never) ? d0.severity as BugDraft['severity'] : base.severity,
+            priority: [1, 2, 3, 4].includes(Number(d0.priority)) ? Number(d0.priority) as BugDraft['priority'] : base.priority,
+            preconditions: Array.isArray(d0.preconditions) ? (d0.preconditions as unknown[]).map((x) => triageMask(String(x).slice(0, 1000))).filter(Boolean).slice(0, 20) : base.preconditions,
+            steps: Array.isArray(d0.steps) ? (d0.steps as Array<Record<string, unknown>>).map((x) => ({ text: triageMask(String(x?.text ?? '').slice(0, 1000)), ...(x?.failed === true ? { failed: true } : {}) })).filter((x) => x.text.trim()).slice(0, 100) : base.steps,
+            expected: triageMask(content(d0.expected ?? base.expected).slice(0, 3000)),
+            actual: triageMask(content(d0.actual ?? base.actual).slice(0, 5000)),
+            ...(typeof d0.analysis === 'string' && d0.analysis.trim() ? { analysis: triageMask(d0.analysis.slice(0, 3000)) } : {}),
+            attach: base.attach.map((a) => ({ ...a, pick: pickNames.has(a.file) })),
+            links: { testCases: Array.isArray((d0.links as { testCases?: unknown })?.testCases) ? ((d0.links as { testCases: unknown[] }).testCases).map(Number).filter((n) => Number.isInteger(n) && n > 0) : base.links.testCases, stories: Array.isArray((d0.links as { stories?: unknown })?.stories) ? ((d0.links as { stories: unknown[] }).stories).map(Number).filter((n) => Number.isInteger(n) && n > 0) : base.links.stories },
+        };
+        const ado = adoClient(t.project, t.env);
+        const relations: Array<{ op: 'add'; path: string; value: unknown }> = [];
+        const notes: string[] = [];
+        // The evidence: only files of this run's results (the names the draft listed), each as it is.
+        for (const a of draft.attach.filter((x) => x.pick).slice(0, 20)) {
+            try {
+                if (!evidenceRoot) throw new Error('the run\'s results folder is gone');
+                const abs = path.resolve(evidenceRoot, a.file);
+                if (!abs.startsWith(path.resolve(evidenceRoot) + path.sep)) throw new Error('outside the results');
+                const st = fs.statSync(abs);
+                if (st.size > 130 * 1024 * 1024) throw new Error('larger than Azure DevOps takes');
+                const up = await ado.uploadAttachment(a.name || path.basename(a.file), fs.readFileSync(abs));
+                relations.push({ op: 'add', path: '/relations/-', value: { rel: 'AttachedFile', url: up.url, attributes: { comment: `${a.kind} of the failed test` } } });
+            } catch (e) { notes.push(`${a.name}: not attached (${(e as Error).message})`); }
+        }
+        const wi = (id: number) => `${ado.orgUrl}/_apis/wit/workItems/${id}`;
+        const mode = b.mode === 'existing' && facts.existing ? 'existing' : 'new';
+        if (mode === 'existing') {
+            const id = facts.existing!.id;
+            await ado.post(`wit/workItems/${id}/comments?api-version=7.1-preview.4`, { text: triageMask(seenAgainHtml(draft, facts)) }, 'project', 'Work Items (Read & write)');
+            if (relations.length) await ado.jsonPatch('PATCH', `wit/workitems/${id}`, relations);
+            log('bug.seen-again', `Added a "seen again" to bug ${id} (${relations.length} file(s))`, { bug: id });
+            return { id, url: facts.existing!.url, mode, notes };
+        }
+        const fields: Array<{ op: 'add'; path: string; value: unknown }> = [
+            { op: 'add', path: '/fields/System.Title', value: draft.title },
+            { op: 'add', path: '/fields/Microsoft.VSTS.TCM.ReproSteps', value: triageMask(bugHtml(draft, facts)) },
+            { op: 'add', path: '/fields/Microsoft.VSTS.TCM.SystemInfo', value: triageMask(systemInfoHtml(facts)) },
+            { op: 'add', path: '/fields/Microsoft.VSTS.Common.Priority', value: draft.priority },
+            { op: 'add', path: '/fields/Microsoft.VSTS.Common.Severity', value: draft.severity },
+            { op: 'add', path: '/fields/System.Tags', value: draft.tags.join('; ') },
+        ];
+        const links = [
+            ...draft.links.testCases.map((id) => ({ op: 'add' as const, path: '/relations/-', value: { rel: 'Microsoft.VSTS.Common.TestedBy-Forward', url: wi(id), attributes: { comment: 'The test case that found it' } } })),
+            ...draft.links.stories.map((id) => ({ op: 'add' as const, path: '/relations/-', value: { rel: 'System.LinkTypes.Related', url: wi(id), attributes: { comment: 'The story under test' } } })),
+        ];
+        let created: { id: number };
+        try { created = await ado.jsonPatch<{ id: number }>('POST', 'wit/workitems/$Bug', [...fields, ...links, ...relations]); }
+        catch (e) {
+            // A process without Severity / System Info on bugs (e.g. Scrum): filed without them.
+            if (!/Severity|SystemInfo|TF51535|field/i.test((e as Error).message)) throw new BadRequest((e as Error).message);
+            notes.push('Severity / System Info are not fields of this project\'s bugs: left out.');
+            created = await ado.jsonPatch<{ id: number }>('POST', 'wit/workitems/$Bug', [...fields.filter((f) => !/Severity|SystemInfo/.test(f.path)), ...links, ...relations]);
+        }
+        const prev = readTriage(opts.repoRoot)[facts.tag];
+        writeTriage(opts.repoRoot, facts.tag, { signature: facts.signature, verdict: prev?.verdict ?? 'product-bug', ...(prev?.note ? { note: prev.note } : {}), bug: created.id, by: opts.userName ?? 'unknown' });
+        log('bug.file', `Filed bug ${created.id} "${draft.title}" (${relations.length} file(s), ${links.length} link(s))`, { bug: created.id });
+        return { id: created.id, url: `${ado.orgUrl}/${encodeURIComponent(ado.projectName)}/_workitems/edit/${created.id}`, mode, notes };
     });
     /** File a bug for a cause of failure (its scenarios, latest message, signature; tagged like the framework's). */
     app.post('/api/triage/bug', async (req) => {

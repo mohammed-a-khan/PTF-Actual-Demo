@@ -25,7 +25,7 @@ export interface AdoSettings {
     sleep?: (ms: number) => Promise<void>;
 }
 
-export interface AdoRequest { method: string; url: string; headers: Record<string, string>; body?: string; /** Keep the response as bytes only. */ binary?: boolean }
+export interface AdoRequest { method: string; url: string; headers: Record<string, string>; body?: string; /** A file's bytes (an upload), sent instead of body. */ bytes?: Buffer; /** Keep the response as bytes only. */ binary?: boolean }
 export interface AdoResponse { status: number; body: string; headers?: Record<string, string>; /** The undecoded bytes (binary downloads). */ raw?: Buffer }
 
 /** Throttled (429) or briefly unavailable (503): wait as told (Retry-After), at most this many times. */
@@ -84,7 +84,8 @@ function realTransport(conn?: Connection) {
         });
         r.on('timeout', () => r.destroy(new Error('Azure DevOps did not answer within 30 seconds.')));
         r.on('error', reject);
-        if (req.body) r.write(req.body);
+        if (req.bytes) r.write(req.bytes);
+        else if (req.body) r.write(req.body);
         r.end();
     });
 }
@@ -141,6 +142,22 @@ export class AdoClient {
     /** A JSON Patch document (creating or changing a work item). */
     jsonPatch<T>(method: 'POST' | 'PATCH', pathAndQuery: string, ops: unknown[], need = 'Work Items (Read & write)'): Promise<T> {
         return this.callFull<T>(method, pathAndQuery, ops, 'project', need, 'application/json-patch+json').then((r) => r.data);
+    }
+
+    /**
+     * Upload a file for a work item (a bug's screenshot, video, trace, log): the file's bytes as they are.
+     * Returns the attachment's URL, to add to the work item as an AttachedFile relation.
+     */
+    async uploadAttachment(fileName: string, data: Buffer, need = 'Work Items (Read & write)'): Promise<{ id: string; url: string }> {
+        const name = fileName.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 200) || 'file';
+        const res = await this.send({
+            method: 'POST', url: `${this.base()}/_apis/wit/attachments?fileName=${encodeURIComponent(name)}&api-version=${this.api}`,
+            headers: { Authorization: await this.auth(), 'Content-Type': 'application/octet-stream', Accept: 'application/json', 'Content-Length': String(data.length) }, bytes: data,
+        }).catch((e: NodeJS.ErrnoException) => { throw new AdoError(reachError(e), 0); });
+        if (rejected(res)) throw new AdoError(REJECTED, res.status);
+        if (res.status === 403) throw new AdoError(`Your access token is not allowed to do this. It needs the "${need}" scope.`, res.status);
+        if (res.status < 200 || res.status >= 300) { let msg = res.body.slice(0, 300); try { msg = JSON.parse(res.body).message ?? msg; } catch { /* text */ } throw new AdoError(`Azure DevOps error ${res.status}: ${msg}`, res.status); }
+        return JSON.parse(res.body) as { id: string; url: string };
     }
 
     /** A plain-text resource (e.g. a pipeline task log). */

@@ -46,3 +46,14 @@
 .visual-drawer-title > .ant-tag { flex: none; }
 /* Healed locators: on a narrow screen a line says the table scrolls sideways. */
 .h-scroll-hint { display: block; font-size: 12px; padding: 2px 12px 6px; }
+
+/* Bug writer */
+.bw-label { font-size: 12px; font-weight: 600; color: var(--muted, rgba(127,127,127,.95)); margin-bottom: 4px; }
+.bw-steps { margin: 0 0 6px; padding-inline-start: 22px; display: flex; flex-direction: column; gap: 6px; }
+.bw-steps li > * { vertical-align: top; }
+.bw-steps li { display: list-item; }
+.bw-steps li .ant-input { width: calc(100% - 190px); margin-inline-end: 8px; }
+.bw-steps li.bw-failed .ant-input { border-color: var(--ant-color-error, #d4380d); }
+.bw-steps li.bw-failed::marker { color: var(--ant-color-error, #d4380d); font-weight: 700; }
+.bw-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 700px) { .bw-two { grid-template-columns: 1fr; } .bw-steps li .ant-input { width: 100%; } }

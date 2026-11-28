@@ -3103,6 +3103,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "bugDraft",
+  "area": "bugs",
+  "method": "POST",
+  "path": "/api/bugs/draft",
+  "args": "b: { tag: string; qualityProject?: string; project?: string; env?: string; copilot?: boolean }",
+  "body": "b",
+  "result": "{ facts: BugFactsDef; draft: BugDraftDef }"
+ },
+ {
+  "name": "bugFile",
+  "area": "bugs",
+  "method": "POST",
+  "path": "/api/bugs/file",
+  "args": "b: { tag: string; draft: BugDraftDef; mode: 'new' | 'existing'; qualityProject?: string; project?: string; env?: string }",
+  "body": "{ ...b, confirm: true }",
+  "result": "{ id: number; url: string; mode: 'new' | 'existing'; notes: string[] }"
+ },
+ {
   "name": "testcaseDraft",
   "area": "testcases",
   "method": "POST",
@@ -3524,5 +3542,8 @@ export const TYPES: Record<string, string> = {
  "StepDetail": "export interface StepDetail { text: string; status: string; durationMs?: number; error?: string; screenshot?: EvidenceFile; actions: StepAction[] }",
  "ScenarioEvidence": "export interface ScenarioEvidence {\n    index: number; name: string; feature: string; status: string; durationMs?: number;\n    steps: StepDetail[]; location?: { file: string; line: number };\n    failedStep?: { name: string; error?: string; screenshot?: EvidenceFile }; files: EvidenceFile[]; matchedByTime: boolean;\n}",
  "RunEvidence": "export interface RunEvidence { resultsRoot: string; reportIndex: string | null; scenarios: ScenarioEvidence[]; run: EvidenceFile[]; hasPlaywright: boolean }",
- "LogLine": "export interface LogLine { n: number; stream: 'out' | 'err' | 'studio'; text: string }"
+ "LogLine": "export interface LogLine { n: number; stream: 'out' | 'err' | 'studio'; text: string }",
+ "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
+ "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
+ "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; wording: 'rules' | 'copilot'; notes: string[];\n}"
 };

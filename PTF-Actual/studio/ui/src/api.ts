@@ -1251,6 +1251,8 @@ export const api = {
     healPreview: (key: string, healed: string) => request<HealPreview>('POST', '/api/healing/preview', { key, healed }),
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
+    bugDraft: (b: { tag: string; qualityProject?: string; project?: string; env?: string; copilot?: boolean }) => request<{ facts: BugFactsDef; draft: BugDraftDef }>('POST', '/api/bugs/draft', b),
+    bugFile: (b: { tag: string; draft: BugDraftDef; mode: 'new' | 'existing'; qualityProject?: string; project?: string; env?: string }) => request<{ id: number; url: string; mode: 'new' | 'existing'; notes: string[] }>('POST', '/api/bugs/file', { ...b, confirm: true }),
     testcaseDraft: (b: { file: string; lines?: number[]; copilot?: boolean; project?: string; env?: string }) => request<{ file: string; project: string; env: string; items: TcDraftItemDef[]; defaults?: { plan?: number; suite?: number }; adoProblem?: string }>('POST', '/api/testcases/draft', b),
     testcasePublish: (b: { file: string; plan: number; suite: number; items: Array<{ line: number; name: string; draft: TcDraftDef; testCaseId?: number | null; overwrite?: boolean }>; writeTags: boolean; project?: string; env?: string; adoProject?: string }) => request<{ results: TcPublishResultDef[] }>('POST', '/api/testcases/publish', { ...b, confirm: true }),
     testPlans: (s: AdoScope & { inactive?: boolean }) => request<{ project: string; env: string; adoProject: string; plans: TestPlanDef[] }>('GET', '/api/ado/testplans' + q({ ...s })),
@@ -1264,3 +1266,18 @@ export const api = {
         request<{ ok: true; steps: number }>('POST', `/api/ado/testcases/${id}/sync`, { ...sc, markAutomated, ...s, confirm: true }),
     activity: (limit = 200) => request<ActivityEntry[]>('GET', '/api/activity' + q({ limit })),
 };
+
+export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }
+export interface BugFactsDef {
+    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;
+    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;
+    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };
+    env: { name: string; baseUrl?: string }; system: Record<string, string>;
+    existing?: { id: number; title: string; state: string; url: string };
+}
+export interface BugDraftDef {
+    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;
+    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;
+    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];
+    analysis?: string; wording: 'rules' | 'copilot'; notes: string[];
+}

@@ -13,6 +13,7 @@ import { LineChart } from '../components/LineChart';
 import { TeamTrends } from '../components/TeamTrends';
 import { useKept } from '../kept';
 import { askChangedElsewhere, isChangedElsewhere } from '../components/ChangedElsewhere';
+import { BugWriter } from '../components/BugWriter';
 import '../styles-tests.css';
 
 const CLASS: Record<QualityClass, { label: string; color: string; about: string }> = {
@@ -84,7 +85,7 @@ function TriageLine({ g, bugs, onTriage, onFile }: { g: FailureGroup; bugs: Tria
                 {back && <Tooltip title={`Bug ${back.id} is ${back.state.toLowerCase()} (${new Date(back.resolved ?? back.changed).toLocaleDateString()}), and this failed again after it.`}><Tag bordered={false} color="error">Failed again after bug {back.id} was {back.state.toLowerCase()}</Tag></Tooltip>}
                 <span style={{ flex: 1 }} />
                 <Button size="small" type="text" icon={<FlagOutlined />} onClick={onTriage}>{t ? 'Edit triage' : 'Triage'}</Button>
-                {!bugs.some((b) => !DONE_STATES.test(b.state)) && <Button size="small" type="text" icon={<BugOutlined />} onClick={onFile}>File bug</Button>}
+                <Button size="small" type="text" icon={<BugOutlined />} onClick={onFile}>{bugs.some((b) => !DONE_STATES.test(b.state)) ? 'Add to bug' : 'File bug'}</Button>
             </Space>
             {t?.note && <div className="q-triage-note">{t.note}<Typography.Text type="secondary" style={{ fontSize: 11 }}> — {t.by ?? ''}{t.at ? `, ${new Date(t.at).toLocaleDateString()}` : ''}</Typography.Text></div>}
         </div>
@@ -193,6 +194,7 @@ export function Quality() {
     const [gateOpen, setGateOpen] = React.useState(false);
     // The bugs of the causes: named in the triage, or carrying a cause's tag (filed by a run or here).
     const [bugs, setBugs] = React.useState<TriageBug[] | null>(null);
+    const [bugFor, setBugFor] = React.useState<FailureGroup | null>(null);
     const [triaging, setTriaging] = React.useState<FailureGroup | null>(null);
     React.useEffect(() => {
         setBugs(null);
@@ -388,22 +390,7 @@ export function Quality() {
     );
 
     const bugsFor = (g: FailureGroup): TriageBug[] => (bugs ?? []).filter((b) => b.id === g.triage?.bug || b.tags.includes(g.tag));
-    const fileBug = (g: FailureGroup) => {
-        let title = `Fails: ${g.signature}`.slice(0, 200);
-        let filing = false;
-        const inst = modal.confirm({
-            title: 'File a bug in Azure DevOps', okText: 'File the bug', icon: <BugOutlined />, width: 560,
-            content: <Space direction="vertical" style={{ width: '100%' }}>
-                <Typography.Text type="secondary">With the scenarios it fails in and the latest message. It is tagged <span className="mono">{g.tag}</span>: runs that fail the same way add a comment to it instead of filing another (ADO_CREATE_BUGS_ON_FAILURE).</Typography.Text>
-                <Input.TextArea defaultValue={title} autoSize maxLength={255} onChange={(e) => { title = e.target.value; }} aria-label="Bug title" />
-            </Space>,
-            onOk: (close) => { void (async () => {
-                if (filing) return; // a double click files one bug
-                filing = true; inst.update({ okButtonProps: { loading: true } });
-                try { const r = await api.triageFileBug({ tag: g.tag, title, ...(data?.project ? { project: data.project, qualityProject: data.project } : {}) }); message.success(`Bug ${r.id} filed.`); await load();  close(); } catch (e) { message.error(errText(e)); } finally { filing = false; inst.update({ okButtonProps: { loading: false } }); }
-            })(); },
-        });
-    };
+    const fileBug = (g: FailureGroup) => setBugFor(g);
 
     const causes = (
         <div className="q-body">
@@ -460,6 +447,7 @@ export function Quality() {
             ]} />
 
             <TriageModal g={triaging} onClose={() => setTriaging(null)} onSaved={() => { setTriaging(null); void load(); }} />
+            {bugFor && <BugWriter tag={bugFor.tag} project={data.project ?? undefined} onClose={() => setBugFor(null)} onFiled={() => { setBugFor(null); void load(); }} />}
             <Drawer open={!!current} onClose={() => setOpen(null)} width={640} title={<Typography.Text ellipsis={{ tooltip: current?.name }}>{current?.name}</Typography.Text>} destroyOnClose
                 extra={current && <Space>
                     {current.file && <Button size="small" icon={<CodeOutlined />} onClick={() => navigate(['code', current.file!, current.line ?? 1])}>Open</Button>}
