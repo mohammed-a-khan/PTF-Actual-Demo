@@ -11,7 +11,7 @@
 import React from 'react';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Tree, Typography } from 'antd';
-import { CodeOutlined, ExportOutlined, MoreOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SyncOutlined, WarningOutlined } from '@ant-design/icons';
+import { CodeOutlined, ExportOutlined, LinkOutlined, MoreOutlined, RobotOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SyncOutlined, WarningOutlined } from '@ant-design/icons';
 import { AdoPublishing, AdoScope, api, RepoScenario, TestPlanDef, TestPointDef, TestSuiteDef } from '../api';
 import { errText, loadRunTarget, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
@@ -150,6 +150,25 @@ export function TestPlans() {
             onOk: async () => { try { const run = await api.startRun({ project: p, env, scenarios: names }); navigate(['runs', run.id]); } catch (e) { message.error(errText(e)); } },
         });
     };
+    /** A mission writes and proves the scenario; the test case's own steps stay as written. */
+    const automate = async (pt: TestPointDef) => {
+        const t = loadRunTarget();
+        const project = scope.project ?? t?.project, env = scope.env ?? t?.env;
+        if (!project || !env) { message.warning('Choose a project and environment (Settings of, above) first: the new scenario is run there.'); return; }
+        try {
+            const m = await api.missionStart('automate-testcase', { project, env, testCase: String(pt.testCase) }, 'autonomous', {}, true);
+            message.success(`Copilot is automating test case ${pt.testCase}: follow it under Missions.`);
+            navigate(['missions', m.id]);
+        } catch (e) { message.error(errText(e)); }
+    };
+    const link = (pt: TestPointDef) => {
+        const sc = pt.scenarios.find((s) => s.status === 'here') ?? pt.scenarios[0];
+        modal.confirm({
+            title: `Mark test case ${pt.testCase} as automated by "${sc.name}"?`, okText: 'Mark as automated',
+            content: <Typography.Text type="secondary">Sets its automation fields to the scenario ({sc.file}:{sc.line}). Its title and steps stay as they are. From then on, Sync with code shows when either side changes.</Typography.Text>,
+            onOk: async () => { try { await api.testcaseLink({ testCase: pt.testCase, file: sc.file, line: sc.line, name: sc.name, ...scope }); message.success(`Test case ${pt.testCase} is marked as automated.`); void loadPoints(); } catch (e) { message.error(errText(e)); throw e; } },
+        });
+    };
     const syncSteps = async (pt: TestPointDef) => {
         const sc = pt.scenarios.find((s) => s.status === 'here') ?? pt.scenarios[0];
         let steps: Steps;
@@ -229,7 +248,9 @@ export function TestPlans() {
                                 { title: '', key: 'act', width: 44, render: (_, p) => <Dropdown trigger={['click']} menu={{ items: [
                                     { key: 'run', icon: <PlayCircleOutlined />, label: 'Run its scenario', disabled: !p.scenarios.length, onClick: () => runScenarios([p]) },
                                     { key: 'sync', icon: <SyncOutlined />, label: 'Update steps from its scenario…', disabled: !p.scenarios.length, onClick: () => void syncSteps(p) },
+                                    { key: 'auto', icon: <RobotOutlined />, label: 'Automate it with Copilot…', disabled: p.scenarios.length > 0, onClick: () => void automate(p) },
                                     { key: 'new', icon: <PlusOutlined />, label: 'Write a scenario for it', disabled: p.scenarios.length > 0, onClick: () => navigate(['work', p.testCase]) },
+                                    { key: 'link', icon: <LinkOutlined />, label: 'Mark it as automated by its scenario', disabled: !p.scenarios.length || p.automationStatus === 'Automated', onClick: () => link(p) },
                                     { key: 'ado', icon: <ExportOutlined />, label: <a href={`${plan.web.replace(/\/_testPlans.*$/, '')}/_workitems/edit/${p.testCase}`} target="_blank" rel="noreferrer">Open in Azure DevOps</a> },
                                 ] }}><Button size="small" type="text" icon={<MoreOutlined />} aria-label="Actions" /></Dropdown> },
                             ]} />

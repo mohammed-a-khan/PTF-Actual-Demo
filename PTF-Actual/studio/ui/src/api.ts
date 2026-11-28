@@ -1252,6 +1252,7 @@ export const api = {
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
     syncReview: (b: { testCases: number[]; project?: string; env?: string; adoProject?: string }) => request<{ items: SyncItemDef[]; unlinked: number[] }>('POST', '/api/testcases/sync-review', b),
+    testcaseLink: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true }>('POST', '/api/testcases/link', { ...b, confirm: true }),
     syncAccept: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true; rev: number }>('POST', '/api/testcases/sync-accept', { ...b, confirm: true }),
     pullDraft: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ current: string[]; proposed?: string[]; summary?: string; unmatched?: string[]; newSteps?: string[]; rev?: number; fileHash?: string; error?: string }>('POST', '/api/testcases/pull-draft', b),
     pullApply: (b: SyncRefDef & { block: string[]; fileHash?: string; project?: string; env?: string; adoProject?: string }) => request<{ ok: true; hash: string; renamed?: string; note?: string }>('POST', '/api/testcases/pull-apply', { ...b, confirm: true }),

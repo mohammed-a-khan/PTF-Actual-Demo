@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { cronMatches, MissionAgent, MissionDeps, MissionEngine, MissionRun, MissionTriggers, parseCron } from '../src/agents/missions';
+import { cronMatches, MissionAgent, MissionDeps, MissionEngine, MissionRun, MissionTriggers, parseCron, TEMPLATES } from '../src/agents/missions';
 import type { MissionSessionOptions } from '../src/agents/host';
 import type { RunInfo, RunRequest, RunSummary } from '../src/run/runner';
 import { runGit } from '../src/git/run';
@@ -274,7 +274,7 @@ test('mission routes: templates, start with a fake agent, answer, memory accepte
         const srv = createServer({ repoRoot: dir, store, userName: 'Tester', token: 'tk', missionAgent: a.agent, missionRunTests: async () => ({ id: 'x', state: 'passed' }) });
         const call = async (method: string, url: string, payload?: unknown) => { const r = await srv.app.inject({ method: method as never, url, headers: { authorization: 'Bearer tk' }, ...(payload ? { payload: payload as never } : {}) }); return { status: r.statusCode, json: (() => { try { return r.json(); } catch { return r.body; } })() as any }; }; // eslint-disable-line @typescript-eslint/no-explicit-any
         const list = await call('GET', '/api/missions');
-        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'code-review', 'fix-review', 'team-story', 'explore-app']);
+        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'automate-testcase', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'code-review', 'fix-review', 'team-story', 'explore-app']);
         assert.equal((await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: {} })).status, 400);
         const st = await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: { project: 'shop', scope: 'sprint 12' } });
         assert.equal(st.status, 200, JSON.stringify(st.json));
@@ -599,4 +599,18 @@ test('fixing review comments: the copy starts at the pull request\'s branch; thr
         await until(() => m2.state === 'failed');
         assert.match(m2.reason!, /pull requests cannot be fetched/);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('automate-testcase: the goal reads the test case and keeps its expected results; the proof runs the scenario tagged with it', () => {
+    const t = TEMPLATES.find((x) => x.key === 'automate-testcase')!;
+    const c = { inputs: { project: 'shop', env: 'sit', testCase: '1315' }, changedFiles: ['test/shop/features/logout.feature', 'test/shop/steps/logout.steps.ts'] };
+    const g = t.goal(c);
+    assert.match(g, /GET \/api\/ado\/workitems\/1315/);
+    assert.match(g, /@TestCaseId:1315/);
+    assert.match(g, /never drop or weaken an expected result/);
+    assert.match(g, /Do not change the test case in Azure DevOps/);
+    const v = t.verify(c, { outcome: 'done', summary: 'ok' } as never);
+    assert.equal(v.kind, 'tests');
+    if (v.kind === 'tests') { assert.deepEqual(v.request.features, ['test/shop/features/logout.feature']); assert.equal(v.request.tags, '@TestCaseId:1315'); }
+    assert.equal(t.verify({ ...c, changedFiles: ['test/shop/steps/x.ts'] }, { outcome: 'done', summary: '' } as never).kind, 'fail');
 });

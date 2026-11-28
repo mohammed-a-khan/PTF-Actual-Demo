@@ -1602,6 +1602,24 @@ export function createServer(opts: ServerOptions): StudioServer {
         log('ado.testcase.sync-accept', `Marked test case ${x.testCase} and "${x.name}" (${x.file}) as matching`, { id: x.testCase, file: x.file });
         return { ok: true, rev: tc.rev };
     });
+    /** Mark the test case as automated by its scenario (automation fields only; its steps stay as people wrote them) and make the two the sync baseline. */
+    app.post('/api/testcases/link', async (req) => {
+        const b = body(req);
+        if (b.confirm !== true) throw new BadRequest('Confirm linking the test case to the scenario.');
+        const x = syncScenario(b);
+        if (!new RegExp(`@TestCaseId:\\{?[\\d,\\s]*\\b${x.testCase}\\b`, 'i').test(x.text.split(/\r?\n/).slice(Math.max(0, x.line - 6), x.line).join(' ')) && !new RegExp(`^\\s*@.*@TestCaseId:\\{?[\\d,\\s]*\\b${x.testCase}\\b`, 'im').test(x.text.split(/^\s*Feature\s*:/m)[0])) throw new BadRequest(`"${x.name}" is not tagged @TestCaseId:${x.testCase}.`);
+        const t = syncTarget(b, x.file);
+        const { tp } = testPlansFor({ project: t.project, env: t.env, ...(typeof b.adoProject === 'string' ? { adoProject: b.adoProject } : {}) } as Record<string, string>);
+        await tp.linkAutomation(x.testCase, { name: x.name, storage: x.file });
+        const tc = (await tp.testCaseContents([x.testCase])).get(x.testCase);
+        if (tc) {
+            const memo = writerMemo();
+            memo[x.guid] = { ...(memo[x.guid]?.id === x.testCase ? memo[x.guid] : { hash: '' }), id: x.testCase, rev: tc.rev, at: new Date().toISOString(), base: syncBaselineOf(tc, scenarioFingerprint(x.text, x.line)) };
+            saveWriterMemo(memo);
+        }
+        log('ado.testcase.link', `Marked test case ${x.testCase} as automated by "${x.name}" (${x.file})`, { id: x.testCase, file: x.file });
+        return { ok: true };
+    });
     /** The test case's changes made in Azure DevOps, as a change to the scenario (Copilot, with the project's step definitions). Nothing is written. */
     app.post('/api/testcases/pull-draft', async (req) => {
         const b = body(req);

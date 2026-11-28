@@ -233,6 +233,12 @@ export class TestPlans {
     }
 
     /** Add test cases to a static suite (a test point per configuration of the suite). */
+    /** Mark a test case as automated by a scenario (the automation fields only: its title and steps stay as they are). Returns its revision. */
+    async linkAutomation(id: number, automation: { name: string; storage: string }): Promise<{ rev: number }> {
+        const r = await this.ado.jsonPatch<{ id: number; rev: number }>('PATCH', `wit/workitems/${id}`, automationOps(automation.name, automation.storage));
+        return { rev: r.rev };
+    }
+
     async addToSuite(plan: number, suite: number, ids: number[]): Promise<void> {
         await this.ado.post(`testplan/Plans/${plan}/Suites/${suite}/TestCase`, ids.map((id) => ({ workItem: { id } })), 'project', 'Test Management (Read & write)');
     }

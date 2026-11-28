@@ -145,6 +145,23 @@ Report with verify.features = the feature files you wrote.`,
         },
     },
     {
+        key: 'automate-testcase', title: 'Automate a test case',
+        about: 'Turns a manual Azure DevOps test case into a scenario that does what its steps say (its parameters as test data), reusing the project\'s steps and pages and keeping to the framework\'s standards. The Studio runs the new scenario to prove it; you then link the test case to it (its steps stay as written).',
+        inputs: [P, E, { key: 'testCase', label: 'Test case', required: true, kind: 'number', placeholder: 'Azure DevOps test case number' }, { key: 'url', label: 'Application address', placeholder: 'Empty: BASE_URL of the environment' }],
+        writes: true, budget: { minutes: 75, modelCalls: 220, attempts: 3 },
+        goal: (c) => `Goal: Azure DevOps test case ${c.inputs.testCase} is automated in project ${c.inputs.project}, environment ${c.inputs.env}, by one scenario that does what its steps say, and that scenario passes.
+1. Read the test case: studio_call GET /api/ado/workitems/${c.inputs.testCase} (its steps with expected results, its parameters and their rows, the story it tests). A test case with parameters becomes a Scenario Outline whose rows are its parameter rows, in a JSON data file with runFlag.
+2. Read the project's features, steps and pages first. Each test step becomes Gherkin steps that match existing step definitions wherever one fits; each expected result becomes a Then step that really checks it (never drop or weaken an expected result). Write new steps and page elements only where nothing fits, to the framework's standards (page objects with @CSGetElement and descriptions, no raw locators, no fixed waits, no hard-coded addresses or passwords).
+3. Put the scenario in the feature of the same area (or a new feature) and tag it @TestCaseId:${c.inputs.testCase}. Keep the test case's order of steps; if a step cannot be automated (a manual judgement, an outside system), say so in findings instead of faking it.
+4. Explore the screens in the Studio browser for locators and data (application: ${c.inputs.url || `the BASE_URL of ${c.inputs.env}`}). Run the scenario with tests_run until it passes; run it once more.
+Report with verify.features = the feature file with the scenario, and findings for every test step you could not automate as written. Do not change the test case in Azure DevOps.`,
+        verify: (c, r) => {
+            const features = [...new Set([...c.changedFiles.filter((f) => f.endsWith('.feature')), ...(r.verify?.features ?? []).filter((f) => c.changedFiles.includes(f))])];
+            if (!features.length) return { kind: 'fail', why: 'No feature file was written in the mission\'s copy.' };
+            return { kind: 'tests', request: { project: c.inputs.project, env: c.inputs.env, features, tags: `@TestCaseId:${c.inputs.testCase}`, headless: true }, repeat: 1, why: `The scenario tagged @TestCaseId:${c.inputs.testCase} runs in the mission's copy (if none is tagged, nothing runs and the proof fails).` };
+        },
+    },
+    {
         key: 'heal-locators', title: 'Update healed locators',
         about: 'Takes the locators the framework had to heal in recent runs, updates the page objects with stable locators, and proves them by running the scenarios that use them without healing.',
         inputs: [P, E],
