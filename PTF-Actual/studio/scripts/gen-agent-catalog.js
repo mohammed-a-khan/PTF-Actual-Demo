@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
-const src = fs.readFileSync(path.join(root, 'ui/src/api.ts'), 'utf8');
+const src = fs.readFileSync(path.join(root, 'ui/src/api.ts'), 'utf8').replace(/\r\n/g, '\n'); // the same output on Windows (CRLF checkouts) and elsewhere
 
 function catalog(text) {
     const calls = [];

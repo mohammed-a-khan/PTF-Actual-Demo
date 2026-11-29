@@ -87,6 +87,30 @@ export function safeEntryPath(name: string): string | null {
     return parts.join('/');
 }
 
+/** An entry's bytes (size and CRC-32 checked), or null for a compression method other than stored/deflated. */
+function entryData(buf: Buffer, en: ZipEntry, label: string): Buffer | null {
+    // Local header: its own name/extra lengths decide where the data starts.
+    const lh = en.offset;
+    if (lh + 30 > buf.length || buf.readUInt32LE(lh) !== 0x04034b50) throw new UserError(`Damaged ZIP entry ${label}.`);
+    const start = lh + 30 + buf.readUInt16LE(lh + 26) + buf.readUInt16LE(lh + 28);
+    const raw = buf.subarray(start, start + en.compressedSize);
+    let data: Buffer;
+    if (en.method === 0) data = Buffer.from(raw);
+    else if (en.method === 8) data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, en.size) + 1 });
+    else return null;
+    if (data.length !== en.size) throw new UserError(`Damaged ZIP entry ${label} (size).`);
+    if (crc32(data) !== en.crc) throw new UserError(`Damaged ZIP entry ${label} (checksum).`);
+    return data;
+}
+
+/** One entry's bytes by its name, without extracting anything; null when it is not there or is larger than maxBytes. */
+export function readZipEntry(buf: Buffer, name: string, maxBytes: number): Buffer | null {
+    const en = listZip(buf).find((e) => e.name === name && !e.isDir);
+    if (!en || en.size > maxBytes) return null;
+    if (en.compressedSize > 0 && en.size / en.compressedSize > DEFAULT_ZIP_LIMITS.maxRatio && en.size > 10 * 1024 * 1024) return null;
+    return entryData(buf, en, name);
+}
+
 /** Extract every safe entry under `dir`. Returns the files written (relative paths). */
 export function extractZip(buf: Buffer, dir: string, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { files: string[]; skipped: string[] } {
     const entries = listZip(buf);
@@ -106,17 +130,8 @@ export function extractZip(buf: Buffer, dir: string, limits: ZipLimits = DEFAULT
         if (en.compressedSize > 0 && en.size / en.compressedSize > limits.maxRatio && en.size > 10 * 1024 * 1024) throw new UserError(`${rel} expands suspiciously (possible zip bomb).`);
         total += en.size;
         if (total > limits.maxTotalBytes) throw new UserError('The archive is too large to extract.');
-        // Local header: its own name/extra lengths decide where the data starts.
-        const lh = en.offset;
-        if (buf.readUInt32LE(lh) !== 0x04034b50) throw new UserError(`Damaged ZIP entry ${rel}.`);
-        const start = lh + 30 + buf.readUInt16LE(lh + 26) + buf.readUInt16LE(lh + 28);
-        const raw = buf.subarray(start, start + en.compressedSize);
-        let data: Buffer;
-        if (en.method === 0) data = Buffer.from(raw);
-        else if (en.method === 8) data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, en.size) + 1 });
-        else { skipped.push(en.name); continue; }
-        if (data.length !== en.size) throw new UserError(`Damaged ZIP entry ${rel} (size).`);
-        if (crc32(data) !== en.crc) throw new UserError(`Damaged ZIP entry ${rel} (checksum).`);
+        const data = entryData(buf, en, rel);
+        if (!data) { skipped.push(en.name); continue; }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         // Never write through an existing link.
         try { if (fs.lstatSync(target).isSymbolicLink()) { skipped.push(en.name); continue; } } catch { /* new file */ }

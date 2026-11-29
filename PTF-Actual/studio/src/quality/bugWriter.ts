@@ -13,6 +13,7 @@
  *  - Rendered (bugHtml / systemInfoHtml) when filed: the person edits the structured draft, not HTML.
  */
 import { actionText, expectedText, isCheck } from '../ado/testCaseWriter';
+import type { PageAtFailure } from './pageAtFailure';
 
 export interface BugEvidenceFile { kind: string; file: string; name: string; size: number }
 export interface BugFacts {
@@ -29,6 +30,8 @@ export interface BugFacts {
     system: Record<string, string>;
     /** What the failing step really does (its definition, the page methods it calls, the elements they use, its SQL). */
     code?: { step: string; definition?: string; code?: string; elements?: Array<{ name: string; description: string }>; sql?: Array<{ key: string; query: string }> };
+    /** The page when the step failed (from the scenario's trace): address, title, messages shown, visible text. */
+    page?: Pick<PageAtFailure, 'url' | 'title' | 'messages' | 'text'>;
     /** An open bug for this cause already (its signature tag): the new failure is added to it. */
     existing?: { id: number; title: string; state: string; url: string };
 }
@@ -98,7 +101,8 @@ export function ruleBugDraft(f: BugFacts): BugDraft {
     return {
         title, summary,
         severity: product ? '2 - High' : '3 - Medium', priority: product ? 2 : 3,
-        preconditions, steps, expected, actual: error || 'See the error in the attachments.',
+        preconditions, steps, expected,
+        actual: `${error || 'See the error in the attachments.'}${f.page?.messages.length ? `\nThe page showed: ${f.page.messages.slice(0, 3).map((m) => `"${m.slice(0, 200)}"`).join('; ')}` : ''}`,
         attach,
         links: { testCases: [...new Set(f.scenarios.flatMap((s) => s.testCases))], stories: [...new Set(f.scenarios.flatMap((s) => s.stories))] },
         tags: ['automation', f.tag],
@@ -139,14 +143,16 @@ export function seenAgainHtml(d: BugDraft, f: Pick<BugFacts, 'latest' | 'env' | 
 
 export const BUG_INSTRUCTIONS = `You write Azure DevOps bug reports from automated test failures, for developers and testers.
 You get the facts: the failing scenario's steps as they ran, the step that failed and its error, how often and since when it fails, the environment, and a draft.
+Decide first what the evidence shows, then write. The bug must not claim more than the evidence does.
 Write:
-- title: what is broken, in the product's terms, short and specific (not "test failed"). Start with the environment in brackets.
+- title: short and specific, starting with the environment in brackets. When the evidence shows a product defect, say what is broken in the product's terms (e.g. "[dev] Saving an employee shows a server error"). When it points to the test, its data or the environment, say what the test could not do and why, never that the product is broken (e.g. "[dev] Menu check fails although the menu shows Admin: the test reads no menu items", "[dev] Login check fails: sign-in rejected with "Invalid credentials""). Never "test failed" alone.
 - summary: two or three sentences: what the user cannot do, where, since when / how often.
 - likelyCause: your best explanation from the evidence (the error, the step, the history): product defect, test problem, environment or data, and why. Say how sure you are. Do not invent facts.
 - steps: the reproduction steps a person follows, in plain words, the same number as the draft's, the failing one last. Keep the draft's step if you cannot improve it.
 - expected: what should have happened at the failing step, in one plain sentence a tester checks (e.g. "The main menu shows Admin, PIM, Leave, …" or "The Leave page opens"), from the step and its code.
 - severity: one of "1 - Critical" (a core flow is blocked for everyone, data loss, security), "2 - High" (a main feature does not work, no easy way round), "3 - Medium" (a feature partly works or has a way round), "4 - Low" (cosmetic, wording, a test or environment problem). severityReason: one sentence why.
-You also get failingStepCode: what the failing step really does (its step definition, the page methods it calls, the page elements with their descriptions, the SQL it runs). Use it to say in the product's words what was being done and checked (e.g. "the Dashboard header" rather than "the user is logged in"), and to judge the cause: a locator that matched several elements or an element that is not there points to a test or page change; a value that differs points to the product or the data; a time-out on a page load points to the environment. Never copy code, selectors or SQL into the bug.
+You also get failingStepCode: what the failing step really does (its step definition, the page methods it calls, the page elements with their descriptions, the SQL it runs). Use it to say in the product's words what was being done and checked (e.g. "the Dashboard header" rather than "the user is logged in"), and to judge the cause: a locator that matched several elements or an element that is not there points to a test or page change; a value that differs points to the product or the data; a time-out on a page load points to the environment. Read how the code gathers what it checks: a method that returns an empty list, false or a default when anything goes wrong makes the check fail on the first expected item, which then says nothing about that item. Never copy code, selectors or SQL into the bug.
+You may also get pageAtFailure: the page as it was when the step failed (its address, title, the messages it showed, its visible text). It is the strongest evidence; weigh it before the error text. If the page shows what the check says is missing (the menu text lists the item, the header is there), the product works and the test is wrong. If the page shows an error or a message (e.g. "Invalid credentials", "Required", a server error), name it in the summary and the likely cause: on a sign-in it usually means the test's credentials or data are wrong for that environment. If the address is not the page the step expected, say where the test was instead. Quote a message from the page only as it is shown.
 Never include secrets, passwords or tokens, code, stack traces or locators.
 Answer with JSON only: {"title": "...", "summary": "...", "expected": "...", "likelyCause": "...", "severity": "...", "severityReason": "...", "steps": ["...", "..."]}`;
 
@@ -157,6 +163,7 @@ export function bugPrompt(f: BugFacts, d: BugDraft): string {
         stepsAsRun: f.latest?.steps.map((s) => `${s.status.toUpperCase()}: ${s.text}`).slice(0, 60) ?? [],
         failedStep: f.latest?.failedStep?.name, error: d.actual.slice(0, 2000),
         ...(f.code ? { failingStepCode: { step: f.code.step, ...(f.code.code ? { code: f.code.code.slice(0, 2500) } : {}), ...(f.code.elements?.length ? { elements: f.code.elements } : {}), ...(f.code.sql?.length ? { sql: f.code.sql.map((q) => ({ key: q.key, query: q.query.slice(0, 600) })) } : {}) } } : {}),
+        ...(f.page ? { pageAtFailure: { ...(f.page.url ? { address: f.page.url } : {}), ...(f.page.title ? { title: f.page.title } : {}), messages: f.page.messages, visibleText: f.page.text.slice(0, 3000) } } : {}),
         draft: { title: d.title, summary: d.summary, steps: d.steps.map((s) => s.text), expected: d.expected },
     }, null, 1);
 }

@@ -40,6 +40,7 @@ import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, 
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
+import { PageAtFailure, pageAtFailure, traceTextOf } from '../quality/pageAtFailure';
 import { ChangedElsewhere, checkVersion as checkAgentVersion, fileVersion as agentFileVersion, textVersion } from '../agents/version';
 import { htmlText, KnowledgeBase, KnowledgeDoc, KNOWLEDGE_FILE } from '../agents/knowledge';
 import { deliver, deliverInbox, Delivery, NotifyChannel, NotifyStore, previousState, runNote, secretName as notifySecret, shouldNotify, validateChannels, validateWebhook } from '../notify/notify';
@@ -3178,6 +3179,18 @@ export function createServer(opts: ServerOptions): StudioServer {
                 commit = sr?.commit;
             } catch { /* no evidence: the bug says so */ }
         }
+        // The page when it failed, and the browser that really ran, from the scenario's trace.
+        let page: PageAtFailure | null = null;
+        const trace = latest?.files.find((f) => f.kind === 'trace');
+        if (trace && evidenceRoot) {
+            try {
+                const abs = path.resolve(evidenceRoot, trace.file);
+                if (abs.startsWith(path.resolve(evidenceRoot) + path.sep) && fs.statSync(abs).size <= 300 * 1024 * 1024) {
+                    const text = traceTextOf(fs.readFileSync(abs));
+                    if (text) page = pageAtFailure(text, opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : []);
+                }
+            } catch { /* no trace: the bug goes by the error */ }
+        }
         // Each scenario's test cases (@TestCaseId) and stories (@LinkedStory / @Story) from its tags.
         const tagIds = (file: string | undefined, line: number | undefined, re: RegExp) => {
             if (!file || !line) return [];
@@ -3206,7 +3219,8 @@ export function createServer(opts: ServerOptions): StudioServer {
             scenarios: g.scenarios.map((x) => { const sc = report.scenarios.find((y) => y.key === x.key); return { name: x.name, feature: x.feature, ...(sc?.file ? { file: sc.file, line: sc.line } : {}), testCases: tagIds(sc?.file, sc?.line, /@TestCaseId:\{?([\d,\s]+)\}?/gi), stories: tagIds(sc?.file, sc?.line, /@(?:LinkedStory|Story|UserStory):\{?([\d,\s]+)\}?/gi) }; }),
             ...(latest ? { latest } : {}),
             env: { name: t.env, ...(values.BASE_URL ? { baseUrl: values.BASE_URL } : {}) },
-            system: Object.fromEntries(Object.entries({ Browser: browser ?? values.BROWSER, 'Operating system': `${os.type()} ${os.release()}`, Framework: fw, Commit: commit, Branch: branch || undefined, Run: latest?.run }).filter(([, v]) => !!v)) as Record<string, string>,
+            ...(page && (page.text || page.messages.length) ? { page: { ...(page.url ? { url: triageMask(page.url) } : {}), ...(page.title ? { title: triageMask(page.title) } : {}), messages: page.messages.map(triageMask), text: triageMask(page.text) } } : {}),
+            system: Object.fromEntries(Object.entries({ Browser: page?.browser ?? browser ?? values.BROWSER, Viewport: page?.viewport, 'Operating system': `${os.type()} ${os.release()}`, Framework: fw, Commit: commit, Branch: branch || undefined, Run: latest?.run }).filter(([, v]) => !!v)) as Record<string, string>,
             ...(existing ? { existing } : {}),
         };
         // What the failing step really does: its definition, the page methods it calls and their elements, its SQL

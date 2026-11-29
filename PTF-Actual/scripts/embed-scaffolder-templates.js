@@ -61,7 +61,7 @@ for (const entry of FILES) {
         console.warn(`[embed] MISSING (skipped): src/mcp/v6/scaffolder/templates/${entry.src}`);
         continue;
     }
-    contents[entry.key] = fs.readFileSync(abs, 'utf-8');
+    contents[entry.key] = fs.readFileSync(abs, 'utf-8').replace(/\r\n/g, '\n');
 }
 
 for (const dir of DIRS) {
@@ -73,7 +73,7 @@ for (const dir of DIRS) {
     for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
         if (entry.name.startsWith('.')) continue;
         if (entry.isDirectory()) continue;
-        contents[`${dir.key}/${entry.name}`] = fs.readFileSync(path.join(abs, entry.name), 'utf-8');
+        contents[`${dir.key}/${entry.name}`] = fs.readFileSync(path.join(abs, entry.name), 'utf-8').replace(/\r\n/g, '\n');
     }
 }
 
@@ -93,7 +93,7 @@ function walkNested(baseSrc, baseKey) {
                 continue;
             }
             const key = `${baseKey}/${nextKeyRel}`;
-            contents[key] = fs.readFileSync(path.join(abs, nextSrcRel), 'utf-8');
+            contents[key] = fs.readFileSync(path.join(abs, nextSrcRel), 'utf-8').replace(/\r\n/g, '\n');
         }
     }
 }
