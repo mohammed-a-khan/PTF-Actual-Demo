@@ -3112,6 +3112,15 @@ export const CALLS: CatalogCall[] = [
   "result": "CoverageDef"
  },
  {
+  "name": "release",
+  "area": "release",
+  "method": "POST",
+  "path": "/api/release",
+  "args": "b: { filter: ItemFilter; project?: string; adoProject?: string }",
+  "body": "b",
+  "result": "ReleaseDef"
+ },
+ {
   "name": "syncReview",
   "area": "testcases",
   "method": "POST",
@@ -3553,6 +3562,8 @@ export const TYPES: Record<string, string> = {
  "CoverageTestCaseDef": "export interface CoverageTestCaseDef {\n    id: number; title: string; url: string; state?: string; automationStatus?: string;\n    scenarios: Array<{ file: string; line: number; name: string; latest?: { status: 'passed' | 'failed' | 'skipped'; at: string; run: string; error?: string } }>;\n    ado?: { outcome: string; plans: number[]; points: number };\n    verdict: 'passed' | 'failed' | 'blocked' | 'not-run'; source?: 'local' | 'ado';\n}",
  "CoverageRequirementDef": "export interface CoverageRequirementDef { id: number; title: string; type: string; state: string; url: string; assignedTo?: string; iteration?: string; area?: string; testCases: CoverageTestCaseDef[]; status: CoverageStatusDef; manual: number }",
  "CoverageDef": "export interface CoverageDef {\n    requirements: CoverageRequirementDef[];\n    summary: { requirements: number; covered: number; testCases: number; automated: number; byStatus: Record<CoverageStatusDef, number>; coverage: number | null; automation: number | null; passing: number | null };\n    total: number; capped: boolean; skip: number; take: number; types: string[]; adoProject: string; notes: string[]; sprint?: Sprint;\n}",
+ "ReleaseCheckDef": "export interface ReleaseCheckDef { key: string; name: string; level: 'pass' | 'warn' | 'fail' | 'unknown'; detail: string; items?: Array<{ id?: number; title: string; url?: string; note?: string }> }",
+ "ReleaseDef": "export interface ReleaseDef { verdict: 'go' | 'risks' | 'no-go'; checks: ReleaseCheckDef[]; markdown: string; scope: string; at: string }",
  "AdoScope": "export interface AdoScope { adoProject?: string; project?: string; env?: string }",
  "TcDraftDef": "export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }",
  "TcDraftItemDef": "export interface TcDraftItemDef {\n    line: number; name: string; automationId: string; draft: TcDraftDef;\n    facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };\n    existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };\n}",

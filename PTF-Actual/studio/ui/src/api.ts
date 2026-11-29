@@ -625,6 +625,9 @@ export interface CoverageDef {
     summary: { requirements: number; covered: number; testCases: number; automated: number; byStatus: Record<CoverageStatusDef, number>; coverage: number | null; automation: number | null; passing: number | null };
     total: number; capped: boolean; skip: number; take: number; types: string[]; adoProject: string; notes: string[]; sprint?: Sprint;
 }
+/** Release readiness (src/quality/release.ts). */
+export interface ReleaseCheckDef { key: string; name: string; level: 'pass' | 'warn' | 'fail' | 'unknown'; detail: string; items?: Array<{ id?: number; title: string; url?: string; note?: string }> }
+export interface ReleaseDef { verdict: 'go' | 'risks' | 'no-go'; checks: ReleaseCheckDef[]; markdown: string; scope: string; at: string }
 export interface AdoScope { adoProject?: string; project?: string; env?: string }
 /** Test case writer: a scenario's draft test case (src/ado/testCaseWriter.ts). */
 export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }
@@ -1267,6 +1270,7 @@ export const api = {
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
     coverage: (b: { filter: ItemFilter; skip?: number; take?: number; adoProject?: string }) => request<CoverageDef>('POST', '/api/coverage', b),
+    release: (b: { filter: ItemFilter; project?: string; adoProject?: string }) => request<ReleaseDef>('POST', '/api/release', b),
     syncReview: (b: { testCases: number[]; project?: string; env?: string; adoProject?: string }) => request<{ items: SyncItemDef[]; unlinked: number[] }>('POST', '/api/testcases/sync-review', b),
     testcaseLink: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true }>('POST', '/api/testcases/link', { ...b, confirm: true }),
     syncAccept: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true; rev: number }>('POST', '/api/testcases/sync-accept', { ...b, confirm: true }),

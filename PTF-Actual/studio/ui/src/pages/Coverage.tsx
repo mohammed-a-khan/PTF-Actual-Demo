@@ -4,9 +4,9 @@
  * a run here first, else the Test Plans outcome. Read-only; nothing is written to Azure DevOps.
  */
 import React from 'react';
-import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
-import { CodeOutlined, ExportOutlined, MoreOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
-import { api, BoardsMeta, CoverageDef, CoverageRequirementDef, CoverageStatusDef, CoverageTestCaseDef, TeamMeta } from '../api';
+import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
+import { CheckCircleFilled, CloseCircleFilled, CodeOutlined, CopyOutlined, ExportOutlined, MoreOutlined, PlayCircleOutlined, QuestionCircleFilled, ReloadOutlined, RobotOutlined, WarningFilled } from '@ant-design/icons';
+import { api, BoardsMeta, ReleaseDef, CoverageDef, CoverageRequirementDef, CoverageStatusDef, CoverageTestCaseDef, TeamMeta } from '../api';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { errText, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
@@ -24,6 +24,56 @@ const VERDICT: Record<string, string> = { passed: 'success', failed: 'error', bl
 const projectOf = (file: string) => /^test\/([^/]+)\//.exec(file)?.[1];
 const pctText = (v: number | null) => (v === null ? '–' : `${v}%`);
 
+const LEVEL = {
+    pass: { icon: <CheckCircleFilled style={{ color: '#52c41a' }} />, label: 'passed' },
+    warn: { icon: <WarningFilled style={{ color: '#faad14' }} />, label: 'risk' },
+    fail: { icon: <CloseCircleFilled style={{ color: '#ff4d4f' }} />, label: 'failed' },
+    unknown: { icon: <QuestionCircleFilled style={{ color: '#8c8c8c' }} />, label: 'unknown' },
+};
+const VERDICT_TEXT = { go: { type: 'success' as const, title: 'Go', about: 'Every check passed.' }, risks: { type: 'warning' as const, title: 'Go with risks', about: 'Nothing blocks the release, but some checks are risks or could not be read.' }, 'no-go': { type: 'error' as const, title: 'No-go', about: 'At least one check failed.' } };
+
+function ReleasePanel({ team, sprint }: { team?: string; sprint: string }) {
+    const { message } = App.useApp();
+    const { env: disc } = useStudio();
+    const [project, setProject] = React.useState<string | undefined>();
+    const [data, setData] = React.useState<ReleaseDef | null>(null);
+    const [loading, setLoading] = React.useState(false);
+    const [err, setErr] = React.useState<string | null>(null);
+    const load = React.useCallback(async () => {
+        setLoading(true); setErr(null);
+        try { setData(await api.release({ filter: { team, sprint }, ...(project ? { project } : {}) })); } catch (e) { setErr(errText(e)); } finally { setLoading(false); }
+    }, [team, sprint, project]);
+    React.useEffect(() => { void load(); }, [load]);
+    const copy = async () => { if (!data) return; try { await navigator.clipboard.writeText(data.markdown); message.success('Summary copied (Markdown).'); } catch { message.error('The clipboard is not available here.'); } };
+    return <div style={{ flex: 1, overflow: 'auto', padding: '0 12px 12px' }}>
+        <Space size={6} wrap style={{ marginBottom: 10 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Quality gate of</Typography.Text>
+            <Select size="small" allowClear placeholder="Latest run's project" value={project} style={{ width: 180 }} aria-label="Project for the quality gate" onChange={setProject} options={(disc?.projects ?? []).map((p) => ({ value: p, label: p }))} />
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>Check again</Button>
+            <Button size="small" icon={<CopyOutlined />} disabled={!data} onClick={() => void copy()}>Copy summary</Button>
+        </Space>
+        {err && <ErrorAlert title="Release readiness could not be checked" error={err} onRetry={() => void load()} />}
+        {!data && !err && <Spin />}
+        {data && <>
+            <Alert type={VERDICT_TEXT[data.verdict].type} showIcon className="rel-verdict" message={<b>{VERDICT_TEXT[data.verdict].title}</b>}
+                description={<>{VERDICT_TEXT[data.verdict].about} <Typography.Text type="secondary" style={{ fontSize: 12 }}>Scope: {data.scope} · checked {new Date(data.at).toLocaleTimeString()}</Typography.Text></>} />
+            <div className="rel-checks">
+                {data.checks.map((c) => <div key={c.key} className={`rel-check rel-${c.level}`}>
+                    <div className="rel-head">{LEVEL[c.level].icon}<b>{c.name}</b><Typography.Text type="secondary" className="rel-level">{LEVEL[c.level].label}</Typography.Text></div>
+                    <div className="rel-detail">{c.detail}</div>
+                    {c.level !== 'pass' && !!c.items?.length && <ul className="rel-items">
+                        {c.items.slice(0, 20).map((i, k) => <li key={i.id ?? k}>
+                            {i.id !== undefined ? <><Typography.Text type="secondary" className="mono" style={{ fontSize: 12, marginInlineEnd: 6 }}>{i.id}</Typography.Text><a onClick={() => navigate(['work', i.id!])}>{i.title}</a></> : <span>{i.title}</span>}
+                            {i.note && <Typography.Text type="secondary" style={{ fontSize: 12, marginInlineStart: 6 }}>{i.note}</Typography.Text>}
+                        </li>)}
+                        {c.items.length > 20 && <li><Typography.Text type="secondary">and {c.items.length - 20} more</Typography.Text></li>}
+                    </ul>}
+                </div>)}
+            </div>
+        </>}
+    </div>;
+}
+
 export function Coverage() {
     const { message, modal } = App.useApp();
     const { env: disc } = useStudio();
@@ -40,6 +90,7 @@ export function Coverage() {
     const [loading, setLoading] = React.useState(false);
     const [err, setErr] = React.useState<string | null>(null);
     const [skip, setSkip] = React.useState(0);
+    const view = route[1] === 'release' ? 'release' : 'requirements';
 
     React.useEffect(() => { if (here && !meta) api.boardsMeta().then((m) => { setMeta(m); setTeam((t) => t ?? m.defaultTeam); }).catch((e) => setErr(errText(e))); }, [here, meta]);
     React.useEffect(() => { setTeamMeta(null); if (team) api.boardsTeam(team).then(setTeamMeta).catch(() => setTeamMeta(null)); }, [team]);
@@ -51,7 +102,7 @@ export function Coverage() {
             setSkip(at);
         } catch (e) { setErr(errText(e)); } finally { setLoading(false); }
     }, [team, sprint, closed, text]);
-    React.useEffect(() => { if (here && meta) void load(0); }, [here, meta, team, sprint, closed]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => { if (here && meta && view === 'requirements') void load(0); }, [here, meta, team, sprint, closed, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const runScenarios = (tcs: CoverageTestCaseDef[]) => {
         const sc = tcs.flatMap((t) => t.scenarios);
@@ -82,7 +133,7 @@ export function Coverage() {
     };
 
     if (err && !data) return <div className="panel" style={{ padding: 16 }}><ErrorAlert title="Requirements coverage could not be read" error={err} onRetry={() => void load(skip)} /></div>;
-    if (!meta || (!data && loading)) return <div className="panel" style={{ padding: 24 }}><Spin /></div>;
+    if (!meta || (view === 'requirements' && !data && loading)) return <div className="panel" style={{ padding: 24 }}><Spin /></div>;
 
     const rows = (data?.requirements ?? []).filter((r) => !only || r.status === only);
     const s = data?.summary;
@@ -113,17 +164,19 @@ export function Coverage() {
     return (
         <div className="panel" style={{ height: 'calc(100vh - var(--chrome))', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
             <div className="toolbar" style={{ flexWrap: 'wrap', rowGap: 6 }}>
+                <Segmented size="small" value={view} onChange={(v) => navigate(v === 'release' ? ['coverage', 'release'] : ['coverage'])} options={[{ value: 'requirements', label: 'Requirements' }, { value: 'release', label: 'Release readiness' }]} />
                 <Select size="small" showSearch value={team} placeholder="Team" style={{ width: 200 }} aria-label="Team" allowClear onChange={(v) => { setTeam(v); setSprint('any'); }} options={meta.teams.map((t) => ({ value: t, label: t }))} />
                 <Select size="small" value={sprint} style={{ width: 200 }} aria-label="Sprint" disabled={!team} onChange={setSprint} options={[
                     { value: 'any', label: 'Any sprint' }, { value: 'current', label: 'Current sprint' },
                     ...sprints.map((x) => ({ value: x.path, label: x.name })),
                 ]} />
-                <Input.Search size="small" allowClear placeholder="Id or words in the title" style={{ width: 220 }} value={text} onChange={(e) => setText(e.target.value)} onSearch={() => void load(0)} aria-label="Find requirements" />
-                <Checkbox checked={closed} onChange={(e) => setClosed(e.target.checked)}>Include done</Checkbox>
+                {view === 'requirements' && <><Input.Search size="small" allowClear placeholder="Id or words in the title" style={{ width: 220 }} value={text} onChange={(e) => setText(e.target.value)} onSearch={() => void load(0)} aria-label="Find requirements" />
+                <Checkbox checked={closed} onChange={(e) => setClosed(e.target.checked)}>Include done</Checkbox></>}
                 <span style={{ flex: 1 }} />
-                {data && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{data.types.join(', ')} in {data.adoProject}</Typography.Text>}
-                <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load(skip)} aria-label="Refresh" />
+                {view === 'requirements' && data && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{data.types.join(', ')} in {data.adoProject}</Typography.Text>}
+                {view === 'requirements' && <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load(skip)} aria-label="Refresh" />}
             </div>
+            {view === 'release' ? <ReleasePanel team={team} sprint={sprint} /> : <>
             {err && <Alert type="warning" showIcon closable onClose={() => setErr(null)} message={err} style={{ margin: '0 12px 8px' }} />}
             {data?.notes.map((n) => <Alert key={n} type="info" showIcon message={n} style={{ margin: '0 12px 8px' }} />)}
             {s && <div className="cov-tiles">
@@ -156,6 +209,7 @@ export function Coverage() {
                             ] }}><Button size="small" type="text" icon={<MoreOutlined />} aria-label={`Actions for ${r.id}`} /></Dropdown> },
                         ]} />}
             </div>
+            </>}
         </div>
     );
 }

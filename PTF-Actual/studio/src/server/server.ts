@@ -48,6 +48,7 @@ import { checkConnection, checkUrl, connection, ConnectionExtras, NetworkSetting
 import { readSystemProxy, SystemProxy } from '../core/systemProxy';
 import { Boards, ItemFilter } from '../ado/boards';
 import { buildCoverage, CoverageReader, LocalScenario } from '../ado/coverage';
+import { OpenBug, releaseReadiness } from '../quality/release';
 import { ApiAuth, ApiCollection, ApiRequest, newCollection, slug, validCollection } from '../api/model';
 import { CookieJar } from '../api/cookies';
 import { ApiResponse, authorize, CheckResult, evaluateAll, extract, fill, prepare, send, TokenCache, Values, sendWith } from '../api/send';
@@ -2811,8 +2812,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         };
     });
     // ---- Requirements coverage: requirement → test cases → scenarios → latest result (read-only)
-    app.post('/api/coverage', async (req) => {
-        const b = body(req);
+    const coverageFor = async (b: Record<string, unknown>) => {
         const { b: boards, adoProject } = boardsFor(b);
         const t = adoTarget(b as Record<string, string>);
         const client = adoClient(t.project, t.env);
@@ -2850,7 +2850,47 @@ export function createServer(opts: ServerOptions): StudioServer {
             requirements: page.items.map((i) => ({ id: i.id, title: i.title, type: i.type, state: i.state, url: i.url, assignedTo: i.assignedTo, iteration: i.iteration, area: i.area, tests: links.get(i.id) ?? [] })),
             testCases, scenarios: automatedScenarios(opts.repoRoot), local, outcomes,
         });
-        return { ...cov, total: page.total, capped: page.capped, skip: Number(b.skip) || 0, take, types, adoProject, notes, ...(page.sprint ? { sprint: page.sprint } : {}) };
+        return { ...cov, total: page.total, capped: page.capped, skip: Number(b.skip) || 0, take, types, adoProject, notes, ...(page.sprint ? { sprint: page.sprint } : {}), boards, reader, filter };
+    };
+    app.post('/api/coverage', async (req) => { const { boards: _b, reader: _r, filter: _f, ...out } = await coverageFor(body(req)); return out; });
+    // ---- Release readiness: the gate, the requirements in scope, open blocking bugs, quarantine → go / no-go
+    app.post('/api/release', async (req) => {
+        const b = body(req);
+        const f = (b.filter ?? {}) as Record<string, unknown>;
+        const team = f.team ? str(f.team, 'team', { max: 200 }) : undefined;
+        const sprint = f.sprint ? str(f.sprint, 'sprint', { max: 400 }) : undefined;
+        const fail = (e: unknown) => ({ error: ((e as Error).message ?? String(e)).slice(0, 300) });
+        const [coverage, bugs] = await Promise.all([
+            coverageFor({ ...b, filter: { team, sprint, open: true }, take: 200 }).then(({ boards: _b, reader: _r, filter: _f, ...out }) => out).catch(fail),
+            (async (): Promise<OpenBug[] | { error: string }> => {
+                try {
+                    const { b: boards } = boardsFor(b);
+                    if (!(await boards.itemTypes()).some((t) => t.name === 'Bug')) return { error: 'This project has no Bug work item type.' };
+                    const t = adoTarget(b as Record<string, string>);
+                    const client = adoClient(t.project, t.env);
+                    const c = typeof b.adoProject === 'string' && b.adoProject ? client.forProject(str(b.adoProject, 'adoProject', { max: 64 })) : client;
+                    const page = await boards.query({ team, sprint, types: ['Bug'], open: true, order: 'priority' }, { take: 200 });
+                    const sev = new Map<number, string>();
+                    if (page.items.length) {
+                        const r = await c.get<{ value: Array<{ id: number; fields: Record<string, unknown> } | null> }>(`wit/workitems?ids=${page.items.map((i) => i.id).join(',')}&fields=System.Id,Microsoft.VSTS.Common.Severity&errorPolicy=omit`);
+                        for (const w of r.value) if (w && w.fields['Microsoft.VSTS.Common.Severity']) sev.set(w.id, String(w.fields['Microsoft.VSTS.Common.Severity']));
+                    }
+                    return page.items.map((i) => ({ id: i.id, title: i.title, state: i.state, url: i.url, ...(i.priority !== undefined ? { priority: i.priority } : {}), ...(sev.has(i.id) ? { severity: sev.get(i.id) } : {}) }));
+                } catch (e) { return fail(e); }
+            })(),
+        ]);
+        let gate: Parameters<typeof releaseReadiness>[0]['gate'];
+        let quarantined = 0;
+        try {
+            const { catalog, runs, project } = qualityRuns(typeof b.project === 'string' && b.project ? { project: b.project } : {});
+            if (runs.length) {
+                const report = buildQuality({ runs, catalog, window: 30, project, gate: readQualityState().gate });
+                gate = { ...report.gate, ...(project ? { project } : {}) };
+                quarantined = report.counts.quarantined;
+            }
+        } catch (e) { gate = fail(e); }
+        const scope = [team ? `team ${team}` : 'all teams', !sprint || sprint === 'any' ? 'any sprint' : sprint === 'current' ? `current sprint${'sprint' in coverage && coverage.sprint ? ` (${coverage.sprint.name})` : ''}` : sprint].join(', ');
+        return { ...releaseReadiness({ scope, gate, coverage, bugs, quarantined }), scope, at: new Date().toISOString() };
     });
     app.put('/api/quality/gate', async (req) => {
         const b = body(req);

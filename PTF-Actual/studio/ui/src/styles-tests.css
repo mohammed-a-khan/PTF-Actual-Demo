@@ -77,3 +77,16 @@
 .cov-tile span { font-size: 12px; opacity: .7; }
 .cov-filter { padding: 2px 6px; }
 .cov-tcs { margin: 4px 0; }
+
+/* Release readiness */
+.rel-verdict { margin-bottom: 12px; }
+.rel-checks { display: flex; flex-direction: column; gap: 8px; }
+.rel-check { border: 1px solid var(--border, rgba(128,128,128,.25)); border-left-width: 4px; border-radius: 6px; padding: 8px 12px; }
+.rel-check.rel-pass { border-left-color: #52c41a; }
+.rel-check.rel-warn { border-left-color: #faad14; }
+.rel-check.rel-fail { border-left-color: #ff4d4f; }
+.rel-check.rel-unknown { border-left-color: #8c8c8c; }
+.rel-head { display: flex; align-items: center; gap: 8px; }
+.rel-level { font-size: 12px; margin-inline-start: auto; }
+.rel-detail { margin: 4px 0 0 24px; word-break: break-word; }
+.rel-items { margin: 6px 0 0 24px; padding-inline-start: 16px; }
