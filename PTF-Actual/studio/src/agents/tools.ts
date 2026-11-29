@@ -116,7 +116,7 @@ export function studioTools(d: ToolDeps): ToolDef[] {
         {
             name: 'studio_call',
             description: 'Run a Studio API call (see studio_catalog): the same checks as the screens apply (production databases stay read only, secrets are never shown). Reading runs at once; changes are shown to the person for approval first unless they allowed changes.',
-            parameters: obj({ method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'DELETE'] }, path: str('Path, e.g. /api/runs or /api/apiws/collection'), query: { type: 'object', description: 'Query parameters', additionalProperties: true }, body: { description: 'JSON body (POST/PUT)' } }, ['method', 'path']),
+            parameters: obj({ method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }, path: str('Path, e.g. /api/runs or /api/apiws/collection'), query: { type: 'object', description: 'Query parameters', additionalProperties: true }, body: { description: 'JSON body (POST/PUT)' } }, ['method', 'path']),
             skipPermission: true,
             handler: async ({ method, path: p, query, body }: { method: string; path: string; query?: Record<string, unknown>; body?: unknown }) => {
                 if (!/^\/api\//.test(p) || p.includes('..')) throw new Error('Only Studio API paths (/api/…).');

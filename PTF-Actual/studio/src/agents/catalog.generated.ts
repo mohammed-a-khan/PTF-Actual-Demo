@@ -601,6 +601,15 @@ export const CALLS: CatalogCall[] = [
   "result": "{ base: string | null; ours: string | null; theirs: string | null; working: string | null }"
  },
  {
+  "name": "resolve",
+  "area": "git",
+  "method": "POST",
+  "path": "/api/git/conflict/resolve",
+  "args": "file: string, choice: 'ours' | 'theirs' | { content: string }",
+  "body": "typeof choice === 'string' ? { file, choice } : { file, content: choice.content }",
+  "result": "RepoStatus & { resolved?: { deleted: boolean; message?: string } }"
+ },
+ {
   "name": "scanStaged",
   "area": "scan",
   "method": "GET",
@@ -625,6 +634,15 @@ export const CALLS: CatalogCall[] = [
   "args": "findings: Finding[]",
   "body": "{ findings: findings.map((f) => ({ fingerprint: f.fingerprint, file: f.file, line: f.line })) }",
   "result": "{ items: Array<{ fingerprint: string; file: string; line: number; name: string; env?: string; group: string; exists: 'none' | 'same' | 'different'; decrypted: boolean }> }"
+ },
+ {
+  "name": "fixMany",
+  "area": "scan",
+  "method": "POST",
+  "path": "/api/scan/fix-many",
+  "args": "b: { action: 'move-to-store' | 'remove' | 'not-a-secret' | 'unstage'; items: Array<{ finding: Finding; name?: string; env?: string }>; reason?: string; overwrite?: boolean }",
+  "body": "{ ...b, items: b.items.map((x) => ({ ...x, finding: { fingerprint: x.finding.fingerprint, file: x.finding.file, line: x.finding.line } })) }",
+  "result": "{ moved?: number; secrets?: number; files?: string[] }"
  },
  {
   "name": "secrets",
@@ -668,6 +686,15 @@ export const CALLS: CatalogCall[] = [
   "args": "project: string, env: string",
   "query": "{ project, env }",
   "result": "ResolveResult"
+ },
+ {
+  "name": "envCompare",
+  "area": "env",
+  "method": "GET",
+  "path": "/api/env/compare",
+  "args": "project: string, a: string, b: string",
+  "query": "{ project, a, b }",
+  "result": "{ differences: Array<{ key: string; a?: string; b?: string; aFrom?: string; bFrom?: string }> }"
  },
  {
   "name": "envSet",
@@ -864,6 +891,15 @@ export const CALLS: CatalogCall[] = [
   "result": "StepPlan"
  },
  {
+  "name": "createStep",
+  "area": "lang",
+  "method": "POST",
+  "path": "/api/lang/steps/create",
+  "args": "path: string, content: string, line: number, target: string, targetContent?: string",
+  "body": "{ path, content, line, target, targetContent }",
+  "result": "{ file: string; content: string; line: number; created: boolean; baseHash: string | null; pattern: string; methodName: string }"
+ },
+ {
   "name": "runEvidence",
   "area": "runs",
   "method": "GET",
@@ -879,6 +915,15 @@ export const CALLS: CatalogCall[] = [
   "args": "id: string, file: string",
   "body": "{ file }",
   "result": "{ ok: boolean }"
+ },
+ {
+  "name": "workItems",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/workitems",
+  "args": "w: { list: 'mine' | 'sprint' | 'search'; text?: string; type?: string; closed?: boolean; project?: string; env?: string }",
+  "query": "{ ...w, closed: w.closed ? 'true' : undefined }",
+  "result": "WorkItemList"
  },
  {
   "name": "workItemEditOptions",
@@ -982,18 +1027,18 @@ export const CALLS: CatalogCall[] = [
   "name": "apiCookies",
   "area": "apiws",
   "method": "GET",
-  "path": "/api/apiws/cookies?project=:project${env ? ",
+  "path": "/api/apiws/cookies",
   "args": "project: string, env: string | undefined, collection: string",
-  "body": "&env=${encodeURIComponent(env)}` : ''}&collection=${encodeURIComponent(collection)}`",
+  "query": "project, collection",
   "result": "{ cookies: ApiCookie[] }"
  },
  {
   "name": "apiClearCookies",
   "area": "apiws",
   "method": "DELETE",
-  "path": "/api/apiws/cookies?project=:project${env ? ",
+  "path": "/api/apiws/cookies",
   "args": "project: string, env: string | undefined, collection: string, name?: string, domain?: string",
-  "body": "&env=${encodeURIComponent(env)}` : ''}&collection=${encodeURIComponent(collection)}${name ? `&name=${encodeURIComponent(name)}` : ''}${domain ? `&domain=${encodeURIComponent(domain)}` : ''}`",
+  "query": "project, collection",
   "result": "{ cookies: ApiCookie[] }"
  },
  {
@@ -1159,8 +1204,9 @@ export const CALLS: CatalogCall[] = [
   "name": "apiDocs",
   "area": "apiws",
   "method": "GET",
-  "path": "/api/apiws/docs?file=:file&format=:format",
+  "path": "/api/apiws/docs",
   "args": "file: string, format: 'html' | 'md'",
+  "query": "file, format",
   "result": "string"
  },
  {
@@ -1194,8 +1240,9 @@ export const CALLS: CatalogCall[] = [
   "name": "apiRequestHistory",
   "area": "apiws",
   "method": "GET",
-  "path": "/api/apiws/request-history?file=:file&id=:id",
+  "path": "/api/apiws/request-history",
   "args": "file: string, id: string",
+  "query": "file, id",
   "result": "{ changes: ApiRequestChange[] }"
  },
  {
@@ -1235,8 +1282,9 @@ export const CALLS: CatalogCall[] = [
   "name": "apiClearHistory",
   "area": "apiws",
   "method": "DELETE",
-  "path": "/api/apiws/history?confirm=true",
+  "path": "/api/apiws/history",
   "args": "",
+  "query": "confirm",
   "result": "{ ok: true }"
  },
  {
@@ -1285,17 +1333,18 @@ export const CALLS: CatalogCall[] = [
   "name": "apiRunExport",
   "area": "apiws",
   "method": "GET",
-  "path": "/api/apiws/runs/:id/report?format=:format",
+  "path": "/api/apiws/runs/:id/report",
   "args": "id: string, format: 'junit' | 'json'",
-  "body": ").then((x) => (typeof x === 'string' ? x : JSON.stringify(x, null, 2))",
+  "query": "format",
   "result": "unknown"
  },
  {
   "name": "apiRunCompare",
   "area": "apiws",
   "method": "GET",
-  "path": "/api/apiws/runs/compare?a=:a&b=:b",
+  "path": "/api/apiws/runs/compare",
   "args": "a: string, b: string",
+  "query": "a, b",
   "result": "ApiRunComparison"
  },
  {
@@ -1468,8 +1517,9 @@ export const CALLS: CatalogCall[] = [
   "name": "recLive",
   "area": "recorder",
   "method": "GET",
-  "path": "/api/recorder/:id/live?after=:after",
+  "path": "/api/recorder/:id/live",
   "args": "id: string, after: number",
+  "query": "after",
   "result": "{ frame: BrowserFrame['frame']; steps: Array<{ index: number; line: string }>; paused: boolean; running: boolean; notes: string[]; dialog?: RecDialog | null; tabs?: Array<{ index: number; url: string; current: boolean }>; suggest?: boolean; suggestions?: RecSuggestions | null; replay?: RecReplay | null; insertAt?: number | null; window?: { picked: { x: number; y: number; seq: number } | null; ui: RecWindowUi | null } }"
  },
  {
@@ -1829,18 +1879,20 @@ export const CALLS: CatalogCall[] = [
  },
  {
   "name": "mocks",
-  "area": "mocksprojectproject",
+  "area": "mocks",
   "method": "GET",
-  "path": "/api/mocks?project=:project",
+  "path": "/api/mocks",
   "args": "project: string",
+  "query": "project",
   "result": "{ mocks: MockInfo[] }"
  },
  {
   "name": "mockGet",
   "area": "mocks",
   "method": "GET",
-  "path": "/api/mocks/file?project=:project&file=:file",
+  "path": "/api/mocks/file",
   "args": "project: string, file: string",
+  "query": "project, file",
   "result": "{ file: string; mock: MockDef; url?: string; version?: string }"
  },
  {
@@ -1900,8 +1952,9 @@ export const CALLS: CatalogCall[] = [
   "name": "mockDelete",
   "area": "mocks",
   "method": "DELETE",
-  "path": "/api/mocks/file?project=:project&file=:file",
+  "path": "/api/mocks/file",
   "args": "project: string, file: string",
+  "query": "project, file",
   "result": "{ removed: boolean }"
  },
  {
@@ -1926,8 +1979,9 @@ export const CALLS: CatalogCall[] = [
   "name": "mockLog",
   "area": "mocks",
   "method": "GET",
-  "path": "/api/mocks/log?project=:project&file=:file",
+  "path": "/api/mocks/log",
   "args": "project: string, file: string",
+  "query": "project, file",
   "result": "{ running: boolean; url?: string; log: MockLogEntryDef[] }"
  },
  {
@@ -2006,8 +2060,9 @@ export const CALLS: CatalogCall[] = [
   "name": "dbCompareRules",
   "area": "db",
   "method": "GET",
-  "path": "/api/db/compare/rules?project=:project&env=:env",
+  "path": "/api/db/compare/rules",
   "args": "project: string, env: string",
+  "query": "project, env",
   "result": "{ ignore: string[]; dates: DatePrecisionDef; file: string }"
  },
  {
@@ -2094,8 +2149,9 @@ export const CALLS: CatalogCall[] = [
   "name": "dbClearHistory",
   "area": "db",
   "method": "DELETE",
-  "path": "/api/db/history?confirm=true",
+  "path": "/api/db/history",
   "args": "",
+  "query": "confirm",
   "result": "{ ok: boolean }"
  },
  {
@@ -2166,8 +2222,7 @@ export const CALLS: CatalogCall[] = [
   "method": "GET",
   "path": "/api/load/runs/:id/analysis",
   "args": "id: string, range?: { from: number; to: number }",
-  "query": "range ? { from: String(range.from",
-  "body": "to: String(range.to) } : {})",
+  "query": "range ? { from: String(range.from), to: String(range.to) } : {}",
   "result": "LoadAnalysisDef"
  },
  {
@@ -2185,8 +2240,7 @@ export const CALLS: CatalogCall[] = [
   "method": "GET",
   "path": "/api/load/overlay",
   "args": "ids: string[], metric: string",
-  "query": "{ ids: ids.join(','",
-  "body": "metric })",
+  "query": "{ ids: ids.join(','), metric }",
   "result": "{ metric: string; series: Array<{ id: string; label: string; points: Array<{ t: number; v: number }> }> }"
  },
  {
@@ -2195,8 +2249,7 @@ export const CALLS: CatalogCall[] = [
   "method": "GET",
   "path": "/api/load/team",
   "args": "project?: string, scenario?: string",
-  "query": "{ ...(project ? { project } : {}",
-  "body": "...(scenario ? { scenario } : {}) })",
+  "query": "{ ...(project ? { project } : {}), ...(scenario ? { scenario } : {}) }",
   "result": "{ folder: string | null; runs: LoadTeamRunDef[]; error?: string }"
  },
  {
@@ -2310,6 +2363,15 @@ export const CALLS: CatalogCall[] = [
   "args": "o: { adoProject?: string; search?: string; folder?: string; next?: string }",
   "query": "o",
   "result": "{ items: PipelineDef[]; next?: string; folders?: string[] }"
+ },
+ {
+  "name": "pipelines",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/pipelines",
+  "args": "o: { adoProject?: string; pipeline?: number; branch?: string; result?: string; mine?: boolean; next?: string } = {}",
+  "query": "{ ...o, mine: o.mine ? 'true' : undefined }",
+  "result": "{ runs: PipelineRun[]; next?: string; project: string; env: string; adoProject: string }"
  },
  {
   "name": "pipelineRun",
@@ -2587,6 +2649,14 @@ export const CALLS: CatalogCall[] = [
   "result": "{ current: string; parent: string; recent: Array<{ path: string; name: string; openedAt: string }> }"
  },
  {
+  "name": "workspaceAdoRepos",
+  "area": "workspaces",
+  "method": "GET",
+  "path": "/api/workspaces/ado-repos",
+  "args": "",
+  "result": "{ repos: Array<{ name: string; url: string; defaultBranch?: string; size?: number }> }"
+ },
+ {
   "name": "workspaceClone",
   "area": "workspaces",
   "method": "POST",
@@ -2621,6 +2691,129 @@ export const CALLS: CatalogCall[] = [
   "args": "b: { repository: string; target: string; title: string; description: string; draft: boolean; reviewers: Array<{ id: string; required?: boolean }>; workItems: number[]; adoProject?: string }",
   "body": "{ ...b, confirm: true }",
   "result": "{ id: number; url: string }"
+ },
+ {
+  "name": "prs",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs",
+  "args": "o: { scope: 'review' | 'mine' | 'all'; status: 'active' | 'completed' | 'abandoned'; repository?: string; target?: string; skip?: number; top?: number }",
+  "query": "{ ...o }",
+  "result": "{ prs: PrSummary[]; more: boolean }"
+ },
+ {
+  "name": "prRepos",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/git/repos",
+  "args": "",
+  "result": "{ adoProject: string; repos: PrRepo[] }"
+ },
+ {
+  "name": "prGlance",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs/:repo/:id/glance",
+  "args": "repo: string, id: number, target?: string",
+  "query": "{ target }",
+  "result": "PrGlance"
+ },
+ {
+  "name": "pr",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs/:repo/:id",
+  "args": "repo: string, id: number",
+  "result": "PrDetail"
+ },
+ {
+  "name": "prCheckout",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/checkout",
+  "args": "repo: string, id: number, testCaseIds: number[]",
+  "body": "{ testCaseIds }",
+  "result": "{ checkout: PrCheckoutInfo; impact: PrImpact }"
+ },
+ {
+  "name": "prRemoveCheckout",
+  "area": "ado",
+  "method": "DELETE",
+  "path": "/api/ado/prs/:repo/:id/checkout",
+  "args": "repo: string, id: number",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "prDiff",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs/:repo/:id/diff",
+  "args": "repo: string, id: number, target: string, commit: string, file: string, from?: string",
+  "query": "{ target, commit, path: file, from }",
+  "result": "{ diff: string }"
+ },
+ {
+  "name": "prRun",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/run",
+  "args": "repo: string, id: number, r: RunRequest & { title: string; observe?: boolean }",
+  "body": "r",
+  "result": "RunInfo"
+ },
+ {
+  "name": "prStatus",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/status",
+  "args": "repo: string, id: number, run: string",
+  "body": "{ run, confirm: true }",
+  "result": "PrStatus"
+ },
+ {
+  "name": "prResultsComment",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs/:repo/:id/results-comment",
+  "args": "repo: string, id: number, run: string",
+  "query": "run",
+  "result": "{ text: string }"
+ },
+ {
+  "name": "prComment",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/comment",
+  "args": "repo: string, id: number, text: string, kind?: 'results'",
+  "body": "{ text, kind, confirm: true }",
+  "result": "{ thread: number }"
+ },
+ {
+  "name": "prThread",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/threads/:thread",
+  "args": "repo: string, id: number, thread: number, o: { reply?: string; status?: 'active' | 'fixed' | 'closed' }",
+  "body": "{ ...o, confirm: true }",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "prFinish",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/finish",
+  "args": "repo: string, id: number, b: { action: 'complete' | 'auto-complete' | 'cancel-auto-complete' | 'abandon' | 'reactivate'; strategy?: string; deleteSourceBranch?: boolean; transitionWorkItems?: boolean; message?: string; expectedCommit?: string }",
+  "body": "{ ...b, confirm: true }",
+  "result": "{ status: string; autoComplete: boolean }"
+ },
+ {
+  "name": "prVote",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/prs/:repo/:id/vote",
+  "args": "repo: string, id: number, vote: number",
+  "body": "{ vote, confirm: true }",
+  "result": "{ ok: true }"
  },
  {
   "name": "runs",
@@ -2683,6 +2876,15 @@ export const CALLS: CatalogCall[] = [
   "result": "{ bisect: BisectInfo | null }"
  },
  {
+  "name": "bisectStart",
+  "area": "bisect",
+  "method": "POST",
+  "path": "/api/bisect/start",
+  "args": "b: { feature: string; scenario: string; good: string; bad?: string; project: string; env: string; browser?: string }",
+  "body": "b",
+  "result": "{ bisect: BisectInfo }"
+ },
+ {
   "name": "bisectStop",
   "area": "bisect",
   "method": "POST",
@@ -2697,6 +2899,15 @@ export const CALLS: CatalogCall[] = [
   "path": "/api/runs/catalog",
   "args": "",
   "result": "RunCatalog"
+ },
+ {
+  "name": "startRun",
+  "area": "runs",
+  "method": "POST",
+  "path": "/api/runs",
+  "args": "r: RunRequest",
+  "body": "r",
+  "result": "RunInfo"
  },
  {
   "name": "publishRunPreview",
@@ -3247,6 +3458,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ name: string; steps: Array<{ action: string; expected: string }> }"
  },
  {
+  "name": "addScenariosToSuite",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/testplans/:plan/suites/:suite/add-scenarios",
+  "args": "plan: number, suite: number, scenarios: Array<{ file: string; line: number; name: string }>, markAutomated: boolean, s: AdoScope",
+  "body": "{ scenarios, markAutomated, ...s, confirm: true }",
+  "result": "{ created: Array<{ id: number; name: string; file: string }> }"
+ },
+ {
+  "name": "syncTestCase",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/testcases/:id/sync",
+  "args": "id: number, sc: { file: string; line: number; name: string }, markAutomated: boolean, s: AdoScope",
+  "body": "{ ...sc, markAutomated, ...s, confirm: true }",
+  "result": "{ ok: true; steps: number }"
+ },
+ {
   "name": "activity",
   "area": "activity",
   "method": "GET",
@@ -3254,6 +3483,65 @@ export const CALLS: CatalogCall[] = [
   "args": "limit = 200",
   "query": "{ limit }",
   "result": "ActivityEntry[]"
+ },
+ {
+  "name": "stepDefinitions",
+  "area": "lang",
+  "method": "GET",
+  "path": "/api/lang/steps",
+  "args": "",
+  "result": "Array<{ pattern: string; file: string; line: number; builtIn: boolean }>"
+ },
+ {
+  "name": "languageInfo",
+  "area": "lang",
+  "method": "GET",
+  "path": "/api/lang/info",
+  "args": "",
+  "result": "{ typescript: { version: string; files: number } | null }"
+ },
+ {
+  "name": "triageEntries",
+  "area": "triage",
+  "method": "GET",
+  "path": "/api/triage",
+  "args": "",
+  "result": "{ entries: TriageEntry[] }"
+ },
+ {
+  "name": "prReviewContext",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/prs/:repo/:id/review-context",
+  "args": "repo: string, id: number, adoProject?: string",
+  "query": "adoProject",
+  "result": "the pull request, its changed files with their diffs and the standards check (what the code review agent reads)"
+ },
+ {
+  "name": "apiMonitorRuns",
+  "area": "apiws",
+  "method": "GET",
+  "path": "/api/apiws/monitors/:id/runs",
+  "args": "id: string",
+  "result": "{ runs: ApiRunJob[] }"
+ },
+ {
+  "name": "loadSlaProfile",
+  "area": "load",
+  "method": "GET",
+  "path": "/api/load/sla-profile",
+  "args": "file: string",
+  "query": "file",
+  "result": "{ file: string; profile: { name: string; description?: string; slas: LoadSla[]; interval?: number } }"
+ },
+ {
+  "name": "knowledgeRemoveInvalid",
+  "area": "knowledge",
+  "method": "POST",
+  "path": "/api/knowledge/sources/remove-invalid",
+  "args": "index: number",
+  "body": "{ index }",
+  "result": "{ sources: unknown }"
  }
 ];
 export const TYPES: Record<string, string> = {

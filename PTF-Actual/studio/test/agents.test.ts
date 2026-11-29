@@ -116,6 +116,30 @@ test('the agents\' catalog is generated from the screens\' API client (up to dat
     assert.match(out, /up to date/);
 });
 
+test('agents can call every Studio API route (except agent management, live streams and file downloads)', () => {
+    let dir = __dirname;
+    while (!fs.existsSync(path.join(dir, 'scripts', 'gen-agent-catalog.js'))) dir = path.dirname(dir);
+    const { CALLS } = require('../src/agents/catalog.generated') as typeof import('../src/agents/catalog.generated');
+    const src = fs.readdirSync(path.join(dir, 'src', 'server')).filter((f) => f.endsWith('.ts')).map((f) => fs.readFileSync(path.join(dir, 'src', 'server', f), 'utf8')).join('\n');
+    const norm = (p: string) => p.replace(/:[A-Za-z_]+/g, ':x');
+    const offered = new Set(CALLS.map((c) => `${c.method} ${norm(c.path)}`));
+    const agentManagement = /^\/api\/(agents|mcp|missions|evals|agent-builder|inbox)\b/;
+    // Not for agents: live streams (they read a run's state and results instead) and binary downloads.
+    const notForAgents = new Set(['GET /api/runs/:x/stream', 'GET /api/runs/:x/debug/stream', 'GET /api/visual/image', 'GET /api/pdf/file', 'GET /api/pdf/report/:x',
+        'GET /api/load/runs/:x/report', 'GET /api/load/compare/report', 'GET /api/load/report-template', 'POST /api/db/export']);
+    const missing: string[] = [];
+    for (const m of src.matchAll(/app\.(get|post|put|patch|delete)\(\s*'(\/api\/[^']+)'/g)) {
+        const r = `${m[1].toUpperCase()} ${norm(m[2])}`;
+        if (!agentManagement.test(m[2]) && !notForAgents.has(r) && !offered.has(r)) missing.push(r);
+    }
+    assert.deepEqual(missing, [], 'a new Studio route is not in the agents\' catalog: call it from ui/src/api.ts, or add it to AGENT_ONLY in scripts/gen-agent-catalog.js');
+    // Calls written over several lines or wrapped (withPrProject) are read too, with their query names.
+    const prs = CALLS.find((c) => c.name === 'pr');
+    assert.equal(prs?.path, '/api/ado/prs/:repo/:id');
+    assert.deepEqual(CALLS.find((c) => c.name === 'mocks') && { path: CALLS.find((c) => c.name === 'mocks')!.path, query: CALLS.find((c) => c.name === 'mocks')!.query }, { path: '/api/mocks', query: 'project' });
+    assert.equal(CALLS.find((c) => c.name === 'workItemUpdate')?.method, 'PATCH');
+});
+
 import { applyPolicy, guardTools } from '../src/agents/host';
 import { hostAllowed } from '../src/agents/tools';
 
