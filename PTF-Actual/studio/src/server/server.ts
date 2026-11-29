@@ -112,7 +112,10 @@ import { StudioBrowser } from '../agents/browser';
 import { AgentHost, AgentSettings, COPILOT_TOKEN_SECRET, DEFAULT_AGENT_SETTINGS, PROVIDER_KEY_SECRET } from '../agents/host';
 import { convertScript } from '../recorder/convert';
 import { Choices, DataChoice, dataBindings, markedBreaks, plan, rememberedValues, ValueMode } from '../recorder/generate';
-import { formatOf, readTable, workbookBytes } from '../data/tables';
+import { formatOf, readTable, toCsv, workbookBytes, writeJson } from '../data/tables';
+import { DbPort as TdPort, QueryResult as TdResult, generate, maskedCopy, restoreSnapshot, sampleRows, snapshotChanges, takeSnapshot, writeRows } from '../testdata/service';
+import { findPii, Masker, maskKey, MaskRule } from '../testdata/mask';
+import { DataSnapshot, snapshotSlug } from '../testdata/snapshot';
 import { kebab } from '../framework/text';
 import { applyCandidates, CorrelationCandidate, findCandidates, replayOnce } from '../load/correlate';
 import { MockDefinition, mockFromOpenApi, mockProblems, RunningMock, startMock } from '../api/mock';
@@ -6068,6 +6071,166 @@ export function createServer(opts: ServerOptions): StudioServer {
             return { id: s.id };
         }
         throw new BadRequest('kind: page, ui-run, api-run, har or zap.');
+    });
+    // ---- Test data: rows generated from a table's schema, masked copies of real-like rows, and snapshots of a data
+    // state (keep, what changed, restore). Writes only where the database screen may change data (never on a
+    // protected environment), each after the person confirmed it.
+    const tdPort = (project: string, environment: string, alias: unknown): { db: TdPort; alias: string; prot: string | null } => {
+        const { c, values } = dbConn(project, environment, alias);
+        if (c.type === 'mongodb' || c.type === 'redis') throw new BadRequest('Test data is for SQL databases.');
+        const prot = protectedEnvironment(environment, values) ?? (c.readOnlyByConfig ? `DB_${c.alias}_STUDIO_READONLY=true` : null);
+        const db: TdPort = {
+            type: c.type,
+            query: async (sql, params = [], o = {}) => {
+                if (o.mode === 'change' && prot) throw new BadRequest(`Only reads run on ${environment}: ${prot}.`);
+                try {
+                    return await dbSessions.request<TdResult>(project, environment, { op: 'query', alias: c.alias, sql, params: params.map((p) => String(p ?? '')), maxRows: o.maxRows ?? 500, timeoutMs: 600_000, mode: o.mode === 'change' ? 'change' : 'read' }, dbDeadline(600_000));
+                } catch (e) { throw new BadRequest(maskAll((e as Error).message)); }
+            },
+        };
+        return { db, alias: c.alias, prot };
+    };
+    const tdTarget = (b: Record<string, unknown>) => { const { project, environment } = dbTarget(b); const schema = str(b.schema ?? '', 'schema', { optional: true, max: 128 }) ?? ''; return { project, environment, schema, ...tdPort(project, environment, b.alias) }; };
+    const tdName = (v: unknown, f: string) => { const s = str(v, f, { max: 128 }); if (!/^[\w$#. -]+$/u.test(s)) throw new BadRequest(`${f}: a table name.`); return s; };
+    const maskerOf = () => new Masker(maskKey(studioSecret('DATA_MASK_KEY') ?? process.env.CS_DATA_MASK_KEY, path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'mask-key'), fs, path.dirname));
+    const snapDir = (project: string) => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'data-snapshots', project);
+    const readSnap = (project: string, name: string): DataSnapshot => {
+        const f = path.join(snapDir(project), `${snapshotSlug(name)}.json`);
+        if (!snapshotSlug(name) || !fs.existsSync(f)) throw new BadRequest(`No snapshot "${name}" for ${project}.`);
+        return JSON.parse(fs.readFileSync(f, 'utf8')) as DataSnapshot;
+    };
+    /** Rows as a data file of the project (JSON, CSV or Excel), for the framework's data sources. */
+    const writeDataFile = (project: string, file: string, columns: string[], rows: unknown[][], overwrite: boolean) => {
+        const fmt = formatOf(file);
+        if (!fmt || fmt === 'xml') throw new BadRequest('A .json, .csv or .xlsx file.');
+        let abs: string;
+        try { abs = safePath(opts.repoRoot, file); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (!file.replace(/\\/g, '/').startsWith(`test/${project}/`)) throw new BadRequest(`Keep the file in the project's folder (test/${project}/…).`);
+        if (fs.existsSync(abs) && !overwrite) throw new Conflict(`${file} exists.`);
+        const recs = rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] === null || r[i] === undefined ? '' : String(r[i])])));
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        if (fmt === 'json') fs.writeFileSync(abs, writeJson(fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null, 'data', columns, recs));
+        else if (fmt === 'csv') fs.writeFileSync(abs, toCsv(columns, recs));
+        else fs.writeFileSync(abs, workbookBytes(opts.repoRoot, file, 'data', toCsv(columns, recs)));
+        return { file, rows: rows.length };
+    };
+    app.post('/api/testdata/generate', async (req) => {
+        const b = body(req);
+        const t = tdTarget(b);
+        const asks = (Array.isArray(b.tables) ? b.tables : []).slice(0, 20).map((x) => {
+            const o = (x ?? {}) as Record<string, unknown>;
+            const fixed = o.fixed && typeof o.fixed === 'object' ? Object.fromEntries(Object.entries(o.fixed as Record<string, unknown>).slice(0, 50).map(([k, v]) => [k, v === null || typeof v === 'number' || typeof v === 'boolean' ? v : String(v)])) as Record<string, string | number | boolean | null> : undefined;
+            return { table: tdName(o.table, 'table'), rows: Math.max(1, Math.min(10_000, Number(o.rows) || 10)), ...(fixed ? { fixed } : {}), ...(Array.isArray(o.skip) ? { skip: (o.skip as unknown[]).map(String).slice(0, 100) } : {}) };
+        });
+        if (!asks.length) throw new BadRequest('Choose a table.');
+        const write = b.write === true;
+        if (write) {
+            if (t.prot) throw new BadRequest(`Only reads run on ${t.environment}: ${t.prot}.`);
+            if (b.confirm !== true) throw new BadRequest(`Confirm writing the rows into ${t.alias} on ${t.environment}.`);
+        }
+        try {
+            const r = await generate(t.db, t.schema, asks, { ...(Number.isFinite(Number(b.seed)) && b.seed !== undefined && b.seed !== '' ? { seed: Number(b.seed) } : {}), ...(Number(b.nullRate) > 0 ? { nullRate: Math.min(1, Number(b.nullRate)) } : {}), write });
+            if (write) log('testdata.generate', `Wrote generated rows into ${t.alias} (${t.project}/${t.environment}): ${Object.entries(r.inserted).map(([k, n]) => `${n} in ${k}`).join(', ')}`, { alias: t.alias, env: t.environment });
+            // A preview shows at most 200 rows a table.
+            return { ...r, tables: r.tables.map((x) => ({ ...x, result: { ...x.result, rows: x.result.rows.slice(0, 200), total: x.result.rows.length } })), protected: t.prot };
+        } catch (e) { throw e instanceof BadRequest ? e : new BadRequest((e as Error).message.split('\n')[0]); }
+    });
+    app.post('/api/testdata/generate/file', async (req) => {
+        const b = body(req);
+        const t = tdTarget(b);
+        const table = tdName(b.table, 'table');
+        const r = await generate(t.db, t.schema, [{ table, rows: Math.max(1, Math.min(10_000, Number(b.rows) || 10)) }], Number.isFinite(Number(b.seed)) && b.seed !== undefined && b.seed !== '' ? { seed: Number(b.seed) } : {}).catch((e) => { throw new BadRequest((e as Error).message.split('\n')[0]); });
+        const g = r.tables[0].result;
+        const out = writeDataFile(t.project, str(b.file, 'file', { max: 300 }), g.columns, g.rows, b.overwrite === true);
+        log('testdata.file', `Wrote ${out.rows} generated rows of ${table} to ${out.file}`, { file: out.file });
+        return out;
+    });
+    app.post('/api/testdata/pii', async (req) => {
+        const b = body(req);
+        const t = tdTarget(b);
+        const table = tdName(b.table, 'table');
+        const s = await sampleRows(t.db, t.schema, table, Math.max(10, Math.min(1000, Number(b.sample) || 200)));
+        const found = findPii(s.columns, s.rows);
+        const m = maskerOf();
+        const rules = found.map((p) => ({ column: p.column, strategy: p.strategy, kind: p.kind }));
+        // Before and after for the first rows (the person may read the table: the before side is what they could query).
+        return { columns: s.columns, found, sample: s.rows.length, preview: { before: s.rows.slice(0, 5).map((r) => Object.fromEntries(found.map((p) => [p.column, r[p.column]]))), after: m.rows(s.rows.slice(0, 5), rules).map((r) => Object.fromEntries(found.map((p) => [p.column, r[p.column]]))) } };
+    });
+    const maskRules = (v: unknown): MaskRule[] => (Array.isArray(v) ? v : []).slice(0, 200).map((x) => {
+        const o = (x ?? {}) as Record<string, unknown>;
+        const strategy = String(o.strategy ?? 'keep') as MaskRule['strategy'];
+        if (!['pseudonym', 'digits', 'shift-date', 'redact', 'null', 'fixed', 'keep'].includes(strategy)) throw new BadRequest(`Unknown masking: ${strategy}`);
+        return { column: str(o.column, 'column', { max: 128 }), strategy, ...(o.kind ? { kind: String(o.kind) as MaskRule['kind'] } : {}), ...(o.value !== undefined ? { value: String(o.value) } : {}) };
+    });
+    app.post('/api/testdata/mask', async (req) => {
+        const b = body(req);
+        const t = tdTarget(b);
+        const table = tdName(b.table, 'table');
+        const rules = maskRules(b.rules);
+        const copy = await maskedCopy(t.db, t.schema, table, rules, maskerOf(), { rows: Math.max(1, Math.min(100_000, Number(b.rows) || 1000)) });
+        const to = (b.to && typeof b.to === 'object' ? b.to : { kind: 'preview' }) as Record<string, unknown>;
+        if (to.kind === 'file') {
+            const out = writeDataFile(t.project, str(to.file, 'file', { max: 300 }), copy.columns.map((c) => c.name), copy.rows.map((r) => copy.columns.map((c) => r[c.name])), to.overwrite === true);
+            log('testdata.mask', `Wrote ${out.rows} masked rows of ${table} (${t.project}/${t.environment}) to ${out.file}`, { file: out.file });
+            return { written: out.rows, file: out.file };
+        }
+        if (to.kind === 'table') {
+            const env = envParam(to.env);
+            const target = tdPort(t.project, env, to.alias ?? b.alias);
+            if (target.prot) throw new BadRequest(`Only reads run on ${env}: ${target.prot}.`);
+            if (to.confirm !== true) throw new BadRequest(`Confirm writing ${copy.total} masked rows into ${target.alias} on ${env}${to.replace === true ? ' (its rows deleted first)' : ''}.`);
+            const targetTable = tdName(to.table ?? table, 'to.table');
+            const r = await writeRows(target.db, str(to.schema ?? t.schema, 'to.schema', { optional: true, max: 128 }) ?? '', targetTable, copy.columns, copy.rows, { replace: to.replace === true }).catch((e) => { throw new BadRequest((e as Error).message.split('\n')[0]); });
+            log('testdata.mask', `Copied ${r.written} masked rows of ${table} from ${t.environment} to ${targetTable} on ${env}`, { env });
+            return { written: r.written, table: targetTable, env };
+        }
+        return { columns: copy.columns, rows: copy.rows.slice(0, 200), total: copy.total };
+    });
+    app.get('/api/testdata/snapshots', async (req) => {
+        const project = apiProject((req.query as Record<string, unknown>).project);
+        const dir = snapDir(project);
+        const list = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
+        return list.map((f) => { try { const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as DataSnapshot; return { name: s.name, env: s.env, alias: s.alias, createdAt: s.createdAt, by: s.by, note: s.note, tables: s.tables.map((x) => ({ name: x.name, rows: x.rows.length, truncated: x.truncated })) }; } catch { return null; } }).filter(Boolean).sort((a, b) => b!.createdAt.localeCompare(a!.createdAt));
+    });
+    app.post('/api/testdata/snapshots', async (req) => {
+        const b = body(req);
+        const t = tdTarget(b);
+        const name = str(b.name, 'name', { max: 80 }).trim();
+        if (!snapshotSlug(name)) throw new BadRequest('Name the snapshot.');
+        const tables = (Array.isArray(b.tables) ? b.tables : []).slice(0, 50).map((x) => tdName(x, 'tables'));
+        const f = path.join(snapDir(t.project), `${snapshotSlug(name)}.json`);
+        if (fs.existsSync(f) && b.overwrite !== true) throw new Conflict(`A snapshot "${name}" exists.`);
+        const r = await takeSnapshot(t.db, { name, project: t.project, env: t.environment, alias: t.alias, createdAt: new Date().toISOString(), by: opts.userName ?? 'unknown', ...(typeof b.note === 'string' && b.note.trim() ? { note: b.note.trim().slice(0, 500) } : {}) }, t.schema, tables).catch((e) => { throw new BadRequest((e as Error).message.split('\n')[0]); });
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, JSON.stringify(r.snapshot));
+        log('testdata.snapshot', `Kept the data of ${tables.join(', ')} (${t.alias}, ${t.project}/${t.environment}) as "${name}"`, { env: t.environment });
+        return { name, notes: r.notes, tables: r.snapshot.tables.map((x) => ({ name: x.name, rows: x.rows.length, truncated: x.truncated })) };
+    });
+    app.get('/api/testdata/snapshots/:project/:name/changes', async (req) => {
+        const p = req.params as { project: string; name: string };
+        const project = apiProject(p.project);
+        const s = readSnap(project, p.name);
+        const { db } = tdPort(project, s.env, s.alias);
+        return { snapshot: s.name, env: s.env, alias: s.alias, tables: await snapshotChanges(db, s) };
+    });
+    app.post('/api/testdata/snapshots/:project/:name/restore', async (req) => {
+        const p = req.params as { project: string; name: string };
+        const project = apiProject(p.project);
+        const s = readSnap(project, p.name);
+        const t = tdPort(project, s.env, s.alias);
+        if (t.prot) throw new BadRequest(`Only reads run on ${s.env}: ${t.prot}.`);
+        if (body(req).confirm !== true) throw new BadRequest(`Confirm putting ${s.tables.map((x) => x.name).join(', ')} on ${s.env} back as they were in "${s.name}" (their rows now are deleted).`);
+        const r = await restoreSnapshot(t.db, s).catch((e) => { throw new BadRequest(`Nothing was changed: ${(e as Error).message.split('\n')[0]}`); });
+        log('testdata.restore', `Restored "${s.name}" on ${t.alias} (${project}/${s.env}): ${r.rows} rows in ${r.order.join(', ')}`, { env: s.env });
+        return r;
+    });
+    app.delete('/api/testdata/snapshots/:project/:name', async (req) => {
+        const p = req.params as { project: string; name: string };
+        const project = apiProject(p.project);
+        readSnap(project, p.name);
+        fs.rmSync(path.join(snapDir(project), `${snapshotSlug(p.name)}.json`), { force: true });
+        log('testdata.snapshot', `Deleted the snapshot "${p.name}" of ${project}`);
+        return { ok: true };
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */

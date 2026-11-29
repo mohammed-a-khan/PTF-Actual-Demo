@@ -781,6 +781,18 @@ export type SecurityStartBody =
     | { kind: 'har'; file: string; project?: string; failOn?: SecuritySeverity | 'none' }
     | { kind: 'zap'; url: string; active?: boolean; confirmActive?: boolean; spider?: boolean; maxMinutes?: number; project?: string; env?: string; failOn?: SecuritySeverity | 'none' };
 
+export interface TdTarget { project: string; env: string; alias: string; schema: string }
+export type TdValue = string | number | boolean | null;
+export interface TdGenerateDef {
+    order: string[]; notes: string[]; inserted: Record<string, number>; protected?: string | null;
+    tables: Array<{ table: string; rows: number; result: { columns: string[]; rows: TdValue[][]; total: number; how: Record<string, string>; skipped: Array<{ column: string; why: string }>; warnings: string[] } }>;
+}
+export type TdStrategy = 'pseudonym' | 'digits' | 'shift-date' | 'redact' | 'null' | 'fixed' | 'keep';
+export interface TdMaskRule { column: string; strategy: TdStrategy; kind?: string; value?: string }
+export interface TdPiiDef { columns: Array<{ name: string; type: string }>; found: Array<{ column: string; kind: string; why: string; strategy: TdStrategy }>; sample: number; preview: { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>> } }
+export interface TdSnapshotRow { name: string; env: string; alias: string; createdAt: string; by: string; note?: string; tables: Array<{ name: string; rows: number; truncated: boolean }> }
+export interface TdChangeDef { table: string; added: number; removed: number; changed: number; same: boolean; examples: { added: string[]; removed: string[]; changed: Array<{ key: string; column: string; source: unknown; target: unknown }> } }
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1298,6 +1310,15 @@ export const api = {
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
     },
+    tdGenerate: (b: TdTarget & { tables: Array<{ table: string; rows: number; fixed?: Record<string, string | number | boolean | null>; skip?: string[] }>; seed?: number; nullRate?: number; write?: boolean; confirm?: boolean }) => request<TdGenerateDef>('POST', '/api/testdata/generate', b),
+    tdGenerateFile: (b: TdTarget & { table: string; rows: number; seed?: number; file: string; overwrite?: boolean }) => request<{ file: string; rows: number }>('POST', '/api/testdata/generate/file', b),
+    tdPii: (b: TdTarget & { table: string; sample?: number }) => request<TdPiiDef>('POST', '/api/testdata/pii', b),
+    tdMask: (b: TdTarget & { table: string; rules: TdMaskRule[]; rows?: number; to?: { kind: 'preview' } | { kind: 'file'; file: string; overwrite?: boolean } | { kind: 'table'; env: string; alias?: string; schema?: string; table?: string; replace?: boolean; confirm?: boolean } }) => request<{ columns?: Array<{ name: string; type: string }>; rows?: Array<Record<string, unknown>>; total?: number; written?: number; file?: string; table?: string; env?: string }>('POST', '/api/testdata/mask', b),
+    tdSnapshots: (project: string) => request<TdSnapshotRow[]>('GET', '/api/testdata/snapshots' + q({ project })),
+    tdSnapshot: (b: TdTarget & { name: string; tables: string[]; note?: string; overwrite?: boolean }) => request<{ name: string; notes: string[]; tables: Array<{ name: string; rows: number; truncated: boolean }> }>('POST', '/api/testdata/snapshots', b),
+    tdChanges: (project: string, name: string) => request<{ snapshot: string; env: string; alias: string; tables: TdChangeDef[] }>('GET', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}/changes`),
+    tdRestore: (project: string, name: string) => request<{ statements: number; order: string[]; notes: string[]; rows: number }>('POST', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}/restore`, { confirm: true }),
+    tdDeleteSnapshot: (project: string, name: string) => request<{ ok: true }>('DELETE', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}`),
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });

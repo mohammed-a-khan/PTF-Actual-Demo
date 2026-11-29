@@ -3346,6 +3346,85 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "tdGenerate",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/generate",
+  "args": "b: TdTarget & { tables: Array<{ table: string; rows: number; fixed?: Record<string, string | number | boolean | null>; skip?: string[] }>; seed?: number; nullRate?: number; write?: boolean; confirm?: boolean }",
+  "body": "b",
+  "result": "TdGenerateDef"
+ },
+ {
+  "name": "tdGenerateFile",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/generate/file",
+  "args": "b: TdTarget & { table: string; rows: number; seed?: number; file: string; overwrite?: boolean }",
+  "body": "b",
+  "result": "{ file: string; rows: number }"
+ },
+ {
+  "name": "tdPii",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/pii",
+  "args": "b: TdTarget & { table: string; sample?: number }",
+  "body": "b",
+  "result": "TdPiiDef"
+ },
+ {
+  "name": "tdMask",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/mask",
+  "args": "b: TdTarget & { table: string; rules: TdMaskRule[]; rows?: number; to?: { kind: 'preview' } | { kind: 'file'; file: string; overwrite?: boolean } | { kind: 'table'; env: string; alias?: string; schema?: string; table?: string; replace?: boolean; confirm?: boolean } }",
+  "body": "b",
+  "result": "{ columns?: Array<{ name: string; type: string }>; rows?: Array<Record<string, unknown>>; total?: number; written?: number; file?: string; table?: string; env?: string }"
+ },
+ {
+  "name": "tdSnapshots",
+  "area": "testdata",
+  "method": "GET",
+  "path": "/api/testdata/snapshots",
+  "args": "project: string",
+  "query": "{ project }",
+  "result": "TdSnapshotRow[]"
+ },
+ {
+  "name": "tdSnapshot",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/snapshots",
+  "args": "b: TdTarget & { name: string; tables: string[]; note?: string; overwrite?: boolean }",
+  "body": "b",
+  "result": "{ name: string; notes: string[]; tables: Array<{ name: string; rows: number; truncated: boolean }> }"
+ },
+ {
+  "name": "tdChanges",
+  "area": "testdata",
+  "method": "GET",
+  "path": "/api/testdata/snapshots/:project/:name/changes",
+  "args": "project: string, name: string",
+  "result": "{ snapshot: string; env: string; alias: string; tables: TdChangeDef[] }"
+ },
+ {
+  "name": "tdRestore",
+  "area": "testdata",
+  "method": "POST",
+  "path": "/api/testdata/snapshots/:project/:name/restore",
+  "args": "project: string, name: string",
+  "body": "{ confirm: true }",
+  "result": "{ statements: number; order: string[]; notes: string[]; rows: number }"
+ },
+ {
+  "name": "tdDeleteSnapshot",
+  "area": "testdata",
+  "method": "DELETE",
+  "path": "/api/testdata/snapshots/:project/:name",
+  "args": "project: string, name: string",
+  "result": "{ ok: true }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4024,6 +4103,14 @@ export const TYPES: Record<string, string> = {
  "SecurityScanRow": "export type SecurityScanRow = Omit<SecurityScanDef, 'findings' | 'pages' | 'problems'> & { counts: Record<SecuritySeverity, number>; accepted: number; failed: boolean; findings: number; pages: number };",
  "SecuritySourcesDef": "export interface SecuritySourcesDef {\n    uiRuns: Array<{ id: string; startedAt: string; state: string; project?: string; env?: string; features: string[]; scenarios: number }>;\n    apiRuns: Array<{ id: string; name: string; project: string; env: string; startedAt: string; requests: number }>;\n    zap: { api: string; key?: string } | null;\n}",
  "SecurityStartBody": "export type SecurityStartBody =\n    | { kind: 'page'; url: string; maxPages?: number; probeCors?: boolean; ignoreHttpsErrors?: boolean; project?: string; failOn?: SecuritySeverity | 'none' }",
+ "TdTarget": "export interface TdTarget { project: string; env: string; alias: string; schema: string }",
+ "TdValue": "export type TdValue = string | number | boolean | null;",
+ "TdGenerateDef": "export interface TdGenerateDef {\n    order: string[]; notes: string[]; inserted: Record<string, number>; protected?: string | null;\n    tables: Array<{ table: string; rows: number; result: { columns: string[]; rows: TdValue[][]; total: number; how: Record<string, string>; skipped: Array<{ column: string; why: string }>; warnings: string[] } }>;\n}",
+ "TdStrategy": "export type TdStrategy = 'pseudonym' | 'digits' | 'shift-date' | 'redact' | 'null' | 'fixed' | 'keep';",
+ "TdMaskRule": "export interface TdMaskRule { column: string; strategy: TdStrategy; kind?: string; value?: string }",
+ "TdPiiDef": "export interface TdPiiDef { columns: Array<{ name: string; type: string }>; found: Array<{ column: string; kind: string; why: string; strategy: TdStrategy }>; sample: number; preview: { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>> } }",
+ "TdSnapshotRow": "export interface TdSnapshotRow { name: string; env: string; alias: string; createdAt: string; by: string; note?: string; tables: Array<{ name: string; rows: number; truncated: boolean }> }",
+ "TdChangeDef": "export interface TdChangeDef { table: string; added: number; removed: number; changed: number; same: boolean; examples: { added: string[]; removed: string[]; changed: Array<{ key: string; column: string; source: unknown; target: unknown }> } }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",
