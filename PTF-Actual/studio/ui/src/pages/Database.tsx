@@ -7,13 +7,15 @@
  */
 import React from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Radio, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
-import { CaretRightOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
+import { CaretRightOutlined, RobotOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { api, ApiError, baseHashesOf, DatePrecisionDef, DbCell, DbColumn, DbColumnInfo, DbCompareResponse, DbConnection, DbConnections, DbFeatureChecks, DbFeaturePreview, DbHistoryItem, DbObject, DbResult, DbSavedQuery } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText, filesChanged, openInEditor, showRun } from '../state';
 import { navigate, useRoute } from '../route';
-import { useAgentContext } from '../agentContext';
+import { askCopilot, useAgentContext } from '../agentContext';
+import { useOutsideChange } from '../outsideChange';
+import { OutsideChangeBanner, OutsideConflictBanner } from '../components/OutsideChangeBanner';
 import { Split } from '../components/Split';
 import { VirtualRows } from '../components/VirtualRows';
 import { CodeEditor, CodeEditorHandle } from '../editor/CodeEditor';
@@ -502,6 +504,31 @@ function CompareDrawer({ open, onClose, project, env, envs, conns, alias, sql }:
         </Drawer>);
 }
 
+/**
+ * Copilot on the query shown: it sees the connection, the query and its last result or error (studio_context),
+ * reads the schema (tables, columns, CREATE scripts) and runs read-only queries itself; a change to the data is
+ * approved first, and production stays read only.
+ */
+function QueryCopilotMenu({ conn, query, file, hasResult, error }: { conn?: DbConnection; query: string; file: string | null; hasResult: boolean; error: string | null }) {
+    const db = conn ? `the ${conn.type} database ${conn.database || conn.alias} (connection ${conn.alias})` : 'the database';
+    const put = file ? ` Write the query into the saved query ${file} (save it; I will see it in the Database screen).` : ' Give me the SQL in your answer.';
+    const items = [
+        { key: 'write', label: 'Write a query for…', prompt: `Write a SQL query for ${db} that: \n(Read the tables and columns it needs first, run it to check it, and keep it read only.${put})` },
+        { key: 'explain', label: 'Explain this query and its result', disabled: !query.trim(), prompt: `Explain the query shown for ${db}: what it reads and how, and what its result says (studio_context: lastResult). Point out anything that looks wrong in the data.` },
+        { key: 'fix', label: 'Fix the error', disabled: !error, prompt: `The query shown failed on ${db} with: ${error ?? ''}\nFind out why (read the tables and columns it uses) and fix it.${put}` },
+        { key: 'faster', label: 'Make it faster', disabled: !query.trim(), prompt: `Make the query shown faster on ${db}: read its plan (EXPLAIN, read only), the tables' indexes and sizes, and say what slows it. Rewrite it if that helps, and suggest indexes (do not create them).${put}` },
+        { key: 'quality', label: 'Check the data quality', disabled: !query.trim(), prompt: `Check the quality of the data the query shown reads on ${db}: missing values where there should be one, duplicates, rows that point to nothing (orphans), values out of range or in the wrong format. Use read-only queries and say what you found, with the query that shows each problem.` },
+        { key: 'test', label: 'Turn it into a test', disabled: !hasResult, prompt: `Turn the query shown on ${db} into a framework test that checks its result (which values matter, which change on every run). Preview it with POST /api/db/feature and { save: false } first; I approve the file.` },
+        { key: 'data', label: 'Write test data for…', prompt: `Write SQL that creates test data in ${db} for: \n(Read the tables, keys and constraints first. Do not run it: give me the statements, and the statements that remove the data again.)` },
+        { key: 'ask', label: 'Ask Copilot about this database…', prompt: `About ${db}: ` },
+    ];
+    return (
+        <Dropdown trigger={['click']} menu={{ items: items.map((i) => ({ key: i.key, label: i.label, disabled: i.disabled })), onClick: ({ key }) => { const i = items.find((x) => x.key === key); if (i) askCopilot(i.prompt); } }}>
+            <Tooltip title="Copilot on this database: it sees the connection, the query and its last result or error"><Button size="small" icon={<RobotOutlined />} aria-label="Copilot on this query" data-testid="db-copilot">Copilot</Button></Tooltip>
+        </Dropdown>
+    );
+}
+
 export function Database() {
     const { message, modal } = App.useApp();
     const route = useRoute();
@@ -526,7 +553,6 @@ export function Database() {
     const [running, setRunning] = React.useState(false);
     const [result, setResult] = React.useState<{ r: DbResult; sql: string; params: string[]; alias: string } | null>(null);
     const agentRoute = useRoute();
-    useAgentContext('db', { project, environment: env, connection: alias, queryFile: ed.file, query: ed.text.slice(0, 2000), lastResult: result ? { connection: result.alias, rows: result.r.total, columns: result.r.columns.map((c) => c.name).slice(0, 40) } : null }, agentRoute[0] === 'db');
     const [error, setError] = React.useState<{ text: string; code?: string } | null>(null);
     const [tab, setTab] = useKept<DbResultTab>('db-result-tab', 'result');
     const [sideTab, setSideTab] = useStoredTab<DbSideTab>('db-side', DB_SIDE_TABS, 'connections');
@@ -559,25 +585,56 @@ export function Database() {
     const conns = meta?.connections ?? [];
     const conn: DbConnection | undefined = conns.find((c) => c.alias === alias);
     const locked = !!meta?.protected || !!conn?.readOnlyByConfig;
+    // What Copilot sees: the connection (its kind of database), the query as written, and its last result (the
+    // columns and the first rows) or the error the database gave.
+    useAgentContext('db', {
+        project, environment: env, connection: alias, databaseType: conn?.type, database: conn?.database, readOnly: locked,
+        queryFile: ed.file, unsaved: ed.dirty, query: ed.text.slice(0, 4000),
+        lastResult: result ? {
+            connection: result.alias, command: result.r.command, kind: result.r.kind, ms: result.r.ms, rows: result.r.total, truncated: result.r.truncated, affected: result.r.affected,
+            columns: result.r.columns.slice(0, 60).map((c) => ({ name: c.name, type: c.type })),
+            firstRows: result.r.rows.slice(0, 20).map((row) => row.slice(0, 60).map((v) => { const t = cellString(v); return t.length > 200 ? `${t.slice(0, 200)}…` : t; })),
+        } : null,
+        lastError: error?.text ?? null,
+    }, agentRoute[0] === 'db');
+    // The saved query shown changed outside this screen (Copilot saving it, another tab): shown at once when nothing is unsaved here.
+    const outside = useOutsideChange<string>({
+        file: ed.file, version: ed.version, dirty: ed.dirty, active: agentRoute[0] === 'db', current: ed.file ? ed.text : undefined,
+        read: (f) => datagitApi.dbQueryFile(f).then((r) => ({ data: r.text, version: r.version })),
+        onFresh: (text, v) => setEd((x) => (x.dirty ? x : { ...x, text, version: v })),
+    });
+    const outsideLines = (() => {
+        if (!outside.change) return '';
+        const a = outside.change.before.split('\n'), b = outside.change.after.split('\n');
+        let n = 0; for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) n++;
+        return `${n} line${n === 1 ? '' : 's'} changed`;
+    })();
     /** Why Run is off, in words (on the button's tooltip, not only on the small ⚠ by the connection). */
     const runBlocked: string | null = !conn ? 'Choose a connection first.'
         : conn.problems.length ? `${conn.alias} cannot run queries yet: ${conn.problems.join(' ')}`
         : !conn.driverInstalled ? `${conn.alias} needs its database driver${conn.driver ? ` (${conn.driver})` : ''}, which is not installed.`
         : null;
+    // Loads answer in any order: only the last one asked for is shown (the first load of the screen must not replace
+    // the project a link opened meanwhile).
+    const loadSeq = React.useRef(0);
     const load = React.useCallback(async (p?: string, e?: string) => {
+        const n = ++loadSeq.current;
         try {
             const first = p ? null : await api.dbConnections();
+            if (n !== loadSeq.current) return;
             const proj = p ?? (first!.projects.includes(project) ? project : first!.projects[0] ?? '');
             if (!proj) { setMeta(first); return; }
             if (proj !== project) setProjectRaw(proj);
             const m = await api.dbConnections(proj, e ?? env);
+            if (n !== loadSeq.current) return;
             setMeta(m);
             setAliasRaw((a) => (a && m.connections.some((c) => c.alias === a) ? a : pref<string | undefined>(`cs-studio-db-alias-${proj}`, undefined) ?? m.connections.find((c) => !c.problems.length && c.driverInstalled)?.alias ?? m.connections[0]?.alias));
             api.dbQueries(proj).then((r) => setQueries(r.queries)).catch(() => setQueries([]));
         } catch (x) { setErr(errText(x)); }
     }, [project, env]);
     React.useEffect(() => { if (here && !meta) void load(); }, [here]); // eslint-disable-line react-hooks/exhaustive-deps
-    const setProject = (p: string) => { setProjectRaw(p); savePref('cs-studio-db-project', p); setEnvRaw(undefined); setObjects(null); void load(p, undefined); };
+    // '' sends no environment: the server takes the new project's first one (never the environment of the project left).
+    const setProject = (p: string) => { setProjectRaw(p); savePref('cs-studio-db-project', p); setEnvRaw(undefined); setObjects(null); void load(p, ''); };
     const setEnv = (e?: string) => { setEnvRaw(e); savePref('cs-studio-db-env', e); setObjects(null); void load(project, e); };
     const setAlias = (a: string) => { setAliasRaw(a); savePref(`cs-studio-db-alias-${project}`, a); };
 
@@ -592,7 +649,13 @@ export function Database() {
     React.useEffect(() => {
         if (!fileInRoute || fileInRoute === ed.file) return;
         const asked = fileInRoute;
-        datagitApi.dbQueryFile(asked).then((r) => { setEd({ file: r.file, text: r.text, dirty: false, version: r.version }); if (r.connection) setAliasRaw(r.connection); setResult(null); setError(null); })
+        datagitApi.dbQueryFile(asked).then((r) => {
+            setEd({ file: r.file, text: r.text, dirty: false, version: r.version }); setResult(null); setError(null);
+            // A query of another project (a link from Copilot or a teammate): that project is shown, with the query's connection.
+            const own = r.file.split('/')[1];
+            if (own && own !== project) { savePref('cs-studio-db-project', own); setEnvRaw(undefined); setObjects(null); if (r.connection) setAliasRaw(r.connection); void load(own, ''); }
+            else if (r.connection) setAliasRaw(r.connection);
+        })
             .catch((e) => {
                 // A link to a query that is gone: the editor must not keep showing another query under its name.
                 setEd({ file: null, text: '', dirty: false }); setResult(null); setError(null);
@@ -814,6 +877,7 @@ export function Database() {
                     <Button size="small" icon={<SaveOutlined />} type={ed.dirty && ed.file ? 'primary' : 'default'} disabled={!ed.text.trim()} onClick={() => void save()}>Save</Button>
                     <Tooltip title="Compare this query's data with another query (another connection, or another table): rows by key, values, vital checks"><Button size="small" icon={<DiffOutlined />} disabled={!conns.length} onClick={() => setComparing(true)}>Compare</Button></Tooltip>
                     <Tooltip title={!r || r.kind === 'change' ? 'Run a query first: the test checks its result' : undefined}><Button size="small" icon={<ExperimentOutlined />} disabled={!r || r.kind === 'change' || !result} onClick={() => setFeature(true)}>Create test</Button></Tooltip>
+                    <QueryCopilotMenu conn={conn} query={ed.text} file={ed.file} hasResult={!!result} error={error?.text ?? null} />
                     <Dropdown menu={{ items: [{ key: 'new', label: 'New query' }, { key: 'saveas', label: 'Save as…', disabled: !ed.text.trim() }, ...(ed.file ? [{ key: 'del', danger: true, label: 'Delete this saved query…' }] : [])],
                         onClick: ({ key }) => {
                             if (key === 'new') { const go = () => { setEd({ file: null, text: '', dirty: false }); setResult(null); setError(null); navigate(home(), true); }; if (ed.dirty) modal.confirm({ title: 'Discard the changes?', okText: 'Discard', onOk: go }); else go(); }
@@ -823,6 +887,10 @@ export function Database() {
                 </div>
                 <Split id="db-editor" direction="column" sizeOf="second" initial={340} min={120} max={900} style={{ flex: 1, minHeight: 0 }}>
                     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                        {outside.change && <OutsideChangeBanner what={`The saved query ${ed.file}`} summary={outsideLines} onDismiss={outside.dismiss}
+                            onUndo={() => { const before = outside.change!.before; setEd((x) => ({ ...x, text: before, dirty: true })); outside.dismiss(); message.info('The query shown before is back here: Save to write it.'); }} />}
+                        {outside.conflict && <OutsideConflictBanner what={`The saved query ${ed.file}`} onKeepMine={outside.dismissConflict}
+                            onShowTheirs={() => { const c = outside.conflict!; setEd((x) => ({ ...x, text: c.data, version: c.version, dirty: false })); outside.dismissConflict(); }} />}
                         <div style={{ flex: 1, minHeight: 0 }}>
                             <CodeEditor ref={editor} value={ed.text} lang={conn?.type === 'mongodb' ? 'ts' : 'sql'} onChange={(text) => setEd({ ...ed, text, dirty: true })} onSave={() => void save()} />
                         </div>
