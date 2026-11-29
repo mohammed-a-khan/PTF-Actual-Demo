@@ -270,6 +270,11 @@ function McpCard() {
     if (!m) return null;
     const copy = (t: string, what: string) => { void navigator.clipboard?.writeText(t).then(() => message.success(`${what} copied`), () => message.info(t)); };
     const config = JSON.stringify({ 'cs-test-studio': { type: 'http', url: m.url, headers: { Authorization: `Bearer ${show ? m.token : '<token>'}` } } }, null, 2);
+    // VS Code (.vscode/mcp.json): the token is asked once and kept by VS Code, never written in the file (which may be committed).
+    const vscode = JSON.stringify({
+        inputs: [{ type: 'promptString', id: 'cs-test-studio-token', description: 'CS Test Studio MCP token (Studio: Settings → Assistants & tools)', password: true }],
+        servers: { 'cs-test-studio': { type: 'http', url: m.url, headers: { Authorization: 'Bearer ${input:cs-test-studio-token}' } } },
+    }, null, 2);
     const toggle = async (v: boolean) => { setBusy(true); try { setM(await api.mcpSetEnabled(v)); message.success(v ? 'MCP server on' : 'MCP server off'); } catch (e) { message.error(errText(e)); } finally { setBusy(false); } };
     return (
         <Card title="Assistants over MCP" size="small" className="dg-settings-card">
@@ -294,9 +299,22 @@ function McpCard() {
                             <Button onClick={() => modal.confirm({ title: 'Renew the MCP token?', content: 'Connected assistants stop working until they get the new token.', okText: 'Renew', onOk: async () => { try { setM(await api.mcpRenewToken()); message.success('New token made'); } catch (e) { message.error(errText(e)); } } })}>Renew</Button>
                         </Space.Compact>
                     </Form.Item>
-                    <Form.Item label="Client configuration" tooltip="The usual shape of an MCP client's server entry; put it where your client keeps its MCP servers.">
-                        <pre className="code-box" style={{ margin: 0, maxWidth: 520 }}>{config}</pre>
-                        <Button size="small" style={{ marginTop: 6 }} onClick={() => copy(JSON.stringify({ 'cs-test-studio': { type: 'http', url: m.url, headers: { Authorization: `Bearer ${m.token}` } } }, null, 2), 'Configuration')}>Copy with the token</Button>
+                    <Form.Item label="Client configuration">
+                        <Tabs size="small" style={{ maxWidth: 560 }} items={[
+                            { key: 'vscode', label: 'VS Code', children: <>
+                                <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '0 0 6px' }}>
+                                    Save as <Typography.Text code>.vscode/mcp.json</Typography.Text> in your workspace (or run <i>MCP: Open User Configuration</i> for every workspace).
+                                    VS Code asks for the token once and keeps it; the file holds no secret. Then in Copilot Chat choose <b>Agent</b> mode: the Studio's tools are under the tools button.
+                                </Typography.Paragraph>
+                                <pre className="code-box" style={{ margin: 0 }}>{vscode}</pre>
+                                <Space style={{ marginTop: 6 }}><Button size="small" onClick={() => copy(vscode, 'VS Code configuration')}>Copy</Button><Button size="small" onClick={() => copy(m.token, 'Token')}>Copy the token</Button></Space>
+                            </> },
+                            { key: 'other', label: 'Other clients', children: <>
+                                <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '0 0 6px' }}>The usual shape of a server entry (Streamable HTTP); put it where your client keeps its MCP servers. Keep a file with the token out of the repository.</Typography.Paragraph>
+                                <pre className="code-box" style={{ margin: 0 }}>{config}</pre>
+                                <Button size="small" style={{ marginTop: 6 }} onClick={() => copy(JSON.stringify({ 'cs-test-studio': { type: 'http', url: m.url, headers: { Authorization: `Bearer ${m.token}` } } }, null, 2), 'Configuration')}>Copy with the token</Button>
+                            </> },
+                        ]} />
                     </Form.Item>
                 </>}
             </Form>
