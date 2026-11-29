@@ -6653,7 +6653,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         return mcpView();
     });
     // ---- Missions: agents that work toward a goal alone, in their own copy, verified by the Studio (agents/missions.ts).
-    const missionRunTests: MissionDeps['runTests'] = opts.missionRunTests ?? (async (rr, workdir) => {
+    const missionRunTests: MissionDeps['runTests'] = opts.missionRunTests ?? (async (rr, workdir, o) => {
         try { buildArgs(rr); } catch (e) { return { id: '', state: 'error', message: (e as Error).message }; }
         let values: Record<string, string> = {};
         try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
@@ -6664,8 +6664,13 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), workdir ? { workdir } : {}); }
         catch (e) { return { id: '', state: 'error', message: (e as Error).message }; }
         log('test.run', `A mission started tests: ${run.command.slice(1).join(' ')}`, { id: run.id });
+        // A time limit (the check of other features): the run is stopped when it is reached, and says so.
+        let timedOut = false;
+        const timer = o?.timeoutMs && run.state === 'running' ? setTimeout(() => { timedOut = true; runner.stop(run.id); }, Math.max(1_000, o.timeoutMs)) : undefined;
         const done: RunInfo = run.state !== 'running' ? run : await new Promise((resolve) => runner.once(`end:${run.id}`, resolve));
-        return { id: done.id, state: done.state, ...(done.summary ? { summary: done.summary } : {}), ...(done.message ? { message: done.message } : {}) };
+        if (timer) clearTimeout(timer);
+        const message = timedOut ? `Stopped after ${Math.max(1, Math.round(o!.timeoutMs! / 60_000))} min: the time left for this check ran out.` : done.message;
+        return { id: done.id, state: done.state, ...(done.summary ? { summary: done.summary } : {}), ...(message ? { message } : {}) };
     });
     const missionNotify = (m: MissionRun) => {
         // A channel that takes the inbox gets "waiting for you" from the inbox (once per question), not from here.

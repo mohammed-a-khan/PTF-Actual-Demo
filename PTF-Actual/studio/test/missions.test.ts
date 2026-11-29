@@ -690,3 +690,34 @@ test('what the changes reach runs one feature at a time: one that cannot run or 
         assert.deepEqual(m.verifications[0].runs.filter((r) => r.regression).map((r) => r.feature), ['test/shop/features/db.feature', 'test/shop/features/login.feature']);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('the check of what the changes reach is a hard limit: each run gets the time left, the mission\'s minutes cap it, and a failure not compared in time is not counted', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        let t = 0;
+        const timeouts: Array<number | undefined> = [];
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            // The check's own budget is 30 min, but the mission has 10 minutes in all: 10 is the limit.
+            clock: () => t, regressionBudgetMs: 30 * 60_000,
+            impacted: () => ['test/shop/features/login.feature'],
+            runTests: async (req, _wd, o) => {
+                if (req.features?.includes('test/shop/features/logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                timeouts.push(o?.timeoutMs);
+                // The run with the changes uses the whole time left and fails: nothing remains to compare it.
+                t += o?.timeoutMs ?? 0;
+                return { id: 'login', state: 'failed', summary: summary([['Sign in', 'failed', 'Menu not found']]) };
+            } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' }, { budget: { minutes: 10 } });
+        await until(() => m.state === 'succeeded');
+        assert.equal(timeouts.length, 1, 'no comparison run once the time is used');
+        assert.ok(timeouts[0]! <= 10 * 60_000 && timeouts[0]! > 9 * 60_000, `the run is limited to the mission's time left (${timeouts[0]})`);
+        const v = m.verifications[0];
+        assert.equal(v.passed, true, 'a failure not compared without the changes is not held against the mission');
+        assert.match(v.unchecked!, /Failed with the changes, but not compared without them \(time ran out\): "Sign in"\./);
+        assert.match(m.timeline.find((x) => /Checking that the changes/.test(x.text))!.text, /at most 10 min/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

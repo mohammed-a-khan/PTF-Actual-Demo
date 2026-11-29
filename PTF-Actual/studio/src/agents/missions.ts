@@ -414,7 +414,7 @@ export interface MissionDeps {
     gitDir: string;
     agent: MissionAgent;
     /** Run tests (in a folder relative to the repository, or the repository) and wait for the end. */
-    runTests: (req: RunRequest, workdir?: string) => Promise<{ id: string; state: string; summary?: RunSummary; message?: string }>;
+    runTests: (req: RunRequest, workdir?: string, o?: { timeoutMs?: number }) => Promise<{ id: string; state: string; summary?: RunSummary; message?: string }>;
     runInfo: (id: string) => RunInfo | undefined;
     userName?: string;
     notify?: (m: MissionRun) => void;
@@ -1090,16 +1090,20 @@ export class MissionEngine {
         try { features = this.d.impacted(this.copyDir(m), m.changes ?? [], project).filter((f) => !proved.has(f)).slice(0, 15); } catch { return; }
         if (!features.length) return;
         const clock = this.d.clock ?? Date.now;
-        const budget = this.d.regressionBudgetMs ?? 15 * 60_000;
+        // The check's own budget, and never more than the mission's minutes left: a run is stopped when time is up.
+        const missionLeft = m.budget.minutes * 60_000 - m.used.activeMs;
+        const budget = Math.max(0, Math.min(this.d.regressionBudgetMs ?? 15 * 60_000, missionLeft));
         const started = clock();
-        this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed (one at a time, at most ${Math.round(budget / 60_000)} min).`, 'verify');
+        const left = () => budget - (clock() - started);
+        const mins = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+        this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed (one at a time, at most ${mins(budget)}).`, 'verify');
         // One feature per run: a feature that cannot run here (a database, a browser mode, a hang) costs only its own result.
-        const couldNot: string[] = [], notReached: string[] = [];
+        const couldNot: string[] = [], notReached: string[] = [], notCompared: string[] = [];
         const failed: Array<{ feature: string; name: string; error?: string }> = [];
         let checked = 0;
         for (const f of features) {
-            if (clock() - started >= budget) { notReached.push(f); continue; }
-            const r = await this.d.runTests({ project, env, features: [f], headless: true }, m.copy.rel);
+            if (left() < 30_000) { notReached.push(f); continue; }
+            const r = await this.d.runTests({ project, env, features: [f], headless: true }, m.copy.rel, { timeoutMs: left() });
             v.runs.push({ id: r.id, state: r.state, passed: r.summary?.passed, failed: r.summary?.failed, regression: true, feature: f });
             const fails = (r.summary?.scenarios ?? []).filter((x) => x.status === 'failed');
             // A run that gave no scenario results proves nothing either way: said so, never read as "nothing broke".
@@ -1110,24 +1114,32 @@ export class MissionEngine {
             checked++;
             failed.push(...fails.map((x) => ({ feature: f, name: x.name, ...(x.error ? { error: x.error } : {}) })));
         }
-        if (couldNot.length || notReached.length) {
+        // Failures are compared with the working copy (without the mission's changes): only newly broken ones count.
+        // The comparison runs within the same budget; a failure it could not compare is reported, not counted.
+        const failedBefore = new Set<string>(), compared = new Set<string>();
+        for (const f of [...new Set(failed.map((x) => x.feature))]) {
+            const names = failed.filter((x) => x.feature === f).map((x) => x.name);
+            if (left() < 30_000) { notCompared.push(...names.map((x) => `"${x}"`)); continue; }
+            const before = await this.d.runTests({ project, env, features: [f], scenarios: names, headless: true }, undefined, { timeoutMs: left() });
+            const got = before.summary?.scenarios ?? [];
+            for (const x of got) {
+                compared.add(`${f}\u0000${x.name}`);
+                if (x.status === 'failed') failedBefore.add(`${f}\u0000${x.name}`);
+            }
+            for (const x of names) if (!compared.has(`${f}\u0000${x}`)) notCompared.push(`"${x}"`);
+        }
+        if (couldNot.length || notReached.length || notCompared.length) {
             v.unchecked = [
                 `Of the ${features.length} other feature(s) its changes reach, ${checked} ${checked === 1 ? 'was' : 'were'} checked.`,
                 couldNot.length ? `Could not run: ${couldNot.join('; ')}.` : '',
-                notReached.length ? `Not reached within ${Math.round(budget / 60_000)} min: ${notReached.join(', ')}.` : '',
+                notReached.length ? `Not reached within ${mins(budget)}: ${notReached.join(', ')}.` : '',
+                notCompared.length ? `Failed with the changes, but not compared without them (time ran out): ${notCompared.join(', ')}.` : '',
                 'Run them yourself before relying on the changes.',
             ].filter(Boolean).join(' ');
             v.notes = [...(v.notes ?? []), v.unchecked];
         }
         if (!failed.length) return;
-        // Failures are compared with the working copy (without the mission's changes): only newly broken ones count.
-        const failedBefore = new Set<string>();
-        for (const f of [...new Set(failed.map((x) => x.feature))]) {
-            const names = failed.filter((x) => x.feature === f).map((x) => x.name);
-            const before = await this.d.runTests({ project, env, features: [f], scenarios: names, headless: true }, undefined);
-            for (const x of before.summary?.scenarios ?? []) if (x.status === 'failed') failedBefore.add(`${f}\u0000${x.name}`);
-        }
-        const broken = failed.filter((x) => !failedBefore.has(`${x.feature}\u0000${x.name}`));
+        const broken = failed.filter((x) => compared.has(`${x.feature}\u0000${x.name}`) && !failedBefore.has(`${x.feature}\u0000${x.name}`));
         const already = failed.filter((x) => failedBefore.has(`${x.feature}\u0000${x.name}`));
         if (already.length) v.notes = [...(v.notes ?? []), `Already failing before the mission's changes (not counted): ${already.map((x) => `"${x.name}"`).join(', ')}.`];
         if (!broken.length) return;
