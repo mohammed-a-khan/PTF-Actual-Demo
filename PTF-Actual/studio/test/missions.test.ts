@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { cronMatches, MissionAgent, MissionDeps, MissionEngine, MissionRun, MissionTriggers, parseCron, TEMPLATES } from '../src/agents/missions';
+import { cronMatches, MissionAgent, MissionDeps, MissionEngine, MissionRun, MissionTriggers, parseCron, selectable, TEMPLATES } from '../src/agents/missions';
 import type { MissionSessionOptions } from '../src/agents/host';
 import type { RunInfo, RunRequest, RunSummary } from '../src/run/runner';
 import { runGit } from '../src/git/run';
@@ -752,5 +752,90 @@ test('each reached feature gets a complete answer before the next starts: its fa
         assert.equal(v.failures[0].name, 'A (broken by the changes)');
         assert.match(v.unchecked!, /Failed with the changes, but not compared without them \(time ran out\): "B"\./);
         assert.match(v.unchecked!, /Not reached within 10 min: test\/shop\/features\/c\.feature\./);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a failed scenario whose name has a comma is still compared: selected by its longest part, read back by its full name', async () => {
+    assert.equal(selectable('Sign out'), 'Sign out');
+    assert.equal(selectable('Finds element by alternative locators (ARIA, role, text)'), 'Finds element by alternative locators (ARIA');
+    assert.equal(selectable('a, b, c'), '');
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        const asked: Array<string[] | undefined> = [];
+        const comma = 'Finds element by alternative locators (ARIA, role, text)';
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            impacted: () => ['test/shop/features/a.feature'],
+            runTests: async (req, wd) => {
+                const f = req.features?.[0] ?? '';
+                if (f.endsWith('logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                // The Studio's runner refuses a name with a comma (the framework would split it).
+                if (req.scenarios?.some((s) => s.includes(','))) return { id: '', state: 'error', message: 'Scenario names containing commas cannot be selected individually; use a tag instead.' };
+                if (!wd) asked.push(req.scenarios);
+                // With the changes both fail; without them the comma one passes (broken), "Plain" fails too; an extra one matched by part.
+                return wd ? { id: 'c', state: 'failed', summary: summary([[comma, 'failed', 'boom'], ['Plain', 'failed', 'x']]) }
+                    : { id: 'b', state: 'failed', summary: summary([[comma, 'passed'], ['Plain', 'failed', 'x'], ['Finds element by alternative locators (ARIA) only', 'failed', 'y']]) };
+            } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
+        await until(() => m.verifications.length > 0 && m.state !== 'verifying');
+        assert.deepEqual(asked, [['Finds element by alternative locators (ARIA', 'Plain']]);
+        const v = m.verifications[0];
+        assert.equal(v.passed, false);
+        assert.deepEqual(v.failures.map((x) => x.name), [`${comma} (broken by the changes)`], 'the extra scenario the part selected is not counted');
+        assert.equal(v.unchecked, undefined);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a comparison run that gives no answer says its own reason, not that time ran out', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            impacted: () => ['test/shop/features/a.feature'],
+            runTests: async (req, wd) => {
+                const f = req.features?.[0] ?? '';
+                if (f.endsWith('logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                return wd ? { id: 'c', state: 'failed', summary: summary([['A', 'failed', 'boom']]) } : { id: '', state: 'error', message: 'The framework could not start.' };
+            } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
+        await until(() => m.verifications.length > 0 && m.state !== 'verifying');
+        const v = m.verifications[0];
+        assert.equal(v.passed, true, 'not compared: not held against the mission');
+        assert.match(v.unchecked!, /the run without them gave no answer: test\/shop\/features\/a\.feature \(error: The framework could not start\.\): "A"\./);
+        assert.doesNotMatch(v.unchecked!, /time ran out/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a comparison refused before it starts (an older framework takes one chosen scenario) runs the whole feature once', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        const before: Array<string[] | undefined> = [];
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            impacted: () => ['test/shop/features/a.feature'],
+            runTests: async (req, wd) => {
+                const f = req.features?.[0] ?? '';
+                if (f.endsWith('logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                if (wd) return { id: 'c', state: 'failed', summary: summary([['A', 'failed', 'boom'], ['B', 'failed', 'boom']]) };
+                before.push(req.scenarios);
+                if ((req.scenarios?.length ?? 0) > 1) return { id: '', state: 'error', message: 'The project\'s framework runs one chosen scenario at a time.' };
+                return { id: 'b', state: 'failed', summary: summary([['A', 'passed'], ['B', 'failed', 'boom'], ['C', 'passed']]) };
+            } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
+        await until(() => m.verifications.length > 0 && m.state !== 'verifying');
+        assert.deepEqual(before, [['A', 'B'], undefined]);
+        const v = m.verifications[0];
+        assert.equal(v.passed, false);
+        assert.deepEqual(v.failures.map((x) => x.name), ['A (broken by the changes)']);
+        assert.equal(v.unchecked, undefined);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

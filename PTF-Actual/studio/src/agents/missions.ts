@@ -441,7 +441,13 @@ export interface MissionDeps {
 
 const now = () => new Date().toISOString();
 /** The other features' runs in one line: how many features, scenarios passed and failed. */
-const regressionLine = (runs: Verification['runs']) => `what the changes reach: ${runs.length} feature run(s), ${runs.reduce((a, r) => a + (r.passed ?? 0), 0)} passed, ${runs.reduce((a, r) => a + (r.failed ?? 0), 0)} failed`;
+/** A scenario name as the framework's --scenarios can take it: its longest part without a comma (the framework matches parts of names); '' when too short to select by. */
+export const selectable = (name: string) => {
+    if (!name.includes(',')) return name;
+    const part = name.split(',').map((x) => x.trim()).sort((a, b) => b.length - a.length)[0] ?? '';
+    return part.length >= 8 ? part : '';
+};
+const regressionLine =(runs: Verification['runs']) => `what the changes reach: ${runs.length} feature run(s), ${runs.reduce((a, r) => a + (r.passed ?? 0), 0)} passed, ${runs.reduce((a, r) => a + (r.failed ?? 0), 0)} failed`;
 /** Folders the framework writes into while tests run: never part of a mission's work. */
 export const FRAMEWORK_OUTPUTS = ['.flaky-test-data', 'reports', 'test-results'];
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -1100,7 +1106,7 @@ export class MissionEngine {
         // One feature per run: a feature that cannot run here (a database, a browser mode, a hang) costs only its own result.
         // Its failures are compared at once with the working copy (without the mission's changes): each feature checked
         // gets a complete answer before the next starts, instead of the time being spent before any comparison.
-        const couldNot: string[] = [], notReached: string[] = [], notCompared: string[] = [];
+        const couldNot: string[] = [], notReached: string[] = [], notCompared: string[] = [], couldNotCompare: string[] = [];
         const failed: Array<{ feature: string; name: string; error?: string }> = [];
         const failedBefore = new Set<string>(), compared = new Set<string>();
         let checked = 0;
@@ -1119,19 +1125,31 @@ export class MissionEngine {
             failed.push(...fails.map((x) => ({ feature: f, name: x.name, ...(x.error ? { error: x.error } : {}) })));
             const names = fails.map((x) => x.name);
             if (left() < 30_000) { notCompared.push(...names.map((x) => `"${x}"`)); continue; }
-            const before = await this.d.runTests({ project, env, features: [f], scenarios: names, headless: true }, undefined, { timeoutMs: left() });
+            // The framework takes names as a comma-separated list and matches parts of names: a name with a comma is
+            // selected by its longest part without one (it may select a few more scenarios; results are read by name).
+            const select = [...new Set(names.map(selectable))];
+            const whole = { project, env, features: [f], headless: true };
+            let before = await this.d.runTests(select.every(Boolean) ? { ...whole, scenarios: select } : whole, undefined, { timeoutMs: left() });
+            // Refused before it started (an older framework takes one chosen scenario only): the whole feature, once.
+            if (!before.id && before.state === 'error' && select.every(Boolean) && left() >= 30_000) before = await this.d.runTests(whole, undefined, { timeoutMs: left() });
             for (const x of before.summary?.scenarios ?? []) {
+                if (!names.includes(x.name)) continue;
                 compared.add(`${f}\u0000${x.name}`);
                 if (x.status === 'failed') failedBefore.add(`${f}\u0000${x.name}`);
             }
-            for (const x of names) if (!compared.has(`${f}\u0000${x}`)) notCompared.push(`"${x}"`);
+            const missing = names.filter((x) => !compared.has(`${f}\u0000${x}`));
+            if (!missing.length) continue;
+            // Said as it is: time running out, or the run's own reason (never "time ran out" for a run that was refused).
+            if (before.message && !/time left for this check ran out/.test(before.message)) couldNotCompare.push(`${f} (${before.state}: ${short(before.message.replace(/\s+/g, ' '), 160)}): ${missing.map((x) => `"${x}"`).join(', ')}`);
+            else notCompared.push(...missing.map((x) => `"${x}"`));
         }
-        if (couldNot.length || notReached.length || notCompared.length) {
+        if (couldNot.length || notReached.length || notCompared.length || couldNotCompare.length) {
             v.unchecked = [
                 `Of the ${features.length} other feature(s) its changes reach, ${checked} ${checked === 1 ? 'was' : 'were'} checked.`,
                 couldNot.length ? `Could not run: ${couldNot.join('; ')}.` : '',
                 notReached.length ? `Not reached within ${mins(budget)}: ${notReached.join(', ')}.` : '',
                 notCompared.length ? `Failed with the changes, but not compared without them (time ran out): ${notCompared.join(', ')}.` : '',
+                couldNotCompare.length ? `Failed with the changes, but the run without them gave no answer: ${couldNotCompare.join('; ')}.` : '',
                 'Run them yourself before relying on the changes.',
             ].filter(Boolean).join(' ');
             v.notes = [...(v.notes ?? []), v.unchecked];
