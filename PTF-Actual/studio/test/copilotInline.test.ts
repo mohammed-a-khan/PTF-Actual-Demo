@@ -126,7 +126,7 @@ test('secrets never leave: secret files are not sent, known and scanned secret v
 });
 
 test('a newer request cancels the one still waiting; the caller\'s abort cancels too', async () => {
-    const t = setup({ signedIn: true, delay: 300 });
+    const t = setup({ signedIn: true, delay: 2000 });
     try {
         const text = 'const greeting = ';
         const first = t.c.inline('a.ts', text, text.length);

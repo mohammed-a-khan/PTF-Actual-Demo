@@ -142,7 +142,7 @@ export interface MissionDef {
     checkpoints: Array<{ id: string; kind: 'question' | 'plan'; question: string; content?: string; options?: string[]; at: string; answer?: string; answeredAt?: string; by?: string }>;
     report?: { outcome: string; summary: string; findings?: Array<{ scenario?: string; cause?: string; detail: string; fixed?: boolean }>; verify?: { features?: string[]; scenarios?: string[]; tags?: string }; bugs?: Array<{ title: string; detail: string; filed?: { id: number; url: string; by: string; at: string } }>;
         comments?: ReviewCommentDef[]; threads?: Array<{ thread: number; fixed: boolean; reply: string; posted?: { at: string; by: string; resolved: boolean } }> };
-    verifications: Array<{ at: string; attempt: number; passed: boolean; why: string; runs: Array<{ id: string; state: string; passed?: number; failed?: number; regression?: boolean }>; failures: Array<{ name: string; error?: string }>; notes?: string[] }>;
+    verifications: Array<{ at: string; attempt: number; passed: boolean; why: string; runs: Array<{ id: string; state: string; passed?: number; failed?: number; regression?: boolean; feature?: string }>; failures: Array<{ name: string; error?: string }>; notes?: string[] }>;
     memory: Array<{ id: string; note: string; state: 'proposed' | 'accepted' | 'dismissed' }>;
     result?: { kind: string; at: string; detail?: string };
 }

@@ -349,7 +349,7 @@ export const FINISHED: MissionState[] = ['succeeded', 'partial', 'failed', 'bloc
 
 export interface Verification { at: string; attempt: number; passed: boolean; why: string;
     /** Accepted on the report alone (a mission that only reads): nothing was run to verify it. */
-    reportOnly?: boolean; runs: Array<{ id: string; state: string; passed?: number; failed?: number; /** The run of the other features the changes reach. */ regression?: boolean }>; failures: Array<{ name: string; error?: string }>;
+    reportOnly?: boolean; runs: Array<{ id: string; state: string; passed?: number; failed?: number; /** The run of the other features the changes reach. */ regression?: boolean; /** That run's feature (one per run). */ feature?: string }>; failures: Array<{ name: string; error?: string }>;
     /** What the reviewer should know (e.g. scenarios that failed before the mission too). */
     notes?: string[];
     /** The other features the changes reach could not be run: why (the mission is not called verified without saying so). */
@@ -433,9 +433,15 @@ export interface MissionDeps {
     standards?: (files: Array<{ path: string; text: string }>, project: string, env: string) => StandardsFinding[];
     /** Other features the copy's changes reach (steps, page objects, data they use): run after the proof, so a change that breaks them is caught. */
     impacted?: (copyDir: string, changes: Array<{ path: string; status: string }>, project: string) => string[];
+    /** How long the check of those features may take in all (default 15 minutes); features not reached are reported. */
+    regressionBudgetMs?: number;
+    /** For tests: the clock (ms). */
+    clock?: () => number;
 }
 
 const now = () => new Date().toISOString();
+/** The other features' runs in one line: how many features, scenarios passed and failed. */
+const regressionLine = (runs: Verification['runs']) => `what the changes reach: ${runs.length} feature run(s), ${runs.reduce((a, r) => a + (r.passed ?? 0), 0)} passed, ${runs.reduce((a, r) => a + (r.failed ?? 0), 0)} failed`;
 /** Folders the framework writes into while tests run: never part of a mission's work. */
 export const FRAMEWORK_OUTPUTS = ['.flaky-test-data', 'reports', 'test-results'];
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -1083,21 +1089,46 @@ export class MissionEngine {
         let features: string[] = [];
         try { features = this.d.impacted(this.copyDir(m), m.changes ?? [], project).filter((f) => !proved.has(f)).slice(0, 15); } catch { return; }
         if (!features.length) return;
-        this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed.`, 'verify');
-        const r = await this.d.runTests({ project, env, features, headless: true }, m.copy.rel);
-        v.runs.push({ id: r.id, state: r.state, passed: r.summary?.passed, failed: r.summary?.failed, regression: true });
-        const failed = (r.summary?.scenarios ?? []).filter((x) => x.status === 'failed');
-        // A run that gave no scenario results proves nothing either way: said so, never read as "nothing broke".
-        if (!failed.length && (r.state !== 'passed' || !r.summary || r.summary.total === 0)) {
-            v.unchecked = `The ${features.length} other feature(s) its changes reach could not be checked: the run ended ${r.state}${r.message ? ` (${short(r.message.replace(/\s+/g, ' '), 300)})` : ''} with no scenario results. Run them yourself before relying on the changes.`;
+        const clock = this.d.clock ?? Date.now;
+        const budget = this.d.regressionBudgetMs ?? 15 * 60_000;
+        const started = clock();
+        this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed (one at a time, at most ${Math.round(budget / 60_000)} min).`, 'verify');
+        // One feature per run: a feature that cannot run here (a database, a browser mode, a hang) costs only its own result.
+        const couldNot: string[] = [], notReached: string[] = [];
+        const failed: Array<{ feature: string; name: string; error?: string }> = [];
+        let checked = 0;
+        for (const f of features) {
+            if (clock() - started >= budget) { notReached.push(f); continue; }
+            const r = await this.d.runTests({ project, env, features: [f], headless: true }, m.copy.rel);
+            v.runs.push({ id: r.id, state: r.state, passed: r.summary?.passed, failed: r.summary?.failed, regression: true, feature: f });
+            const fails = (r.summary?.scenarios ?? []).filter((x) => x.status === 'failed');
+            // A run that gave no scenario results proves nothing either way: said so, never read as "nothing broke".
+            if (!fails.length && (r.state !== 'passed' || !r.summary || r.summary.total === 0)) {
+                couldNot.push(`${f} (ended ${r.state}${r.message ? `: ${short(r.message.replace(/\s+/g, ' '), 160)}` : ''})`);
+                continue;
+            }
+            checked++;
+            failed.push(...fails.map((x) => ({ feature: f, name: x.name, ...(x.error ? { error: x.error } : {}) })));
+        }
+        if (couldNot.length || notReached.length) {
+            v.unchecked = [
+                `Of the ${features.length} other feature(s) its changes reach, ${checked} ${checked === 1 ? 'was' : 'were'} checked.`,
+                couldNot.length ? `Could not run: ${couldNot.join('; ')}.` : '',
+                notReached.length ? `Not reached within ${Math.round(budget / 60_000)} min: ${notReached.join(', ')}.` : '',
+                'Run them yourself before relying on the changes.',
+            ].filter(Boolean).join(' ');
             v.notes = [...(v.notes ?? []), v.unchecked];
-            return;
         }
         if (!failed.length) return;
-        const before = await this.d.runTests({ project, env, features, scenarios: failed.map((x) => x.name), headless: true }, undefined);
-        const failedBefore = new Set((before.summary?.scenarios ?? []).filter((x) => x.status === 'failed').map((x) => x.name));
-        const broken = failed.filter((x) => !failedBefore.has(x.name));
-        const already = failed.filter((x) => failedBefore.has(x.name));
+        // Failures are compared with the working copy (without the mission's changes): only newly broken ones count.
+        const failedBefore = new Set<string>();
+        for (const f of [...new Set(failed.map((x) => x.feature))]) {
+            const names = failed.filter((x) => x.feature === f).map((x) => x.name);
+            const before = await this.d.runTests({ project, env, features: [f], scenarios: names, headless: true }, undefined);
+            for (const x of before.summary?.scenarios ?? []) if (x.status === 'failed') failedBefore.add(`${f}\u0000${x.name}`);
+        }
+        const broken = failed.filter((x) => !failedBefore.has(`${x.feature}\u0000${x.name}`));
+        const already = failed.filter((x) => failedBefore.has(`${x.feature}\u0000${x.name}`));
         if (already.length) v.notes = [...(v.notes ?? []), `Already failing before the mission's changes (not counted): ${already.map((x) => `"${x.name}"`).join(', ')}.`];
         if (!broken.length) return;
         v.passed = false;
@@ -1436,7 +1467,7 @@ export function missionMarkdown(m: MissionRun): string {
     if (m.report) out.push('### Report', '', m.report.summary, '');
     if (m.report?.findings?.length) out.push('### Findings', '', '| Scenario | Cause | Finding | Fixed |', '|---|---|---|---|', ...m.report.findings.map((f) => `| ${(f.scenario ?? '—').replace(/\|/g, '\\|')} | ${f.cause ?? ''} | ${f.detail.replace(/\|/g, '\\|').replace(/\n/g, ' ')} | ${f.fixed ? 'yes' : ''} |`), '');
     if (m.report?.bugs?.length) out.push('### Application bugs found', '', ...m.report.bugs.map((b) => `- **${b.title}**${b.filed ? ` (bug ${b.filed.id})` : ''}: ${b.detail}`), '');
-    if (m.verifications.length) out.push('### Verification', '', ...m.verifications.map((x) => `- Attempt ${x.attempt}: ${x.reportOnly ? 'report accepted (not run)' : x.passed ? 'passed' : 'failed'} — ${x.why}${x.runs.length ? ` (${x.runs.map((r) => `${r.regression ? 'what the changes reach, run' : 'run'} ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join('; ')})` : ''}${(x.notes ?? []).map((n) => `\n  ${n}`).join('')}${x.failures.length ? `\n  ${x.failures.map((f) => `${f.name}${f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}`).join('\n  ')}` : ''}`), '');
+    if (m.verifications.length) out.push('### Verification', '', ...m.verifications.map((x) => `- Attempt ${x.attempt}: ${x.reportOnly ? 'report accepted (not run)' : x.passed ? 'passed' : 'failed'} — ${x.why}${x.runs.length ? ` (${[...x.runs.filter((r) => !r.regression).map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`), ...(x.runs.some((r) => r.regression) ? [regressionLine(x.runs.filter((r) => r.regression))] : [])].join('; ')})` : ''}${(x.notes ?? []).map((n) => `\n  ${n}`).join('')}${x.failures.length ? `\n  ${x.failures.map((f) => `${f.name}${f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}`).join('\n  ')}` : ''}`), '');
     const notes = m.verifications.at(-1)?.standards ?? [];
     if (notes.length) out.push('### Standards notes', '', ...notes.map((f) => `- \`${f.file ?? ''}${f.line ? `:${f.line}` : ''}\` (${f.rule}): ${f.message.slice(0, 300)}`), '');
     if (m.changes.length) out.push('### Changes', '', ...m.changes.map((c) => `- ${c.status === 'A' ? 'new' : c.status === 'D' ? 'deleted' : 'changed'}: \`${c.path}\``), '');

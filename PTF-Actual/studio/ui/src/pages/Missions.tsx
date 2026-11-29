@@ -341,7 +341,16 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
                                     <List size="small" dataSource={m.verifications} renderItem={(x) => (
                                         <List.Item><Space direction="vertical" size={2} style={{ width: '100%' }}>
                                             <Space>{x.passed ? <CheckCircleFilled style={{ color: '#2e7d32' }} /> : <CloseCircleFilled style={{ color: '#c62828' }} />}<Typography.Text>Attempt {x.attempt}: {x.why}</Typography.Text></Space>
-                                            {x.runs.length > 0 && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{x.runs.map((r) => `${r.regression ? 'what the changes reach' : 'run'} ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join(' · ')}</Typography.Text>}
+                                            {x.runs.some((r) => !r.regression) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{x.runs.filter((r) => !r.regression).map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join(' · ')}</Typography.Text>}
+                                            {x.runs.some((r) => r.regression) && <details className="mi-reach"><summary><Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                                What the changes reach: {x.runs.filter((r) => r.regression).length} feature run(s), {x.runs.filter((r) => r.regression).reduce((a, r) => a + (r.passed ?? 0), 0)} passed, {x.runs.filter((r) => r.regression).reduce((a, r) => a + (r.failed ?? 0), 0)} failed
+                                            </Typography.Text></summary>
+                                                {x.runs.filter((r) => r.regression).map((r) => <div key={r.id || r.feature} style={{ fontSize: 12 }}>
+                                                    <Tag bordered={false} color={r.state === 'passed' ? 'success' : (r.failed ?? 0) > 0 ? 'error' : 'default'}>{r.state}</Tag>
+                                                    {r.feature ? <a onClick={() => navigate(['code', r.feature!])}>{r.feature}</a> : <span>run {r.id}</span>}
+                                                    <Typography.Text type="secondary" style={{ marginInlineStart: 6 }}>{r.passed ?? 0} passed, {r.failed ?? 0} failed</Typography.Text>
+                                                </div>)}
+                                            </details>}
                                             {(x.notes ?? []).map((n, i) => <Typography.Text key={`n${i}`} type="warning" style={{ fontSize: 12 }}>{n}</Typography.Text>)}
                                             {x.failures.map((f, i) => <Typography.Text key={i} type="danger" style={{ fontSize: 12 }}>{f.name}{f.error ? `: ${f.error.split('\n')[0].slice(0, 300)}` : ''}</Typography.Text>)}
                                         </Space></List.Item>

@@ -659,19 +659,34 @@ test('the proof also runs what the changes reach: a scenario they break fails th
     }
 });
 
-test('a check of what the changes reach that gives no results is said so, never read as "nothing broke"', async () => {
+test('what the changes reach runs one feature at a time: one that cannot run or is not reached is said so, never read as "nothing broke"', async () => {
     const { tmp, dir, gitDir } = await repo();
     try {
         const a = fakeAgent([async ({ tool, dir: wd }) => {
             fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
             await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
         }]);
+        // Each run takes 6 "minutes" on the fake clock; the budget is 10 minutes.
+        let t = 0;
+        const ran: string[][] = [];
         const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
-            impacted: () => ['test/shop/features/login.feature'],
-            runTests: async (req) => req.features?.includes('test/shop/features/login.feature') ? { id: 'reach', state: 'failed', message: 'The framework did not start' } : { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) } });
+            clock: () => t, regressionBudgetMs: 10 * 60_000,
+            impacted: () => ['test/shop/features/db.feature', 'test/shop/features/login.feature', 'test/shop/features/cart.feature'],
+            runTests: async (req) => {
+                ran.push(req.features ?? []);
+                if (req.features?.includes('test/shop/features/logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                t += 6 * 60_000;
+                if (req.features?.includes('test/shop/features/db.feature')) return { id: 'db', state: 'failed', message: 'Database  main\n not reachable' };
+                return { id: 'login', state: 'passed', summary: summary([['Sign in', 'passed']]) };
+            } });
         const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
         await until(() => m.state === 'succeeded');
+        assert.deepEqual(ran.slice(1), [['test/shop/features/db.feature'], ['test/shop/features/login.feature']], 'one feature per run, stopping at the budget');
         assert.match(m.reason!, /Done and verified, but the other features its changes reach could not be checked/);
-        assert.match(m.verifications[0].unchecked!, /could not be checked: the run ended failed \(The framework did not start\)/);
+        const u = m.verifications[0].unchecked!;
+        assert.match(u, /Of the 3 other feature\(s\) its changes reach, 1 was checked\./);
+        assert.match(u, /Could not run: test\/shop\/features\/db\.feature \(ended failed: Database main not reachable\)\./);
+        assert.match(u, /Not reached within 10 min: test\/shop\/features\/cart\.feature\./);
+        assert.deepEqual(m.verifications[0].runs.filter((r) => r.regression).map((r) => r.feature), ['test/shop/features/db.feature', 'test/shop/features/login.feature']);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
