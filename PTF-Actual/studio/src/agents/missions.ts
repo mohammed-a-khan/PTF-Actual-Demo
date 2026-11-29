@@ -441,11 +441,17 @@ export interface MissionDeps {
 
 const now = () => new Date().toISOString();
 /** The other features' runs in one line: how many features, scenarios passed and failed. */
-/** A scenario name as the framework's --scenarios can take it: its longest part without a comma (the framework matches parts of names); '' when too short to select by. */
+/**
+ * A scenario name as the framework's --scenarios can take it (a comma-separated list). A name with a comma is chosen
+ * by its start, cut at a word boundary before the first comma: the framework takes a chosen name that is the whole
+ * name, or its start followed by a space, "_", "-", "(", "[" or ":" (older copies also take any part). '' when that
+ * start is too short to choose by.
+ */
 export const selectable = (name: string) => {
     if (!name.includes(',')) return name;
-    const part = name.split(',').map((x) => x.trim()).sort((a, b) => b.length - a.length)[0] ?? '';
-    return part.length >= 8 ? part : '';
+    const head = name.slice(0, name.indexOf(','));
+    for (let i = head.length - 1; i >= 8; i--) if (/[\s_\-(\[:]/.test(head[i])) { const x = head.slice(0, i).trimEnd(); if (x.length >= 8 && /[\s_\-(\[:]/.test(name.slice(x.length, x.length + 1))) return x; }
+    return '';
 };
 const regressionLine =(runs: Verification['runs']) => `what the changes reach: ${runs.length} feature run(s), ${runs.reduce((a, r) => a + (r.passed ?? 0), 0)} passed, ${runs.reduce((a, r) => a + (r.failed ?? 0), 0)} failed`;
 /** Folders the framework writes into while tests run: never part of a mission's work. */
@@ -1126,7 +1132,7 @@ export class MissionEngine {
             const names = fails.map((x) => x.name);
             if (left() < 30_000) { notCompared.push(...names.map((x) => `"${x}"`)); continue; }
             // The framework takes names as a comma-separated list and matches parts of names: a name with a comma is
-            // selected by its longest part without one (it may select a few more scenarios; results are read by name).
+            // selected by the start of its name, cut at a word (it may select a few more scenarios; results are read by name).
             const select = [...new Set(names.map(selectable))];
             const whole = { project, env, features: [f], headless: true };
             let before = await this.d.runTests(select.every(Boolean) ? { ...whole, scenarios: select } : whole, undefined, { timeoutMs: left() });

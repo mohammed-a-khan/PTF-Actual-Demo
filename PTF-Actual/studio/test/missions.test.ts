@@ -755,10 +755,15 @@ test('each reached feature gets a complete answer before the next starts: its fa
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('a failed scenario whose name has a comma is still compared: selected by its longest part, read back by its full name', async () => {
+test('a failed scenario whose name has a comma is still compared: chosen by the start of its name, read back by its full name', async () => {
     assert.equal(selectable('Sign out'), 'Sign out');
-    assert.equal(selectable('Finds element by alternative locators (ARIA, role, text)'), 'Finds element by alternative locators (ARIA');
+    assert.equal(selectable('Finds element by alternative locators (ARIA, role, text)'), 'Finds element by alternative locators');
+    assert.equal(selectable('Login, then logout'), '', 'too short a start to choose by');
     assert.equal(selectable('a, b, c'), '');
+    // What the framework takes: the whole name, or its start followed by a space, "_", "-", "(", "[" or ":".
+    const takes = (n: string, x: string) => n.toLowerCase() === x.toLowerCase() || (n.toLowerCase().startsWith(x.toLowerCase()) && /^[\s_\-(\[:]/.test(n.slice(x.length)));
+    assert.ok(takes('Finds element by alternative locators (ARIA, role, text)', selectable('Finds element by alternative locators (ARIA, role, text)')));
+    assert.ok(takes('Check totals_by region, then export', selectable('Check totals_by region, then export')));
     const { tmp, dir, gitDir } = await repo();
     try {
         const a = fakeAgent([async ({ tool, dir: wd }) => {
@@ -777,11 +782,11 @@ test('a failed scenario whose name has a comma is still compared: selected by it
                 if (!wd) asked.push(req.scenarios);
                 // With the changes both fail; without them the comma one passes (broken), "Plain" fails too; an extra one matched by part.
                 return wd ? { id: 'c', state: 'failed', summary: summary([[comma, 'failed', 'boom'], ['Plain', 'failed', 'x']]) }
-                    : { id: 'b', state: 'failed', summary: summary([[comma, 'passed'], ['Plain', 'failed', 'x'], ['Finds element by alternative locators (ARIA) only', 'failed', 'y']]) };
+                    : { id: 'b', state: 'failed', summary: summary([[comma, 'passed'], ['Plain', 'failed', 'x'], ['Finds element by alternative locators only', 'failed', 'y']]) };
             } });
         const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
         await until(() => m.verifications.length > 0 && m.state !== 'verifying');
-        assert.deepEqual(asked, [['Finds element by alternative locators (ARIA', 'Plain']]);
+        assert.deepEqual(asked, [['Finds element by alternative locators', 'Plain']]);
         const v = m.verifications[0];
         assert.equal(v.passed, false);
         assert.deepEqual(v.failures.map((x) => x.name), [`${comma} (broken by the changes)`], 'the extra scenario the part selected is not counted');
