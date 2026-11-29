@@ -3494,6 +3494,73 @@ export const CALLS: CatalogCall[] = [
   "result": "MonitorViewDef & { checks: MonitorCheckDef[]; month: MonitorStatsDef }"
  },
  {
+  "name": "appCovSession",
+  "area": "appcoverage",
+  "method": "GET",
+  "path": "/api/appcoverage/session",
+  "args": "",
+  "result": "AppCovSessionDef"
+ },
+ {
+  "name": "appCovStart",
+  "area": "appcoverage",
+  "method": "POST",
+  "path": "/api/appcoverage/session",
+  "args": "b: { inspector: string; include?: string[]; appRoot?: string }",
+  "body": "b",
+  "result": "AppCovSessionDef"
+ },
+ {
+  "name": "appCovStop",
+  "area": "appcoverage",
+  "method": "DELETE",
+  "path": "/api/appcoverage/session",
+  "args": "",
+  "result": "AppCovSessionDef"
+ },
+ {
+  "name": "appCovList",
+  "area": "appcoverage",
+  "method": "GET",
+  "path": "/api/appcoverage",
+  "args": "",
+  "result": "AppCovRowDef[]"
+ },
+ {
+  "name": "appCov",
+  "area": "appcoverage",
+  "method": "GET",
+  "path": "/api/appcoverage/:id",
+  "args": "id: string",
+  "result": "AppCovDef"
+ },
+ {
+  "name": "appCovFile",
+  "area": "appcoverage",
+  "method": "GET",
+  "path": "/api/appcoverage/:id/file",
+  "args": "id: string, file: string",
+  "query": "{ path: file }",
+  "result": "AppCovFileDef & { source: string | null; byLine: Record<number, string[]>; lines: number[]; knownLines: number[] }"
+ },
+ {
+  "name": "appCovDelete",
+  "area": "appcoverage",
+  "method": "DELETE",
+  "path": "/api/appcoverage/:id",
+  "args": "id: string",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "appCovTests",
+  "area": "appcoverage",
+  "method": "POST",
+  "path": "/api/appcoverage/tests",
+  "args": "files: string[], project?: string",
+  "body": "{ files, ...(project ? { project } : {}) }",
+  "result": "{ tests: Array<{ name: string; feature: string; files: string[] }>; coverages: number }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4188,6 +4255,11 @@ export const TYPES: Record<string, string> = {
  "MonitorCheckDef": "export interface MonitorCheckDef { at: string; ok: boolean; ms: number; error?: string; status?: number; vitals?: { ttfb?: number; fcp?: number; lcp?: number; cls?: number }; passed?: number; failed?: number; failures?: string[]; shot?: string; alert?: string }",
  "MonitorStatsDef": "export interface MonitorStatsDef { checks: number; uptime: number | null; p50: number; p95: number; lcpP75?: number; incidents: Array<{ from: string; to?: string; checks: number; error: string }> }",
  "MonitorViewDef": "export type MonitorViewDef = MonitorDefIn & { id: string; busy: boolean; last: MonitorCheckDef | null; streak: number; day: MonitorStatsDef; week: MonitorStatsDef; recent: Array<{ at: string; ok: boolean; ms: number }> };",
+ "AppCovSessionDef": "export interface AppCovSessionDef { active: boolean; startedAt?: string; inspector?: string; include?: string[]; slices?: number }",
+ "AppCovTotalDef": "export interface AppCovTotalDef { known: number; ran: number; percent: number }",
+ "AppCovRowDef": "export interface AppCovRowDef { id: string; project: string; env: string; at: string; app: string; total: AppCovTotalDef; files: number; scenarios: number; errors: string[] }",
+ "AppCovFileDef": "export interface AppCovFileDef { file: string; known: number; ran: number; percent: number; scenarios: string[] }",
+ "AppCovDef": "export interface AppCovDef { id: string; project: string; env: string; run?: string; at: string; app: string; scenarios: Array<{ name: string; feature: string; status: string; files: Record<string, number[]>; lines: number }>; files: AppCovFileDef[]; outside: number; total: AppCovTotalDef; errors?: string[]; hasSources: boolean }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

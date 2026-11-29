@@ -37,6 +37,7 @@ import { PdfChecks } from './pages/PdfChecks';
 import { Security } from './pages/Security';
 import { AppMap } from './pages/AppMap';
 import { Monitors } from './pages/Monitors';
+import { AppCoverage } from './pages/AppCoverage';
 import { TestData } from './pages/TestData';
 import { Health } from './pages/Health';
 import { Missions } from './pages/Missions';
@@ -54,13 +55,14 @@ import { Coverage } from './pages/Coverage';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 
-type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     code: { title: 'Code', about: '' },
     runs: { title: 'Run tests', about: 'Pick features, tags or scenarios and run them on this computer.' },
     visual: { title: 'Visual review', about: 'Screenshots and accessibility checks from the runs: see what changed and approve it as the new baseline.' },
     testdata: { title: 'Test data', about: 'Rows generated from a table\'s schema, masked copies without personal data, and snapshots to see what a test changed and put the data back.' },
+    appcoverage: { title: 'App coverage', about: 'Which code of the application each test runs (its Node.js inspector), the lines no test runs, and the tests to run for a change.' },
     monitors: { title: 'Monitors', about: 'A page or read-only scenarios checked on a schedule against a live environment: uptime, response times, incidents and alerts.' },
     appmap: { title: 'App map', about: 'The application\'s screens and forms, which ones the tests open, and test ideas for the rest: pick them and let a mission write and run the tests.' },
     security: { title: 'Security', about: 'Passive security checks of the traffic your tests make (UI and API runs) or of a site, and ZAP when the team has one: what an attacker could use and how to fix it.' },
@@ -96,7 +98,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -516,6 +518,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'security', icon: <SecurityScanOutlined />, label: 'Security' },
                             { key: 'appmap', icon: <NodeIndexOutlined />, label: 'App map' },
                             { key: 'monitors', icon: <HeartOutlined />, label: 'Monitors' },
+                            { key: 'appcoverage', icon: <AimOutlined />, label: 'App coverage' },
                             { key: 'recorder', icon: <VideoCameraOutlined />, label: 'Recorder' },
                         ] },
                         { type: 'group', label: collapsed ? null : 'Agents', children: [
@@ -589,6 +592,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'security' && <Security />}
                     {page === 'appmap' && <AppMap />}
                     {page === 'monitors' && <Monitors />}
+                    {page === 'appcoverage' && <AppCoverage />}
                     {page === 'testdata' && <TestData />}
                     {page === 'health' && <Health />}
                     {page === 'notify' && <Notifications />}

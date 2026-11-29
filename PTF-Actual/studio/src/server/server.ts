@@ -181,6 +181,7 @@ import { SecurityScans, readSettings as readSecuritySettings, writeSettings as w
 import type { Exchange } from '../security/passive';
 import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
 import { zapScan } from '../security/zap';
+import { AppCoverage, attribute, closeShared, CoverageRecorder, inspectorSocket, ScenarioTime, testsForFiles } from '../coverage/appCoverage';
 import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
 import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
@@ -6349,6 +6350,112 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { f = path.join(monitorResults.folder(p.id), p.file); } catch (e) { throw new BadRequest((e as Error).message); }
         if (!fs.existsSync(f)) throw new BadRequest('No such screenshot.');
         return reply.type('image/png').send(fs.readFileSync(f));
+    });
+    // ---- Application coverage: the application's Node.js inspector records what runs while a test run of the
+    // Studio runs; each slice of time goes to the scenario running then. Results on this computer.
+    const appCovDir = path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'app-coverage');
+    let appCov: { rec: CoverageRecorder; startedAt: number; inspector: string; include: string[]; appRoot?: string; project?: string } | null = null;
+    /** The scenarios of a run with when each started and ended (the framework's report data). */
+    const scenarioTimes = (run: RunInfo): ScenarioTime[] => {
+        if (!run.summary?.reportDir) return [];
+        const dir = path.resolve(runner.base(run), run.summary.reportDir);
+        const files: string[] = [];
+        const walk = (d: string, depth: number) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isFile() && e.name === 'report-data.json') files.push(p); else if (e.isDirectory() && depth > 0) walk(p, depth - 1); } } catch { /* gone */ } };
+        walk(dir, 2);
+        const out: ScenarioTime[] = [];
+        for (const f of files) {
+            try {
+                const j = JSON.parse(fs.readFileSync(f, 'utf8')) as { suite?: { scenarios?: Array<{ name: string; feature?: string; status?: string; startTime?: string | number; endTime?: string | number }> } };
+                for (const s of j.suite?.scenarios ?? []) {
+                    const start = typeof s.startTime === 'number' ? s.startTime : Date.parse(String(s.startTime ?? '')), end = typeof s.endTime === 'number' ? s.endTime : Date.parse(String(s.endTime ?? ''));
+                    if (Number.isFinite(start) && Number.isFinite(end)) out.push({ name: s.name, feature: s.feature ?? '', start, end, status: s.status ?? '' });
+                }
+            } catch { /* not readable */ }
+        }
+        return out.sort((a, b) => a.start - b.start);
+    };
+    const readAppCov = (id: string): AppCoverage => {
+        if (!/^[\w-]{1,80}$/.test(id)) throw new BadRequest('Unknown coverage.');
+        try { return JSON.parse(fs.readFileSync(path.join(appCovDir, `${id}.json`), 'utf8')); } catch { throw new BadRequest('Unknown coverage.'); }
+    };
+    const finishAppCov = async (run: RunInfo | null) => {
+        const s = appCov;
+        if (!s) return null;
+        appCov = null;
+        const res = await s.rec.stop();
+        if (!run) { log('coverage.stop', 'Stopped recording the application\'s coverage (no test run)'); return null; }
+        const times = scenarioTimes(run);
+        const cov: AppCoverage = { id: run.id, project: run.request.project, env: run.request.env, run: run.id, at: new Date().toISOString(), app: s.inspector, ...attribute(res.slices, times, res.known), sources: res.sources, ...(s.rec.errors.length ? { errors: s.rec.errors } : {}) };
+        if (!times.length) cov.errors = [...(cov.errors ?? []), 'The run\'s report has no scenario times: the coverage could not be split by scenario.'];
+        if ((run.request.workers ?? 1) > 1) cov.errors = [...(cov.errors ?? []), 'The run used several workers: scenarios ran at the same time, so code may be given to the wrong one. Run with one worker for exact results.'];
+        fs.mkdirSync(appCovDir, { recursive: true });
+        fs.writeFileSync(path.join(appCovDir, `${run.id}.json`), JSON.stringify(cov));
+        log('coverage.done', `Application coverage of run ${run.id}: ${cov.total.percent}% of ${cov.total.known} lines in ${cov.files.length} files`);
+        return cov;
+    };
+    runner.on('ended', (run: RunInfo) => { if (appCov && Date.parse(run.startedAt) >= appCov.startedAt) void finishAppCov(run).catch((e) => log('coverage.failed', `Application coverage: ${(e as Error).message}`)); });
+    // A slice at each scenario's start and end (the framework prints them as they happen): fast scenarios do not share one.
+    app.addHook('onClose', async () => closeShared());
+    const appCovWatched = new Set<string>();
+    runner.on('change', () => {
+        if (!appCov) return;
+        for (const r of runner.list()) {
+            if (r.state !== 'running' || appCovWatched.has(r.id)) continue;
+            appCovWatched.add(r.id);
+            const onLog = (line: { text?: string } | string) => {
+                if (!appCov) { runner.off(`log:${r.id}`, onLog); return; }
+                const t = typeof line === 'string' ? line : line.text ?? '';
+                if (/\b(Starting test|Test completed):/.test(t)) void appCov.rec.take();
+            };
+            runner.on(`log:${r.id}`, onLog);
+            runner.once(`end:${r.id}`, () => runner.off(`log:${r.id}`, onLog));
+        }
+    });
+    app.get('/api/appcoverage/session', async () => (appCov ? { active: true, startedAt: new Date(appCov.startedAt).toISOString(), inspector: appCov.inspector, include: appCov.include, slices: appCov.rec.slices.length } : { active: false }));
+    app.post('/api/appcoverage/session', async (req) => {
+        const b = body(req);
+        if (appCov) throw new BadRequest('Coverage is being recorded already: run the tests, or stop it.');
+        if (runner.isRunning()) throw new BadRequest('A test run is in progress: start recording before the run.');
+        const inspector = str(b.inspector, 'inspector', { max: 300 }).trim();
+        const include = (Array.isArray(b.include) ? b.include : String(b.include ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean).slice(0, 20);
+        const appRoot = str(b.appRoot, 'appRoot', { optional: true, max: 500 })?.trim() || undefined;
+        let ws_: string;
+        try { ws_ = await inspectorSocket(inspector); } catch (e) { throw new BadRequest((e as Error).message); }
+        const rec = new CoverageRecorder(ws_, { include, ...(appRoot ? { appRoot } : {}), intervalMs: 50 });
+        try { await rec.start(); } catch (e) { throw new BadRequest((e as Error).message); }
+        rec.poll();
+        appCov = { rec, startedAt: Date.now(), inspector, include, ...(appRoot ? { appRoot } : {}) };
+        log('coverage.start', `Recording the coverage of the application at ${inspector}`);
+        return { active: true, startedAt: new Date(appCov.startedAt).toISOString(), inspector, include, slices: 0 };
+    });
+    app.delete('/api/appcoverage/session', async () => { await finishAppCov(null); return { active: false }; });
+    app.get('/api/appcoverage', async () => {
+        let files: string[] = [];
+        try { files = fs.readdirSync(appCovDir).filter((f) => f.endsWith('.json')); } catch { /* none */ }
+        return files.map((f) => { try { const c = JSON.parse(fs.readFileSync(path.join(appCovDir, f), 'utf8')) as AppCoverage; return { id: c.id, project: c.project, env: c.env, at: c.at, app: c.app, total: c.total, files: c.files.length, scenarios: c.scenarios.length, errors: c.errors ?? [] }; } catch { return null; } })
+            .filter(Boolean).sort((a, b) => b!.at.localeCompare(a!.at)).slice(0, 50);
+    });
+    app.get('/api/appcoverage/:id', async (req) => { const { sources: _s, ...c } = readAppCov(String((req.params as { id: string }).id)); return { ...c, files: c.files.map(({ knownLines: _k, lines: _l, ...f }) => f), hasSources: Object.keys(_s ?? {}).length > 0 }; });
+    app.get('/api/appcoverage/:id/file', async (req) => {
+        const c = readAppCov(String((req.params as { id: string }).id));
+        const file = str((req.query as Record<string, unknown>).path, 'path', { max: 1000 });
+        const f = c.files.find((x) => x.file === file);
+        if (!f) throw new BadRequest('No such file in this coverage.');
+        const byLine: Record<number, string[]> = {};
+        for (const s of c.scenarios) for (const ln of s.files[file] ?? []) (byLine[ln] ??= []).push(s.name);
+        return { ...f, source: c.sources?.[file] ?? null, byLine };
+    });
+    app.delete('/api/appcoverage/:id', async (req) => { const id = String((req.params as { id: string }).id); readAppCov(id); fs.rmSync(path.join(appCovDir, `${id}.json`), { force: true }); return { ok: true }; });
+    /** The tests that run these application files (from the recent coverage of a project, or all). */
+    app.post('/api/appcoverage/tests', async (req) => {
+        const b = body(req);
+        const files = (Array.isArray(b.files) ? b.files : String(b.files ?? '').split(/[\n,]/)).map((x) => String(x).trim()).filter(Boolean).slice(0, 500);
+        if (!files.length) throw new BadRequest('Give the changed files of the application.');
+        const project = typeof b.project === 'string' && b.project ? b.project : undefined;
+        let ids: string[] = [];
+        try { ids = fs.readdirSync(appCovDir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)); } catch { /* none */ }
+        const covs = ids.map((id) => { try { return readAppCov(id); } catch { return null; } }).filter((c): c is AppCoverage => !!c && (!project || c.project === project));
+        return { tests: testsForFiles(covs, files), coverages: covs.length };
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */

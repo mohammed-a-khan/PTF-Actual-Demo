@@ -808,6 +808,12 @@ export interface MonitorCheckDef { at: string; ok: boolean; ms: number; error?: 
 export interface MonitorStatsDef { checks: number; uptime: number | null; p50: number; p95: number; lcpP75?: number; incidents: Array<{ from: string; to?: string; checks: number; error: string }> }
 export type MonitorViewDef = MonitorDefIn & { id: string; busy: boolean; last: MonitorCheckDef | null; streak: number; day: MonitorStatsDef; week: MonitorStatsDef; recent: Array<{ at: string; ok: boolean; ms: number }> };
 
+export interface AppCovSessionDef { active: boolean; startedAt?: string; inspector?: string; include?: string[]; slices?: number }
+export interface AppCovTotalDef { known: number; ran: number; percent: number }
+export interface AppCovRowDef { id: string; project: string; env: string; at: string; app: string; total: AppCovTotalDef; files: number; scenarios: number; errors: string[] }
+export interface AppCovFileDef { file: string; known: number; ran: number; percent: number; scenarios: string[] }
+export interface AppCovDef { id: string; project: string; env: string; run?: string; at: string; app: string; scenarios: Array<{ name: string; feature: string; status: string; files: Record<string, number[]>; lines: number }>; files: AppCovFileDef[]; outside: number; total: AppCovTotalDef; errors?: string[]; hasSources: boolean }
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1348,6 +1354,14 @@ export const api = {
         if (!res.ok) throw new ApiError(`Could not load the screenshot (${res.status})`, res.status);
         return URL.createObjectURL(await res.blob());
     },
+    appCovSession: () => request<AppCovSessionDef>('GET', '/api/appcoverage/session'),
+    appCovStart: (b: { inspector: string; include?: string[]; appRoot?: string }) => request<AppCovSessionDef>('POST', '/api/appcoverage/session', b),
+    appCovStop: () => request<AppCovSessionDef>('DELETE', '/api/appcoverage/session'),
+    appCovList: () => request<AppCovRowDef[]>('GET', '/api/appcoverage'),
+    appCov: (id: string) => request<AppCovDef>('GET', `/api/appcoverage/${encodeURIComponent(id)}`),
+    appCovFile: (id: string, file: string) => request<AppCovFileDef & { source: string | null; byLine: Record<number, string[]>; lines: number[]; knownLines: number[] }>('GET', `/api/appcoverage/${encodeURIComponent(id)}/file` + q({ path: file })),
+    appCovDelete: (id: string) => request<{ ok: true }>('DELETE', `/api/appcoverage/${encodeURIComponent(id)}`),
+    appCovTests: (files: string[], project?: string) => request<{ tests: Array<{ name: string; feature: string; files: string[] }>; coverages: number }>('POST', '/api/appcoverage/tests', { files, ...(project ? { project } : {}) }),
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });
