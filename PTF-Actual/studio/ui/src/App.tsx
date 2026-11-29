@@ -4,7 +4,7 @@ import { Alert, App, Badge, Button, Divider, Drawer, Dropdown, Form, Input, Layo
 import {
     ArrowLeftOutlined, LeftOutlined, RightOutlined,
     ApiOutlined, ArrowDownOutlined, DashboardOutlined, DatabaseOutlined, FilePdfOutlined, FieldTimeOutlined, LineChartOutlined, PlayCircleOutlined, RiseOutlined, SwapOutlined, ArrowUpOutlined, BranchesOutlined, CloudSyncOutlined, DownOutlined, EnvironmentOutlined,
-    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
+    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
     InboxOutlined,
 } from '@ant-design/icons';
 import { api, GateResult, hasToken, LogEntry, setProtectedRunConfirm } from './api';
@@ -46,10 +46,11 @@ import { Quality } from './pages/Quality';
 import { Healing } from './pages/Healing';
 import { VisualReview } from './pages/VisualReview';
 import { TestPlans } from './pages/TestPlans';
+import { Coverage } from './pages/Coverage';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 
-type Page = 'code' | 'testplans' | 'runs' | 'quality' | 'healing' | 'visual' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     code: { title: 'Code', about: '' },
@@ -75,6 +76,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     db: { title: 'Database', about: 'Query the project\'s databases with its own settings, browse tables, save queries and turn them into tests.' },
     git: { title: 'Source control', about: 'Commit your changes, switch branches, look at history and stashes.' },
     prs: { title: 'Pull requests', about: 'Review a pull request, run its tests and vote.' },
+    coverage: { title: 'Requirements coverage', about: 'Each requirement with the test cases that test it, the scenarios that automate them, and their latest results.' },
     testplans: { title: 'Test plans', about: 'Test plans, suites and test cases in Azure DevOps, their latest outcomes, and the scenarios that automate them.' },
     pipelines: { title: 'Pipelines', about: 'Pipeline runs in Azure DevOps and their test results.' },
     work: { title: 'Work items', about: 'Stories, bugs and test cases, and the scenarios that automate them.' },
@@ -86,7 +88,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['code', 'testplans', 'runs', 'quality', 'healing', 'visual', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -534,6 +536,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'pipelines', icon: <DeploymentUnitOutlined />, label: 'Pipelines' },
                             { key: 'work', icon: <ProfileOutlined />, label: 'Work items' },
                             { key: 'testplans', icon: <CheckSquareOutlined />, label: 'Test plans' },
+                            { key: 'coverage', icon: <ApartmentOutlined />, label: 'Coverage' },
                         ] },
                         { type: 'group', label: collapsed ? null : 'Setup', children: [
                             { key: 'env', icon: <EnvironmentOutlined />, label: 'Environments' },
@@ -586,6 +589,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'prs' && <PullRequests />}
                     {page === 'work' && <WorkItems />}
                     {page === 'testplans' && <TestPlans />}
+                    {page === 'coverage' && <Coverage />}
                     {page === 'pipelines' && <Pipelines />}
                     {page === 'env' && <Environments />}
                     {page === 'secrets' && <Secrets />}

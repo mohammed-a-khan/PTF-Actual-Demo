@@ -3103,6 +3103,15 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "coverage",
+  "area": "coverage",
+  "method": "POST",
+  "path": "/api/coverage",
+  "args": "b: { filter: ItemFilter; skip?: number; take?: number; adoProject?: string }",
+  "body": "b",
+  "result": "CoverageDef"
+ },
+ {
   "name": "syncReview",
   "area": "testcases",
   "method": "POST",
@@ -3540,6 +3549,10 @@ export const TYPES: Record<string, string> = {
  "RepoScenario": "export interface RepoScenario { file: string; line: number; name: string; feature: string; testCases: number[]; plan?: number; suite?: number; planFrom?: TargetFrom; suiteFrom?: TargetFrom }",
  "TestPointDef": "export interface TestPointDef { id: number; testCase: number; title: string; state?: string; configuration: string; tester?: string; outcome: string; lastRun?: string; lastRunBy?: string; runId?: number; isAutomated: boolean; active: boolean; scenarios: Array<RepoScenario & { status: 'here' | 'elsewhere' | 'unpublished' }>; automationStatus?: string; automatedTestName?: string }",
  "AdoPublishing": "export interface AdoPublishing { project: string; env: string; enabled: boolean; plan: number | null; suite: number | null;\n    /** ADO_TEST_CONFIGURATION; whether the installed framework combines several scenarios' results and chooses configurations. */\n    configuration: string; combines: boolean; chooses: boolean }",
+ "CoverageStatusDef": "export type CoverageStatusDef = 'no-tests' | 'not-run' | 'failing' | 'partial' | 'passing';",
+ "CoverageTestCaseDef": "export interface CoverageTestCaseDef {\n    id: number; title: string; url: string; state?: string; automationStatus?: string;\n    scenarios: Array<{ file: string; line: number; name: string; latest?: { status: 'passed' | 'failed' | 'skipped'; at: string; run: string; error?: string } }>;\n    ado?: { outcome: string; plans: number[]; points: number };\n    verdict: 'passed' | 'failed' | 'blocked' | 'not-run'; source?: 'local' | 'ado';\n}",
+ "CoverageRequirementDef": "export interface CoverageRequirementDef { id: number; title: string; type: string; state: string; url: string; assignedTo?: string; iteration?: string; area?: string; testCases: CoverageTestCaseDef[]; status: CoverageStatusDef; manual: number }",
+ "CoverageDef": "export interface CoverageDef {\n    requirements: CoverageRequirementDef[];\n    summary: { requirements: number; covered: number; testCases: number; automated: number; byStatus: Record<CoverageStatusDef, number>; coverage: number | null; automation: number | null; passing: number | null };\n    total: number; capped: boolean; skip: number; take: number; types: string[]; adoProject: string; notes: string[]; sprint?: Sprint;\n}",
  "AdoScope": "export interface AdoScope { adoProject?: string; project?: string; env?: string }",
  "TcDraftDef": "export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }",
  "TcDraftItemDef": "export interface TcDraftItemDef {\n    line: number; name: string; automationId: string; draft: TcDraftDef;\n    facts: { steps: Array<{ keyword: string; text: string; line: number; background: boolean; def?: { file: string; line: number }; sql: string[] }>; rows: number; rowsTotal: number; data?: { source: string; filter?: string; path?: string; problem?: string }; env: { name: string; baseUrl?: string }; tags: string[] };\n    existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };\n}",

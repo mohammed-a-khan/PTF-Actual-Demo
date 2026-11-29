@@ -47,6 +47,7 @@ import { applyGitNetwork, checkGitConnection, gitNetworkCommands, GitNetworkChan
 import { checkConnection, checkUrl, connection, ConnectionExtras, NetworkSettings, PROXY_PASSWORD_SECRET, readCaFile, runEnvFor, systemCertsSupported } from '../core/network';
 import { readSystemProxy, SystemProxy } from '../core/systemProxy';
 import { Boards, ItemFilter } from '../ado/boards';
+import { buildCoverage, CoverageReader, LocalScenario } from '../ado/coverage';
 import { ApiAuth, ApiCollection, ApiRequest, newCollection, slug, validCollection } from '../api/model';
 import { CookieJar } from '../api/cookies';
 import { ApiResponse, authorize, CheckResult, evaluateAll, extract, fill, prepare, send, TokenCache, Values, sendWith } from '../api/send';
@@ -2808,6 +2809,48 @@ export function createServer(opts: ServerOptions): StudioServer {
             settingsVersion: contentVersion(st.gate),
             quarantine: quarantineSetup(project ?? latest?.project, latest?.env),
         };
+    });
+    // ---- Requirements coverage: requirement → test cases → scenarios → latest result (read-only)
+    app.post('/api/coverage', async (req) => {
+        const b = body(req);
+        const { b: boards, adoProject } = boardsFor(b);
+        const t = adoTarget(b as Record<string, string>);
+        const client = adoClient(t.project, t.env);
+        const reader = new CoverageReader(typeof b.adoProject === 'string' && b.adoProject ? client.forProject(str(b.adoProject, 'adoProject', { max: 64 })) : client);
+        const f = (b.filter ?? {}) as Record<string, unknown>;
+        const list = (v: unknown, name: string) => (Array.isArray(v) ? v.slice(0, 50).map((x) => str(x, name, { max: 400 })) : undefined);
+        const types = list(f.types, 'types')?.length ? list(f.types, 'types')! : await reader.requirementTypes((await boards.itemTypes()).map((x) => x.name));
+        const filter: ItemFilter = {
+            team: f.team ? str(f.team, 'team', { max: 200 }) : undefined,
+            sprint: f.sprint ? str(f.sprint, 'sprint', { max: 400 }) : undefined,
+            areas: list(f.areas, 'areas'), types, states: list(f.states, 'states'), tags: list(f.tags, 'tags'),
+            open: f.open !== false,
+            text: f.text ? str(f.text, 'text', { max: 200 }) : undefined,
+            order: 'id',
+        };
+        const take = Math.min(200, Math.max(1, Number(b.take) || 100));
+        const page = await boards.query(filter, { skip: Number(b.skip) || 0, take });
+        const links = await reader.links(page.items.map((i) => i.id));
+        const tcIds = [...new Set([...links.values()].flat())];
+        const notes: string[] = [];
+        const testCases = tcIds.length ? await reader.testCases(tcIds) : new Map();
+        let outcomes = new Map();
+        if (tcIds.length) {
+            try { outcomes = await reader.outcomes(tcIds); } catch (e) { notes.push(`The Test Plans outcomes could not be read (${(e as Error).message.slice(0, 200)}); only the results of runs here are shown.`); }
+        }
+        // The latest result of every scenario run here (all projects; the newest 50 runs).
+        const { catalog, runs } = qualityRuns({ project: 'all' });
+        const report = buildQuality({ runs, catalog, window: 50, gate: readQualityState().gate });
+        const secrets = opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : [];
+        const local: LocalScenario[] = report.scenarios.map((s) => {
+            const r = s.results[s.results.length - 1];
+            return { file: s.file, line: s.line, name: s.name, ...(r ? { latest: { status: r.status, at: r.at, run: r.run, ...(r.error ? { error: maskSecrets(r.error, secrets).slice(0, 300) } : {}) } } : {}) };
+        });
+        const cov = buildCoverage({
+            requirements: page.items.map((i) => ({ id: i.id, title: i.title, type: i.type, state: i.state, url: i.url, assignedTo: i.assignedTo, iteration: i.iteration, area: i.area, tests: links.get(i.id) ?? [] })),
+            testCases, scenarios: automatedScenarios(opts.repoRoot), local, outcomes,
+        });
+        return { ...cov, total: page.total, capped: page.capped, skip: Number(b.skip) || 0, take, types, adoProject, notes, ...(page.sprint ? { sprint: page.sprint } : {}) };
     });
     app.put('/api/quality/gate', async (req) => {
         const b = body(req);

@@ -611,6 +611,20 @@ export interface TestPointDef { id: number; testCase: number; title: string; sta
 export interface AdoPublishing { project: string; env: string; enabled: boolean; plan: number | null; suite: number | null;
     /** ADO_TEST_CONFIGURATION; whether the installed framework combines several scenarios' results and chooses configurations. */
     configuration: string; combines: boolean; chooses: boolean }
+/** Requirements coverage (src/ado/coverage.ts). */
+export type CoverageStatusDef = 'no-tests' | 'not-run' | 'failing' | 'partial' | 'passing';
+export interface CoverageTestCaseDef {
+    id: number; title: string; url: string; state?: string; automationStatus?: string;
+    scenarios: Array<{ file: string; line: number; name: string; latest?: { status: 'passed' | 'failed' | 'skipped'; at: string; run: string; error?: string } }>;
+    ado?: { outcome: string; plans: number[]; points: number };
+    verdict: 'passed' | 'failed' | 'blocked' | 'not-run'; source?: 'local' | 'ado';
+}
+export interface CoverageRequirementDef { id: number; title: string; type: string; state: string; url: string; assignedTo?: string; iteration?: string; area?: string; testCases: CoverageTestCaseDef[]; status: CoverageStatusDef; manual: number }
+export interface CoverageDef {
+    requirements: CoverageRequirementDef[];
+    summary: { requirements: number; covered: number; testCases: number; automated: number; byStatus: Record<CoverageStatusDef, number>; coverage: number | null; automation: number | null; passing: number | null };
+    total: number; capped: boolean; skip: number; take: number; types: string[]; adoProject: string; notes: string[]; sprint?: Sprint;
+}
 export interface AdoScope { adoProject?: string; project?: string; env?: string }
 /** Test case writer: a scenario's draft test case (src/ado/testCaseWriter.ts). */
 export interface TcDraftDef { title: string; steps: Array<{ action: string; expected: string }>; parameters?: { names: string[]; rows: Array<Record<string, string>> }; description: string; preconditions: string; tags: string[]; priority?: number; wording: 'rules' | 'copilot'; notes: string[] }
@@ -1252,6 +1266,7 @@ export const api = {
     healPreview: (key: string, healed: string) => request<HealPreview>('POST', '/api/healing/preview', { key, healed }),
     healApply: (key: string, healed: string, baseHash: string) => request<{ ok: true; file: string; line: number }>('POST', '/api/healing/apply', { key, healed, baseHash }),
     healDismiss: (key: string, healed?: string, undo?: boolean) => request<{ ok: true }>('POST', '/api/healing/dismiss', { key, healed, undo }),
+    coverage: (b: { filter: ItemFilter; skip?: number; take?: number; adoProject?: string }) => request<CoverageDef>('POST', '/api/coverage', b),
     syncReview: (b: { testCases: number[]; project?: string; env?: string; adoProject?: string }) => request<{ items: SyncItemDef[]; unlinked: number[] }>('POST', '/api/testcases/sync-review', b),
     testcaseLink: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true }>('POST', '/api/testcases/link', { ...b, confirm: true }),
     syncAccept: (b: SyncRefDef & { project?: string; env?: string; adoProject?: string }) => request<{ ok: true; rev: number }>('POST', '/api/testcases/sync-accept', { ...b, confirm: true }),
