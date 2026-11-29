@@ -256,6 +256,9 @@ export interface EngineInput {
     populations?: PopulationInput[];
     /** Distributed run: this computer runs part `index` (0-based) of `of` equal parts of the users. */
     part?: { index: number; of: number };
+    /** Another worker thread of this computer polls the server monitors and sends the alerts: not this one (false). */
+    serverMonitors?: boolean;
+    alertHook?: boolean;
 }
 
 export interface Snapshot {
@@ -372,7 +375,10 @@ export class LoadEngine {
         ];
         const policy = scenario.policy;
         let lastReport = -1;
-        this.monitors = new Monitors(scenario.monitors ?? [], this.input.values, this.input.connection, 4000, { environment: this.input.environment, projectRoot: this.input.projectRoot, onAlert: (a) => this.alert(a) });
+        this.monitors = new Monitors(this.input.serverMonitors === false ? [] : scenario.monitors ?? [], this.input.values, this.input.connection, 4000, { environment: this.input.environment, projectRoot: this.input.projectRoot, onAlert: (a) => this.alert(a) });
+        // The start of the run, to the APM tools of monitors with events (from one part only: the first thread or generator).
+        const announces = !this.input.part || this.input.part.index === 0;
+        if (announces) void this.monitors.announce('start', { scenario: scenario.name, run: this.runId });
         const every = scenario.monitorEvery ?? 5;
         let nextSample = 0;
         const part = this.input.part;
@@ -426,6 +432,11 @@ export class LoadEngine {
         });
         await Promise.all(this.pops.map((p) => p.path.dispose().catch(() => { /* ignore */ })));
         this.metrics.finish();
+        // The end of the run, to the APM tools (from one part only: the first thread or generator).
+        if (announces) {
+            const a = this.metrics.all;
+            await this.monitors.announce('end', { scenario: scenario.name, run: this.runId, summary: `${a.count} requests, ${a.count ? ((100 * this.metrics.errors) / a.count).toFixed(2) : '0.00'}% errors, p95 ${Math.round(a.percentile(95))} ms, ${this.stopReason}.` }).catch(() => undefined);
+        }
         this.monitors.close();
         const snap = this.snapshot(true);
         const slas = [...checkSlas(scenario.slas, snap.transactions, snap.total, { due: snap.due, dropped: snap.dropped, intervals: this.metrics.intervals }), ...monitorChecks(snap.monitors)];
@@ -477,7 +488,7 @@ export class LoadEngine {
     private alert(a: LoadAlert) {
         const sc = this.input.scenario;
         this.alerts.push(a);
-        const hook = sc.alerting?.webhook?.trim();
+        const hook = this.input.alertHook === false ? undefined : sc.alerting?.webhook?.trim();
         if (hook) {
             const missing = new Set<string>();
             const url = fill(hook, this.input.values, missing);

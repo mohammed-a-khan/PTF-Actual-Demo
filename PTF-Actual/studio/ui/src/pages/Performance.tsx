@@ -168,7 +168,7 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
     const setSla = (i: number, s: LoadSla) => set({ slas: sc.slas.map((x, j) => (j === i ? s : x)) });
     const [tab, setTab] = useRouteTab('perf-scenario', 'path', ['path', 'load', 'sla', 'monitors', 'advanced'], routeBase);
     const tag = (n: number | string | undefined, color?: string) => (n ? <Tag bordered={false} color={color} style={{ marginInlineStart: 4 }}>{n}</Tag> : null);
-    const advancedCount = [sc.iterationsPerUser, sc.wan, sc.generators?.length, sc.apm].filter(Boolean).length;
+    const advancedCount = [sc.iterationsPerUser, sc.workers, sc.wan, sc.generators?.length, sc.apm].filter(Boolean).length;
     const policyErr = validPolicy(sc.policy);
     const userPath = (
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
@@ -274,6 +274,9 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
             <Form layout="vertical" size="small" className="ap-form" style={{ maxWidth: 720 }}>
                 <Row gutter={16}>
                     <Col xs={12} md={8}><Form.Item label="Timeout" tooltip="A step that takes longer fails"><NumField min={100} max={600000} value={sc.timeout} onChange={(v) => v !== undefined && set({ timeout: v })} label="Timeout" addonAfter="ms" width={150} /></Form.Item></Col>
+                    <Col xs={12} md={8}><Form.Item label="Worker threads" tooltip="Threads of this computer that send the load, each with its own share of the users (one thread serves a few hundred users before it holds the measurements up; the run says when it did). The results are merged exactly. Auto: one per 200 users, up to the computer's cores less one. A user path with rendezvous or queues runs in one thread.">
+                        <Select style={{ width: 150 }} value={sc.workers ?? 1} onChange={(v) => set({ workers: v === 1 ? undefined : v })} aria-label="Worker threads"
+                            options={[{ value: 1, label: '1 (default)' }, { value: 2, label: '2' }, { value: 4, label: '4' }, { value: 8, label: '8' }, { value: 'auto', label: 'Auto' }]} /></Form.Item></Col>
                     <Col xs={12} md={8}><Form.Item label="Iterations per user" tooltip="Each user does this many iterations, then stops; the run ends when all are done (the duration is then the longest it may take)"><NumField min={1} max={1000000} optional value={sc.iterationsPerUser} placeholder="until the end" onChange={(v) => set({ iterationsPerUser: v })} label="Iterations per user" width={150} /></Form.Item></Col>
                 </Row>
             </Form>
@@ -636,9 +639,36 @@ function SlaProfilePicker({ project, sc, set }: { project: string; sc: LoadScena
 const MONITOR_KINDS: Array<{ value: LoadMonitorDef['kind']; label: string }> = [
     { value: 'prometheus', label: 'Prometheus' }, { value: 'json', label: 'JSON value' }, { value: 'ssh', label: 'Linux (SSH)' },
     { value: 'perfmon', label: 'Windows counter' }, { value: 'jolokia', label: 'JMX (Jolokia)' }, { value: 'sql', label: 'Database query' },
+    { value: 'dynatrace', label: 'Dynatrace' }, { value: 'datadog', label: 'Datadog' }, { value: 'appdynamics', label: 'AppDynamics' },
 ];
+const APM_MONITORS: Array<LoadMonitorDef['kind']> = ['dynatrace', 'datadog', 'appdynamics'];
+/** Each APM tool's address and token headers as its API documents them (the token from an environment variable, never in the file). */
+const APM_DEFAULTS: Record<string, { url: string; selector: string; headers: Array<{ key: string; value: string }>; urlHelp: string; selectorLabel: string; selectorHelp: string }> = {
+    dynatrace: { url: 'https://{env:DT_ENVIRONMENT}.live.dynatrace.com', selector: 'builtin:service.response.time:avg', headers: [{ key: 'Authorization', value: 'Api-Token {env:DT_API_TOKEN}' }],
+        urlHelp: 'Your Dynatrace environment (SaaS: https://<id>.live.dynatrace.com; Managed: https://<host>/e/<id>). The token needs metrics.read (and events.ingest to send events).', selectorLabel: 'Metric selector', selectorHelp: 'A metrics v2 selector; filter to the service under test, e.g. builtin:service.response.time:avg:filter(eq("dt.entity.service","SERVICE-…")). Response times are in microseconds: scale 0.001 for ms.' },
+    datadog: { url: 'https://api.datadoghq.com', selector: 'avg:system.cpu.user{*}', headers: [{ key: 'DD-API-KEY', value: '{env:DD_API_KEY}' }, { key: 'DD-APPLICATION-KEY', value: '{env:DD_APP_KEY}' }],
+        urlHelp: 'The API of your Datadog site (api.datadoghq.com, api.datadoghq.eu, api.us3.datadoghq.com…). An API key and an application key with metrics read access.', selectorLabel: 'Metrics query', selectorHelp: 'A Datadog metrics query, e.g. avg:trace.http.request.duration{service:shop} or avg:system.cpu.user{host:app01}.' },
+    appdynamics: { url: 'https://{env:APPD_CONTROLLER}', selector: 'Overall Application Performance|Average Response Time (ms)', headers: [{ key: 'Authorization', value: 'Bearer {env:APPD_TOKEN}' }],
+        urlHelp: 'Your controller (https://<account>.saas.appdynamics.com). An API client token (Bearer).', selectorLabel: 'Metric path', selectorHelp: 'A metric path of the application, e.g. Business Transaction Performance|Business Transactions|web|/checkout|Average Response Time (ms).' },
+};
 /** Counters teams usually watch, by kind (a click fills them in). */
 const MONITOR_PRESETS: Partial<Record<LoadMonitorDef['kind'], Array<{ label: string; set: Partial<LoadMonitorDef> }>>> = {
+    dynatrace: [
+        { label: 'Service response time', set: { selector: 'builtin:service.response.time:avg', unit: 'ms', scale: 0.001 } },
+        { label: 'Service failure rate', set: { selector: 'builtin:service.errors.total.rate:avg', unit: '%' } },
+        { label: 'Host CPU', set: { selector: 'builtin:host.cpu.usage:avg', unit: '%' } },
+        { label: 'Host memory', set: { selector: 'builtin:host.mem.usage:avg', unit: '%' } },
+    ],
+    datadog: [
+        { label: 'Host CPU (user)', set: { selector: 'avg:system.cpu.user{*}', unit: '%' } },
+        { label: 'Request latency', set: { selector: 'avg:trace.http.request.duration{*}', unit: 's' } },
+        { label: 'Request errors', set: { selector: 'sum:trace.http.request.errors{*}.as_count()', unit: '' } },
+    ],
+    appdynamics: [
+        { label: 'Average response time', set: { selector: 'Overall Application Performance|Average Response Time (ms)', unit: 'ms' } },
+        { label: 'Errors per minute', set: { selector: 'Overall Application Performance|Errors per Minute', unit: '/min' } },
+        { label: 'Calls per minute', set: { selector: 'Overall Application Performance|Calls per Minute', unit: '/min' } },
+    ],
     perfmon: [
         { label: 'CPU', set: { counter: '\\Processor(_Total)\\% Processor Time', unit: '%' } },
         { label: 'Free memory', set: { counter: '\\Memory\\Available MBytes', unit: 'MB' } },
@@ -666,7 +696,9 @@ function MonitorsEditor({ sc, set }: { sc: LoadScenarioDef; set: (p: Partial<Loa
     const list = sc.monitors ?? [];
     const put = (next: LoadMonitorDef[]) => set({ monitors: next.length ? next : undefined, ...(next.length ? {} : { monitorEvery: undefined }) });
     const upd = (i: number, p: Partial<LoadMonitorDef>) => put(list.map((m, j) => (j === i ? { ...m, ...p } : m)));
-    const kindChange = (m: LoadMonitorDef, kind: LoadMonitorDef['kind']): LoadMonitorDef => ({ name: m.name, kind, url: kind === 'prometheus' || kind === 'json' || kind === 'jolokia' ? m.url : '',
+    const kindChange = (m: LoadMonitorDef, kind: LoadMonitorDef['kind']): LoadMonitorDef => APM_MONITORS.includes(kind)
+        ? { name: m.name, kind, url: APM_DEFAULTS[kind].url, selector: APM_DEFAULTS[kind].selector, headers: APM_DEFAULTS[kind].headers.map((h) => ({ ...h })), events: true, ...(kind === 'appdynamics' ? { application: '' } : {}), ...(m.max !== undefined ? { max: m.max } : {}), ...(m.warn !== undefined ? { warn: m.warn } : {}) }
+        : ({ name: m.name, kind, url: kind === 'prometheus' || kind === 'json' || kind === 'jolokia' ? m.url : '',
         ...(m.max !== undefined ? { max: m.max } : {}), ...(m.warn !== undefined ? { warn: m.warn } : {}),
         ...(kind === 'prometheus' ? { metric: '' } : kind === 'json' ? { path: '$.measurements[0].value' } : kind === 'ssh' ? { host: '', preset: 'cpu' as const } : kind === 'perfmon' ? { counter: '\\Processor(_Total)\\% Processor Time', unit: '%' } : kind === 'jolokia' ? { mbean: 'java.lang:type=Memory', attribute: 'HeapMemoryUsage', innerPath: 'used', scale: 1 / 1048576, unit: 'MB' } : { connection: '', query: '' }) });
     const alerting = sc.alerting ?? {};
@@ -691,6 +723,20 @@ function MonitorsEditor({ sc, set }: { sc: LoadScenarioDef; set: (p: Partial<Loa
                 {f(10, <Input className="mono" value={m.mbean ?? ''} onChange={(e) => upd(i, { mbean: e.target.value })} placeholder="java.lang:type=Memory" aria-label="MBean" />, 'MBean')}
                 {f(8, <Input className="mono" value={m.attribute ?? ''} onChange={(e) => upd(i, { attribute: e.target.value })} placeholder="HeapMemoryUsage" aria-label="Attribute" />, 'Attribute')}
                 {f(6, <Input className="mono" value={m.innerPath ?? ''} onChange={(e) => upd(i, { innerPath: e.target.value || undefined })} placeholder="used" aria-label="Inner path" />, 'Inner path')}
+            </>}
+            {APM_MONITORS.includes(m.kind) && <>
+                {f(m.kind === 'appdynamics' ? 10 : 12, <Tooltip title={APM_DEFAULTS[m.kind].urlHelp}><Input className="mono" value={m.url} onChange={(e) => upd(i, { url: e.target.value })} placeholder={APM_DEFAULTS[m.kind].url} aria-label="APM address" /></Tooltip>, 'Address')}
+                {m.kind === 'appdynamics' && f(6, <Input value={m.application ?? ''} onChange={(e) => upd(i, { application: e.target.value })} placeholder="Shop" aria-label="AppDynamics application" />, 'Application')}
+                {f(m.kind === 'appdynamics' ? 8 : 12, <Tooltip title={APM_DEFAULTS[m.kind].selectorHelp}><Input className="mono" value={m.selector ?? ''} onChange={(e) => upd(i, { selector: e.target.value })} placeholder={APM_DEFAULTS[m.kind].selector} aria-label={APM_DEFAULTS[m.kind].selectorLabel} /></Tooltip>, APM_DEFAULTS[m.kind].selectorLabel)}
+                {f(24, <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                    {(m.headers ?? []).map((h, k) => <Space.Compact key={k} style={{ width: '100%' }}>
+                        <Input className="mono" style={{ width: '34%' }} value={h.key} onChange={(e) => upd(i, { headers: (m.headers ?? []).map((x, j) => (j === k ? { ...x, key: e.target.value } : x)) })} aria-label="Header name" />
+                        <Input className="mono" value={h.value} onChange={(e) => upd(i, { headers: (m.headers ?? []).map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })} aria-label="Header value"
+                            status={h.value && !/\{(env|config):[^}]+\}/.test(h.value) ? 'warning' : undefined} />
+                    </Space.Compact>)}
+                    {(m.headers ?? []).some((h) => h.value && !/\{(env|config):[^}]+\}/.test(h.value)) && <Typography.Text type="warning" style={{ fontSize: 12 }}>A token typed here is saved in the scenario file: use {'{env:NAME}'} or {'{config:KEY}'} instead.</Typography.Text>}
+                </Space>, 'Token (from an environment variable or the configuration)')}
+                {f(24, <Checkbox checked={!!m.events} onChange={(e) => upd(i, { events: e.target.checked || undefined })}>Send the run's start and end to {MONITOR_KINDS.find((k) => k.value === m.kind)?.label} as events (shown on its timeline)</Checkbox>, '')}
             </>}
             {m.kind === 'sql' && <>
                 {f(6, <Input className="mono" value={m.connection ?? ''} onChange={(e) => upd(i, { connection: e.target.value.toUpperCase() })} placeholder="ORDERS" aria-label="Connection" />, 'Connection')}
@@ -1031,6 +1077,7 @@ function RunView({ id, runs, onChanged }: { id: string; runs: LoadRunInfoDef[]; 
                     <Kpi label="95% under" value={<>{ms(s.total.p95)}{bt && <Delta a={s.total.p95} b={bt.p95} kind="time" unit=" ms" />}</>} />
                     <Kpi label="99% under" value={ms(s.total.p99)} />
                     <Kpi label="Iterations" value={s.iterations.toLocaleString()} />
+                    {(runs.find((x) => x.id === id)?.workers ?? 0) > 1 && <Tooltip title="Threads of this computer that sent the load, each with its share of the users; the results are merged exactly"><span><Kpi label="Threads" value={runs.find((x) => x.id === id)!.workers!} /></span></Tooltip>}
                     {s.dropped !== undefined && <Tooltip title="Visits that were due but never served: they waited for a free user longer than the scenario's time-out, or until the end"><span><Kpi label="Not served" value={s.dropped.toLocaleString()} tone={s.dropped > 0 ? 'bad' : 'good'} /></span></Tooltip>}
                     {s.late && <Tooltip title={`Visits that started late because every user was busy${s.late.count ? ` (on average ${Math.round(s.late.avgMs)} ms, at most ${Math.round(s.late.maxMs)} ms)` : ''}. Their waiting is counted in their response times: times are from when each visit was due.`}><span><Kpi label="Started late" value={s.late.count.toLocaleString()} tone={s.late.count > 0 ? 'bad' : 'good'} /></span></Tooltip>}
                     {s.approximate && <Tooltip title={s.approximate}><span><Tag bordered={false} color="default" style={{ marginInline: 0 }}>live: approximate</Tag></span></Tooltip>}

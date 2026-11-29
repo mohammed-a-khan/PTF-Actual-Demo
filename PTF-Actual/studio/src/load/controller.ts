@@ -23,7 +23,7 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
  * generator sends them (an older one does not: then the highest generator's, said in `approximate`); the per-second
  * chart's p95 is the highest generator's (said too). The final result is merged exactly at the end (merge.ts).
  */
-export function mergeLive(parts: Array<{ name: string; s: Snapshot }>): Snapshot | undefined {
+export function mergeLive(parts: Array<{ name: string; s: Snapshot }>, what = 'several load generators'): Snapshot | undefined {
     if (!parts.length) return undefined;
     const ss = parts.map((p) => p.s);
     const byT = new Map<number, Snapshot['timeline']>();
@@ -63,8 +63,8 @@ export function mergeLive(parts: Array<{ name: string; s: Snapshot }>): Snapshot
         }
     }
     const approximate = exact
-        ? 'Live view of several load generators: the per-second response-time chart shows the highest generator\'s p95 each second (totals and per-request percentiles are exact).'
-        : 'Live view of several load generators: response-time percentiles are the highest generator\'s until the run ends (the final results are merged exactly).';
+        ? `Live view of ${what}: the per-second response-time chart shows the highest generator\'s p95 each second (totals and per-request percentiles are exact).`
+        : `Live view of ${what}: response-time percentiles are the highest generator\'s until the run ends (the final results are merged exactly).`;
     return {
         approximate,
         state: stopping ? 'stopping' : 'running', elapsed: Math.max(...ss.map((s) => s.elapsed)), users: ss.reduce((n, s) => n + s.users, 0),

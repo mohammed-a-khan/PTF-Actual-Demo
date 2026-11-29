@@ -11,6 +11,9 @@
  *    metrics): a metric name with optional labels, summed over the matching series; counters can be
  *    turned into a rate per second.
  *  - JSON endpoints (e.g. Spring Boot actuator /actuator/metrics/system.cpu.usage): a value at a JSON path.
+ *  - APM tools, through their own query APIs: Dynatrace (metrics v2 selector), Datadog (a metrics query), AppDynamics
+ *    (a metric path of an application); with `events`, the run's start and end are sent to them as events too, so the
+ *    load test shows on their timelines next to what the servers did.
  *  - The load generator itself (always): CPU and memory of this computer, so an overloaded generator is
  *    not mistaken for a slow server.
  * A monitor can have a maximum: going over it fails the run like a service level.
@@ -25,7 +28,9 @@ import { readPath } from '../api/jsonPath';
 import { execFile } from 'child_process';
 import { SqlConn, sqlOpener } from '../api/sqlAction';
 
-export type MonitorKind = 'prometheus' | 'json' | 'ssh' | 'perfmon' | 'jolokia' | 'sql';
+export type MonitorKind = 'prometheus' | 'json' | 'ssh' | 'perfmon' | 'jolokia' | 'sql' | 'dynatrace' | 'datadog' | 'appdynamics';
+/** Monitors that read an APM tool's API (and can send it the run's start and end). */
+export const APM_KINDS: MonitorKind[] = ['dynatrace', 'datadog', 'appdynamics'];
 export const SSH_PRESETS = { cpu: 'CPU busy (%)', memory: 'Memory used (%)', load: 'Load average (1 min)', disk: 'Disk used on / (%)' } as const;
 
 export interface MonitorDef {
@@ -54,6 +59,18 @@ export interface MonitorDef {
     metric?: string;
     /** json: $.path.to[0].value */
     path?: string;
+    /**
+     * dynatrace: a metric selector (builtin:service.response.time:avg:filter(eq("dt.entity.service","SERVICE-…")));
+     * datadog: a metrics query (avg:system.cpu.user{service:shop}); appdynamics: a metric path
+     * (Overall Application Performance|Average Response Time (ms)). The URL is the tool's address (the Dynatrace
+     * environment, https://api.datadoghq.com or your site, the AppDynamics controller); the token goes in a header
+     * ({env:NAME} or {config:KEY}).
+     */
+    selector?: string;
+    /** appdynamics: the application's name. */
+    application?: string;
+    /** APM monitors: send the run's start and end to the tool as events. */
+    events?: boolean;
     headers?: KV[];
     unit?: string;
     /** A counter: show its increase per second. */
@@ -113,10 +130,24 @@ export function promValue(text: string, selector: string): number | null {
     return found ? sum : null;
 }
 
+/** The last value of each series of an APM tool's answer, added up (null: no data). */
+export function apmValue(kind: MonitorKind, json: unknown): number | null {
+    const last = (xs: Array<number | null | undefined>) => { for (let i = xs.length - 1; i >= 0; i--) if (typeof xs[i] === 'number' && Number.isFinite(xs[i]!)) return xs[i]!; return null; };
+    const lasts: Array<number | null> = [];
+    const j = json as Record<string, unknown> | unknown[] | undefined;
+    if (kind === 'dynatrace') for (const r of ((j as { result?: Array<{ data?: Array<{ values?: Array<number | null> }> }> })?.result ?? [])) for (const x of r.data ?? []) lasts.push(last(x.values ?? []));
+    if (kind === 'datadog') for (const sr of ((j as { series?: Array<{ pointlist?: Array<[number, number | null]> }> })?.series ?? [])) lasts.push(last((sr.pointlist ?? []).map((p) => p[1])));
+    if (kind === 'appdynamics') for (const m of (Array.isArray(j) ? j as Array<{ metricValues?: Array<{ value?: number }> }> : [])) lasts.push(last((m.metricValues ?? []).map((x) => x.value)));
+    const got = lasts.filter((x): x is number => x !== null);
+    return got.length ? got.reduce((a, b) => a + b, 0) : null;
+}
+
 export function validMonitor(m: MonitorDef): string | null {
     if (!m || typeof m.name !== 'string' || !m.name.trim() || m.name.length > 80) return 'a monitor needs a name';
-    if (!['prometheus', 'json', 'ssh', 'perfmon', 'jolokia', 'sql'].includes(m.kind)) return `${m.name}: kind is prometheus, json, ssh, perfmon, jolokia or sql`;
-    const web = m.kind === 'prometheus' || m.kind === 'json' || m.kind === 'jolokia';
+    if (!['prometheus', 'json', 'ssh', 'perfmon', 'jolokia', 'sql', ...APM_KINDS].includes(m.kind)) return `${m.name}: kind is prometheus, json, ssh, perfmon, jolokia, sql, dynatrace, datadog or appdynamics`;
+    const web = m.kind === 'prometheus' || m.kind === 'json' || m.kind === 'jolokia' || APM_KINDS.includes(m.kind);
+    if (APM_KINDS.includes(m.kind) && (!m.selector?.trim() || m.selector.length > 2000)) return `${m.name}: ${m.kind === 'dynatrace' ? 'a metric selector' : m.kind === 'datadog' ? 'a metrics query' : 'a metric path'}`;
+    if (m.kind === 'appdynamics' && !m.application?.trim()) return `${m.name}: the AppDynamics application`;
     if (web && (typeof m.url !== 'string' || !/^(https?:\/\/|\{config:)/i.test(m.url.trim()))) return `${m.name}: the URL must start with http(s):// or {config:KEY}`;
     if (m.kind === 'prometheus' && (!m.metric || !parseSelector(m.metric))) return `${m.name}: a metric such as node_load1 or process_cpu_seconds_total{job="api"}`;
     if (m.kind === 'json' && (!m.path || !m.path.startsWith('$'))) return `${m.name}: a JSON path such as $.measurements[0].value`;
@@ -296,6 +327,20 @@ export class Monitors {
         const headers: Record<string, string> = { Accept: d.kind === 'prometheus' ? 'text/plain' : 'application/json' };
         for (const h of d.headers ?? []) if (h.key && h.enabled !== false) headers[h.key] = f(h.value);
         need();
+        if (APM_KINDS.includes(d.kind)) {
+            const sel = f(d.selector!.trim()); need();
+            const base = url.replace(/\/+$/, '');
+            const now = Math.floor(Date.now() / 1000);
+            const at = d.kind === 'dynatrace' ? `${base}/api/v2/metrics/query?metricSelector=${encodeURIComponent(sel)}&resolution=1m&from=now-5m`
+                : d.kind === 'datadog' ? `${base}/api/v1/query?from=${now - 300}&to=${now}&query=${encodeURIComponent(sel)}`
+                : `${base}/controller/rest/applications/${encodeURIComponent(f(d.application!.trim()))}/metric-data?metric-path=${encodeURIComponent(sel)}&time-range-type=BEFORE_NOW&duration-in-mins=5&rollup=false&output=JSON`;
+            const res = await send({ method: 'GET', url: at, headers, missing: [] }, this.conn, this.timeoutMs);
+            if (res.status === 401 || res.status === 403) throw new Error(`HTTP ${res.status}: not allowed (check the token header and its scopes)`);
+            if (res.status >= 400) throw new Error(`HTTP ${res.status}${res.body ? `: ${res.body.slice(0, 160)}` : ''}`);
+            const v = apmValue(d.kind, res.json);
+            if (v === null) throw new Error(`No value for ${sel} in the last 5 minutes`);
+            return v;
+        }
         if (d.kind === 'jolokia') {
             const body = JSON.stringify({ type: 'read', mbean: d.mbean!.trim(), attribute: d.attribute!.trim(), ...(d.innerPath?.trim() ? { path: d.innerPath.trim() } : {}) });
             const res = await send({ method: 'POST', url, headers: { ...headers, 'Content-Type': 'application/json' }, body, missing: [] }, this.conn, this.timeoutMs);
@@ -313,6 +358,37 @@ export class Monitors {
         else { const x = readPath(res.json, d.path!); v = typeof x === 'number' ? x : typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)) ? Number(x) : null; }
         if (v === null) throw new Error(d.kind === 'prometheus' ? `No series ${d.metric}` : `No number at ${d.path}`);
         return v;
+    }
+
+    /**
+     * The run's start or end, sent as an event to the APM tools of monitors with `events` (Dynatrace events v2,
+     * Datadog events, AppDynamics custom events), so the load test shows on their timelines. A failure is an alert
+     * (a warning), never a failed run.
+     */
+    async announce(what: 'start' | 'end', o: { scenario: string; run: string; summary?: string }) {
+        const title = what === 'start' ? `Load test "${o.scenario}" started` : `Load test "${o.scenario}" finished`;
+        const text = [`Run ${o.run} from CS Test Studio.`, o.summary ?? ''].filter(Boolean).join(' ');
+        await Promise.all(this.defs.map(async (d) => {
+            if (!d.events || !APM_KINDS.includes(d.kind)) return;
+            const missing = new Set<string>();
+            const f = (x: string) => fill(x, this.values, missing);
+            try {
+                const base = f(d.url.trim()).replace(/\/+$/, '');
+                const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+                for (const h of d.headers ?? []) if (h.key && h.enabled !== false) headers[h.key] = f(h.value);
+                if (missing.size) throw new Error(`Not filled in: ${[...missing].join(', ')}`);
+                const req = d.kind === 'dynatrace'
+                    ? { url: `${base}/api/v2/events/ingest`, body: JSON.stringify({ eventType: 'CUSTOM_INFO', title, properties: { 'load.run': o.run, 'load.scenario': o.scenario, 'load.event': what, source: 'CS Test Studio', ...(o.summary ? { 'load.summary': o.summary } : {}) } }) }
+                    : d.kind === 'datadog'
+                    ? { url: `${base}/api/v1/events`, body: JSON.stringify({ title, text, alert_type: 'info', source_type_name: 'cs-test-studio', tags: ['source:cs-test-studio', `load_run:${o.run}`, `load_event:${what}`] }) }
+                    : { url: `${base}/controller/rest/applications/${encodeURIComponent(f(d.application!.trim()))}/events?severity=INFO&eventtype=CUSTOM&customeventtype=LoadTest&summary=${encodeURIComponent(`${title}. ${text}`.slice(0, 900))}`, body: undefined };
+                const res = await send({ method: 'POST', url: req.url, headers, ...(req.body !== undefined ? { body: req.body } : {}), missing: [] }, this.conn, this.timeoutMs);
+                if (res.status >= 400) throw new Error(`HTTP ${res.status}${res.body ? `: ${res.body.slice(0, 160)}` : ''}`);
+            } catch (e) {
+                const a: LoadAlert = { t: 0, level: 'warning', source: `monitor:${d.name}`, message: `The ${what} of the run could not be sent to ${d.name}: ${(e as Error).message}` };
+                this.alerts.push(a); this.ctx.onAlert?.(a);
+            }
+        }));
     }
 
     /** A monitor's level after a value: an alert when it changes (over the warning level, over the maximum, back). */

@@ -13,6 +13,25 @@ import { LoadScenario, validScenario } from './scenario';
 import { maxUsers } from './policy';
 import { regression } from './analysis';
 import type { GeneratorHealth } from './generators';
+import * as os from 'os';
+import { mergeLive } from './controller';
+import { mergeRuns } from './merge';
+import type { PathLogic as Logic } from './logic';
+
+/** Logic that users of a run share (rendezvous, queues): it needs them in one thread. */
+function sharesBetweenUsers(def: LoadScenario): boolean {
+    const uses = (l?: Logic) => !!l && /"kind":"(rendezvous|queuePut|queueTake)"/.test(JSON.stringify(l));
+    return uses(def.logic) || (def.populations ?? []).some((p) => uses(p.logic));
+}
+
+/** The worker threads a run uses on this computer (see LoadScenario.workers), and why it is one when asked for more. */
+export function workerCount(def: LoadScenario, cores = (os.availableParallelism?.() ?? os.cpus().length)): { n: number; note?: string } {
+    const asked = def.workers ?? 1;
+    const most = Math.max(1, Math.min(8, cores - 1));
+    const n = asked === 'auto' ? Math.max(1, Math.min(most, Math.ceil(maxUsers(def.policy) / 200))) : Math.max(1, Math.min(32, asked));
+    if (n > 1 && sharesBetweenUsers(def)) return { n: 1, note: 'One worker thread: the user path\'s rendezvous or queues need every user in the same thread.' };
+    return { n };
+}
 
 export interface LoadRunInfo {
     id: string;
@@ -25,6 +44,8 @@ export interface LoadRunInfo {
     maxUsers: number;
     duration: number;
     message?: string;
+    /** Worker threads of this computer that ran it (more than one). */
+    workers?: number;
     /** Finished runs: the verdict and the main numbers. */
     passed?: boolean;
     stopReason?: RunResult['stopReason'];
@@ -66,6 +87,9 @@ export class LoadRuns {
         const info: LoadRunInfo = { id, scenario: o.scenarioFile, name: o.definition.name, project: o.project, env: o.env, startedAt: new Date().toISOString(), state: 'running', maxUsers: maxUsers(o.definition.policy), duration: o.definition.policy.duration };
         const env: Record<string, string> = {};
         for (const k of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy']) if (process.env[k]) env[k] = process.env[k]!;
+        const wc = workerCount(o.definition);
+        if (wc.note) info.message = wc.note;
+        if (wc.n > 1) return this.startThreads(o, info, env, wc.n);
         const worker = new Worker(this.workerFile, { workerData: { input: o.input, network: o.network, proxyPassword: o.proxyPassword, netExtras: o.netExtras, env } });
         const handle: RunHandle = { stop: () => worker.postMessage('stop'), adjust: (factor) => worker.postMessage({ kind: 'adjust', factor }), dispose: () => { void worker.terminate(); } };
         const cur = { info, handle, definition: o.definition } as Running;
@@ -77,6 +101,63 @@ export class LoadRuns {
         });
         worker.on('error', (e) => this.finish(cur, undefined, e.message));
         worker.on('exit', () => { if (this.active.get(id) === cur) this.finish(cur, undefined, 'The load test stopped unexpectedly.'); });
+        return info;
+    }
+
+    /**
+     * A run in several worker threads of this computer: each runs its part of the users (as a load generator of a
+     * distributed run does), so more users fit than one event loop serves. The first thread polls the server
+     * monitors and sends the alerts; live numbers are merged (percentiles exactly, from the threads' histograms),
+     * the result is the parts merged exactly. A part that stops the run early (an error rate, a critical alert)
+     * stops the others.
+     */
+    private startThreads(o: Parameters<LoadRuns['start']>[0], info: LoadRunInfo, env: Record<string, string>, n: number): LoadRunInfo {
+        const id = info.id;
+        info.workers = n;
+        const workers = Array.from({ length: n }, (_x, i) => new Worker(this.workerFile, { workerData: {
+            input: { ...o.input, part: { index: i, of: n }, ...(i > 0 ? { serverMonitors: false, alertHook: false } : {}) },
+            network: o.network, proxyPassword: o.proxyPassword, netExtras: o.netExtras, env } }));
+        const live: Array<Snapshot | undefined> = workers.map(() => undefined);
+        const results: Array<RunResult | undefined> = workers.map(() => undefined);
+        let failed: string | undefined;
+        const all = (m: unknown) => { for (const w of workers) w.postMessage(m); };
+        const handle: RunHandle = { stop: () => all('stop'), adjust: (factor) => all({ kind: 'adjust', factor }), dispose: () => { for (const w of workers) void w.terminate(); } };
+        const cur = { info, handle, definition: o.definition } as Running;
+        this.active.set(id, cur);
+        const settle = () => {
+            if (failed) { handle.stop(); this.finish(cur, undefined, failed); return; }
+            if (results.some((r) => !r)) return;
+            try {
+                const parts = results.map((r) => ({ ...info, state: 'finished' as const, definition: o.definition, result: r! }));
+                const merged = mergeRuns(parts as unknown as Parameters<typeof mergeRuns>[0]);
+                const r = merged.result as RunResult;
+                // The run's own reason to stop (a part that ended it early), not "completed" from the others.
+                const early = results.find((x) => x!.stopReason !== 'completed');
+                if (early) r.stopReason = early.stopReason;
+                // The parts are this computer's threads here (not load generators).
+                if (r.overload) r.overload = r.overload.replace(/\bPart (\d+):/g, 'Thread $1:');
+                this.finish(cur, r);
+            } catch (e) { this.finish(cur, undefined, `The threads' results could not be merged: ${(e as Error).message}`); }
+        };
+        workers.forEach((w, i) => {
+            w.on('message', (m: { kind: string; snapshot?: Snapshot; result?: RunResult; message?: string }) => {
+                if (m.kind === 'second' && m.snapshot) {
+                    live[i] = m.snapshot;
+                    const parts = live.map((s, k) => ({ name: `thread ${k + 1}`, s: s! })).filter((x) => x.s);
+                    const merged = mergeLive(parts, `${n} worker threads`);
+                    if (merged) { cur.live = merged; cur.info.state = merged.state === 'stopping' ? 'stopping' : cur.info.state === 'stopping' ? 'stopping' : 'running'; }
+                }
+                if (m.kind === 'done' && m.result) {
+                    results[i] = m.result;
+                    // A part ended the run early: the others stop too.
+                    if (m.result.stopReason !== 'completed' && m.result.stopReason !== 'stopped') handle.stop();
+                    settle();
+                }
+                if (m.kind === 'error') { failed = `Worker thread ${i + 1}: ${m.message}`; settle(); }
+            });
+            w.on('error', (e) => { failed = `Worker thread ${i + 1}: ${e.message}`; settle(); });
+            w.on('exit', () => { if (this.active.get(id) === cur && !results[i] && !failed) { failed = `Worker thread ${i + 1} stopped unexpectedly.`; settle(); } });
+        });
         return info;
     }
 
