@@ -165,13 +165,13 @@ export class LoadRuns {
      * A run on load generators (each runs its part of the users; see controller.ts): the live numbers are theirs
      * added up, the result their parts merged.
      */
-    startDistributed(o: { scenarioFile: string; project: string; env: string; definition: LoadScenario; run: (cb: { live: (s: Snapshot) => void; done: (r?: RunResult, message?: string) => void }) => RunHandle }): LoadRunInfo {
+    startDistributed(o: { scenarioFile: string; project: string; env: string; definition: LoadScenario; run: (cb: { live: (s: Snapshot) => void; done: (r?: RunResult, message?: string) => void; note: (m: string) => void }) => RunHandle }): LoadRunInfo {
         this.canStart(o.scenarioFile, o.definition.name);
         const id = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + Math.random().toString(36).slice(2, 8);
         const info: LoadRunInfo = { id, scenario: o.scenarioFile, name: o.definition.name, project: o.project, env: o.env, startedAt: new Date().toISOString(), state: 'running', maxUsers: maxUsers(o.definition.policy), duration: o.definition.policy.duration };
         const cur = { info, definition: o.definition } as Running;
         this.active.set(id, cur);
-        cur.handle = o.run({ live: (s) => { cur.live = s; if (cur.info.state === 'running' && s.state === 'stopping') cur.info.state = 'stopping'; }, done: (r, m) => this.finish(cur, r, m) });
+        cur.handle = o.run({ live: (s) => { cur.live = s; if (cur.info.state === 'running' && s.state === 'stopping') cur.info.state = 'stopping'; }, done: (r, m) => this.finish(cur, r, m), note: (m) => { cur.info.message = m || undefined; } });
         return info;
     }
 

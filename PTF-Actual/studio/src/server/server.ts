@@ -78,16 +78,20 @@ import { requestHistory } from '../api/requestHistory';
 import { snippet, SNIPPET_LANGS, type SnippetLang } from '../api/snippets';
 import { exportReport } from '../api/collectionExport';
 import { CollectionRunner, compareRuns, runnerJUnit, runnerReport, type RunnerJob } from '../api/runner';
+import { scenarioFromCollection } from '../load/fromSpec';
+import { runProvisioned } from '../load/provision';
+import { PHASES_INSTRUCTIONS, phasesStory, runPhases } from '../load/phases';
 import { collectionRel, fileVersion, listCollections, readCollection, staleSave, takeSaveMeta, writeCollection } from '../api/store';
 import { allRequests } from '../api/model';
 import { LoadRuns, LoadRunDetail, LoadRunInfo, junit } from '../load/runs';
 import { mergeRuns } from '../load/merge';
 import { correlateMonitors, overlay, rangeStats, regression, steadyRange } from '../load/analysis';
-import { findRunResults, listTeamRuns, publishRun, readTeamRun } from '../load/teamStore';
+import { findRunResults } from '../load/teamStore';
+import { teamStore } from '../load/resultsServer';
 import { runDistributed } from '../load/controller';
 import { programsInRepoConfig } from '../git/repoConfig';
 import { cloneRepo, openStudio, recentRepos, rememberRepo, repoTop } from '../git/workspaces';
-import { LoadScheduler } from '../load/schedule';
+import { backgroundScheduler, LoadScheduler } from '../load/schedule';
 import { loadPipeline } from '../load/pipeline';
 import { runInsights } from '../load/insights';
 import { BugInfo, planBugActions, stateCategories } from '../quality/bugLifecycle';
@@ -3967,7 +3971,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (b.port !== undefined) patch.port = Number(b.port);
         if (typeof b.loadTeamFolder === 'string') {
             const f = b.loadTeamFolder.trim();
-            if (f && !(fs.existsSync(f) && fs.statSync(f).isDirectory())) throw new BadRequest(`The folder ${f} cannot be reached from this computer.`);
+            if (f && !/^https?:\/\//i.test(f) && !(fs.existsSync(f) && fs.statSync(f).isDirectory())) throw new BadRequest(`The folder ${f} cannot be reached from this computer.`);
             patch.loadTeamFolder = f;
         }
         const next = settings.update(patch);
@@ -4924,6 +4928,38 @@ export function createServer(opts: ServerOptions): StudioServer {
         log('load.scenario.save', `Saved the load scenario ${sc.name}`, { file });
         return { file, version: fileVersion(path.join(opts.repoRoot, file)) };
     });
+    /**
+     * A load scenario in one step from an API description (OpenAPI, from its text or its address): the operations
+     * saved as an API collection, and a scenario that runs them (reads by default; writes when asked). Nothing is
+     * written over: an existing collection or scenario of that name is refused.
+     */
+    app.post('/api/load/from-openapi', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        let text = typeof b.text === 'string' ? b.text : '';
+        if (!text.trim() && typeof b.url === 'string' && b.url.trim()) {
+            const u = b.url.trim();
+            if (!/^https?:\/\//i.test(u)) throw new BadRequest('The address starts with http:// or https://.');
+            const res = await send({ method: 'GET', url: u, headers: { Accept: 'application/json, text/yaml, */*' }, missing: [] }, netConnection(), 30_000);
+            if (res.status >= 400) throw new BadRequest(`${u} answered ${res.status} ${res.statusText}.`);
+            text = res.body;
+        }
+        if (!text.trim()) throw new BadRequest('Give the OpenAPI description (its text or its address).');
+        let imported: ReturnType<typeof importOpenApi>;
+        try { imported = importOpenApi(str(text, 'text', { max: 20 * 1024 * 1024 })); } catch (e) { throw new BadRequest((e as Error).message); }
+        const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 200) : imported.collection.name;
+        const collection = { ...imported.collection, name };
+        const collectionFile = collectionRel(project, name);
+        const scenarioFile = `test/${project}/load/${slug(name)}.load.json`;
+        for (const f of [collectionFile, scenarioFile]) if (fs.existsSync(path.join(opts.repoRoot, f))) throw new BadRequest(`${f} already exists. Choose another name.`);
+        const { scenario, report } = scenarioFromCollection(collection, collectionFile, name, { writes: b.writes === true });
+        if (!report.included.length) throw new BadRequest(`No operation could be load-tested as it is: ${report.skipped.slice(0, 5).map((x) => `${x.method} ${x.name} (${x.why})`).join('; ')}.`);
+        try { writeCollection(opts.repoRoot, project, collection, collectionFile); } catch (e) { throw new BadRequest((e as Error).message); }
+        fs.mkdirSync(path.dirname(path.join(opts.repoRoot, scenarioFile)), { recursive: true });
+        fs.writeFileSync(path.join(opts.repoRoot, scenarioFile), JSON.stringify(validScenario(scenario), null, 2) + '\n');
+        log('load.scenario.save', `Made the load scenario ${name} from an OpenAPI description`, { file: scenarioFile });
+        return { collection: collectionFile, scenario: scenarioFile, report, warnings: imported.report.warnings };
+    });
     // Reusable service levels: test/<project>/load/sla/<name>.sla.json.
     app.get('/api/load/sla-profiles', async (req) => {
         const project = apiProject((req.query as Record<string, unknown>).project);
@@ -5005,7 +5041,11 @@ export function createServer(opts: ServerOptions): StudioServer {
         try {
             // Load generators: each runs its part of the users; this Studio controls them and adds their numbers up.
             const gens = o.local ? [] : x.sc.generators ?? [];
-            info = gens.length
+            const prov = o.local ? undefined : x.sc.provision;
+            info = prov
+                ? loadRuns.startDistributed({ scenarioFile: file, project: x.project, env: x.environment, definition: x.sc,
+                    run: (cb) => runProvisioned(prov, { scenarioFile: file, project: x.project, env: x.environment, definition: x.sc, input: x.input, values: x.input.values, conn: netConnection() }, cb) })
+                : gens.length
                 ? loadRuns.startDistributed({ scenarioFile: file, project: x.project, env: x.environment, definition: x.sc,
                     run: (cb) => runDistributed({ generators: gens, scenarioFile: file, project: x.project, env: x.environment, definition: x.sc, input: x.input, values: x.input.values, conn: netConnection() }, cb) })
                 : loadRuns.start({ scenarioFile: file, project: x.project, env: x.environment, definition: x.sc, input: x.input, ...workerNet() });
@@ -5021,7 +5061,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     const loadScheduler = new LoadScheduler(path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'load-schedules.json'), async (file, env) => (await startLoadRun(file, env, { by: '(scheduled)' })).id);
     loadScheduler.begin(Number(process.env.CS_STUDIO_LOAD_TICK_MS) || 30_000);
     app.addHook('onClose', async () => loadScheduler.end());
-    app.get('/api/load/schedules', async () => ({ schedules: loadScheduler.list() }));
+    app.get('/api/load/schedules', async () => { const bg = backgroundScheduler(path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'load-schedules.json')); return { schedules: loadScheduler.list(), ...(bg ? { background: bg } : {}) }; });
     app.put('/api/load/schedules', async (req) => {
         const b = body(req) as Record<string, unknown>;
         if (typeof b.file === 'string' && !fs.existsSync(path.join(opts.repoRoot, b.file))) throw new BadRequest(`${b.file} does not exist.`);
@@ -5115,6 +5155,28 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!d?.result) throw new BadRequest('No results for this run.');
         return runInsights(d.result);
     });
+    /**
+     * The run's phases, interval by interval (ramp-up, steady, slowing down, saturated, error burst, recovered), and
+     * its story: worded by Copilot when it is ready and asked for (copilot: true), else from the phases themselves.
+     */
+    app.post('/api/load/runs/:id/analysis', async (req) => {
+        const d = loadRuns.get(str((req.params as { id: string }).id, 'id', { max: 80 }));
+        if (!d?.result) throw new BadRequest('No results for this run.');
+        const phases = runPhases(d.result);
+        const ins = runInsights(d.result);
+        const rules = phasesStory(phases);
+        if (body(req).copilot !== true) return { phases, story: rules, by: 'rules' };
+        const facts = {
+            scenario: d.name, environment: d.env, users: d.maxUsers, durationS: d.duration, passed: d.result.passed, stopReason: d.result.stopReason,
+            total: d.result.total, phases, findings: ins.insights.slice(0, 15),
+            slowest: [...d.result.transactions].sort((a, b) => b.p95 - a.p95).slice(0, 5).map((t) => ({ name: t.name, p95: t.p95, errorRate: t.errorRate, topError: t.topErrors[0]?.message })),
+        };
+        try {
+            const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Load run analysis: ${d.name}`, instructions: PHASES_INSTRUCTIONS, message: JSON.stringify(facts, null, 1), timeoutMs: 120_000 });
+            if (r.answer.trim()) return { phases, story: r.answer.trim(), by: 'copilot', ...(r.model ? { model: r.model } : {}) };
+            return { phases, story: rules, by: 'rules', note: `Copilot did not answer${r.error ? `: ${r.error}` : ''}; the phases are told from the numbers.` };
+        } catch (e) { return { phases, story: rules, by: 'rules', note: `Copilot is not available (${(e as Error).message}); the phases are told from the numbers.` }; }
+    });
     app.post('/api/load/runs/:id/baseline', async (req) => {
         const id = str((req.params as { id: string }).id, 'id', { max: 80 });
         try { loadRuns.setBaseline(id, body(req).on !== false); } catch (e) { throw new BadRequest((e as Error).message); }
@@ -5145,11 +5207,13 @@ export function createServer(opts: ServerOptions): StudioServer {
     });
     // Team results: the shared folder (Settings) with everyone's runs; Azure DevOps pipeline results imported.
     const teamFolder = () => settings?.get().loadTeamFolder;
+    /** The team results: a folder, or a results server (its token: the Studio secret LOAD_TEAM_TOKEN, or CS_RESULTS_TOKEN). */
+    const team = () => { const w = teamFolder(); return w ? teamStore(w, /^https?:/i.test(w) ? (studioSecret('LOAD_TEAM_TOKEN') ?? process.env.CS_RESULTS_TOKEN) : undefined) : null; };
     app.get('/api/load/team', async (req) => {
         const q = req.query as Record<string, string>;
         const folder = teamFolder();
         if (!folder) return { folder: null, runs: [] };
-        try { return { folder, runs: listTeamRuns(folder, { ...(q.project ? { project: apiProject(q.project) } : {}), ...(q.scenario ? { scenario: str(q.scenario, 'scenario', { max: 300 }) } : {}), limit: 500 }) }; }
+        try { return { folder, runs: await team()!.list({ ...(q.project ? { project: apiProject(q.project) } : {}), ...(q.scenario ? { scenario: str(q.scenario, 'scenario', { max: 300 }) } : {}), limit: 500 }) }; }
         catch (e) { return { folder, runs: [], error: (e as Error).message }; }
     });
     app.post('/api/load/runs/:id/share', async (req) => {
@@ -5157,13 +5221,13 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!d) throw new BadRequest('No such run.');
         const folder = teamFolder();
         if (!folder) throw new BadRequest('Set the team results folder first (Settings › Team results).');
-        try { const t = publishRun(folder, d, { ...(opts.userName ? { user: opts.userName } : {}) }); log('load.share', `Shared the load run ${d.name} with the team`, { id: d.id, file: t.file }); return t; }
+        try { const t = await team()!.publish(d, { ...(opts.userName ? { user: opts.userName } : {}) }); log('load.share', `Shared the load run ${d.name} with the team`, { id: d.id, file: t.file }); return t; }
         catch (e) { throw new BadRequest((e as Error).message); }
     });
     app.post('/api/load/team/open', async (req) => {
         const folder = teamFolder();
         if (!folder) throw new BadRequest('No team results folder.');
-        try { const info = loadRuns.importRun({ ...readTeamRun(folder, str(body(req).file, 'file', { max: 400 })), message: 'From the team results.' } as LoadRunDetail); return info; }
+        try { const info = loadRuns.importRun({ ...(await team()!.read(str(body(req).file, 'file', { max: 400 }))), message: 'From the team results.' } as LoadRunDetail); return info; }
         catch (e) { throw new BadRequest((e as Error).message); }
     });
     app.post('/api/load/team/ado-import', async (req) => {
@@ -5181,7 +5245,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 const info = loadRuns.importRun({ ...d, message: `From pipeline run ${run.number ?? id} (${a.name}).` } as LoadRunDetail);
                 imported.push(info);
                 const folder = teamFolder();
-                if (folder && b.share !== 'false') { try { shared.push(publishRun(folder, { ...loadRuns.get(info.id)!, id: `ado-${id}-${info.id}` }, { user: 'pipeline', machine: 'Azure DevOps', pipeline: `${run.pipeline?.name ?? ''} #${run.number ?? id}`.trim() }).file); } catch { /* the folder is optional */ } }
+                if (folder && b.share !== 'false') { try { shared.push((await team()!.publish({ ...loadRuns.get(info.id)!, id: `ado-${id}-${info.id}` }, { user: 'pipeline', machine: 'Azure DevOps', pipeline: `${run.pipeline?.name ?? ''} #${run.number ?? id}`.trim() })).file); } catch { /* the folder is optional */ } }
             }
         }
         if (!imported.length) throw new BadRequest('No load-test results (cs-test-studio load … --json) were found in the artifacts.');

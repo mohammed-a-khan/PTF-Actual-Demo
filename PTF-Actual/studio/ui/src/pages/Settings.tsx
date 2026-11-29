@@ -182,9 +182,9 @@ export function Settings() {
                 </Card>
                 <Card title="Team results" size="small">
                     <Form layout="vertical">
-                        <Form.Item label="Shared folder for load-test results" htmlFor="cs-settings-team" style={{ marginBottom: 0 }}
-                            tooltip="A network share or synced folder the team can reach (e.g. \\files\perf-results). Runs you share, and results imported from pipelines, go there; everyone sees the same history and trends.">
-                            <Input id="cs-settings-team" className="mono" defaultValue={s.loadTeamFolder ?? ''} key={`${s.loadTeamFolder ?? ''}-${rev}`} placeholder="\\files\perf-results" allowClear count={{ show: (o) => o.count > 400, max: 500 }}
+                        <Form.Item label="Shared load-test results: a folder or a results server" htmlFor="cs-settings-team" style={{ marginBottom: 0 }}
+                            tooltip="A network share or synced folder the team can reach (e.g. \\files\perf-results), or the address of the team's results server (cs-test-studio results-server, e.g. https://perf-results.example.com:4730; its token: the Studio secret LOAD_TEAM_TOKEN). Runs you share, and results imported from pipelines, go there; everyone sees the same history and trends.">
+                            <Input id="cs-settings-team" className="mono" defaultValue={s.loadTeamFolder ?? ''} key={`${s.loadTeamFolder ?? ''}-${rev}`} placeholder="\\files\perf-results  or  https://perf-results:4730" allowClear count={{ show: (o) => o.count > 400, max: 500 }}
                                 onPressEnter={(e) => (e.target as HTMLInputElement).blur()}
                                 onBlur={(e) => {
                                     const raw = e.target.value, v = raw.trim();

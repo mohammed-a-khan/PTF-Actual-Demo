@@ -7,7 +7,7 @@ import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
 import { RobotOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
-import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef } from '../api';
+import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
@@ -168,7 +168,7 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
     const setSla = (i: number, s: LoadSla) => set({ slas: sc.slas.map((x, j) => (j === i ? s : x)) });
     const [tab, setTab] = useRouteTab('perf-scenario', 'path', ['path', 'load', 'sla', 'monitors', 'advanced'], routeBase);
     const tag = (n: number | string | undefined, color?: string) => (n ? <Tag bordered={false} color={color} style={{ marginInlineStart: 4 }}>{n}</Tag> : null);
-    const advancedCount = [sc.iterationsPerUser, sc.workers, sc.wan, sc.generators?.length, sc.apm].filter(Boolean).length;
+    const advancedCount = [sc.iterationsPerUser, sc.workers, sc.wan, sc.provision, sc.generators?.length, sc.apm].filter(Boolean).length;
     const policyErr = validPolicy(sc.policy);
     const userPath = (
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
@@ -309,8 +309,47 @@ function GeneratorsEditor({ sc, set }: { sc: LoadScenarioDef; set: (p: Partial<L
     const list = sc.generators ?? [];
     const put = (next: LoadGeneratorDef[]) => set({ generators: next.length ? next : undefined });
     const upd = (i: number, p: Partial<LoadGeneratorDef>) => put(list.map((g, j) => (j === i ? { ...g, ...p } : g)));
+    const mode = sc.provision ? 'demand' : list.length ? 'fixed' : 'local';
+    const pv = sc.provision;
+    const setPv = (x: Partial<LoadProvisionDef>) => set({ provision: { ...(pv as LoadProvisionDef), ...x } });
+    const fld = (span: number, label: string, el: React.ReactNode, tip?: string) => <Col xs={24} md={span}><Form.Item label={label} tooltip={tip}>{el}</Form.Item></Col>;
     return (
         <Space direction="vertical" style={{ width: '100%' }}>
+            <Segmented size="small" value={mode} aria-label="Where the load comes from" onChange={(v) => {
+                if (v === 'local') set({ generators: undefined, provision: undefined });
+                if (v === 'fixed') set({ provision: undefined, generators: list.length ? list : [{ name: 'gen-1', url: '', token: '{env:LOADGEN_TOKEN}' }] });
+                if (v === 'demand') set({ generators: undefined, provision: pv ?? { provider: 'docker', count: 2, image: 'cs-load-agent:latest' } });
+            }} options={[{ value: 'local', label: 'This computer' }, { value: 'fixed', label: 'Load generators running' }, { value: 'demand', label: 'Made for each run (Docker / Kubernetes)' }]} />
+            {pv && <Form layout="vertical" size="small" className="ap-form">
+                <Typography.Text type="secondary" className="ap-note">For each run, {pv.count} load generator{pv.count === 1 ? ' is' : 's are'} made from the load-agent image (docker/load-agent), checked, given the {maxUsersOf(sc)} users to share, and removed when the run ends (also when it fails or is stopped). Each run has its own token, never saved.</Typography.Text>
+                <Row gutter={8}>
+                    {fld(6, 'Provider', <Select value={pv.provider} onChange={(v) => setPv(v === 'kubernetes' ? { provider: v, namespace: pv.namespace ?? 'default', token: pv.token ?? '{env:KUBE_TOKEN}', serviceType: pv.serviceType ?? 'NodePort' } : { provider: v })} options={[{ value: 'docker', label: 'Docker Engine' }, { value: 'kubernetes', label: 'Kubernetes' }]} aria-label="Provider" />)}
+                    {fld(4, 'How many', <InputNumber min={1} max={50} value={pv.count} onChange={(v) => v && setPv({ count: v })} aria-label="Generators" />)}
+                    {fld(9, 'Image', <Input className="mono" value={pv.image} onChange={(e) => setPv({ image: e.target.value })} placeholder="myregistry.azurecr.io/cs-load-agent:1.4" aria-label="Agent image" />, 'The load-agent image built from docker/load-agent (with the Playwright base image for browser users)')}
+                    {fld(5, 'Zone', <Input value={pv.zone ?? ''} onChange={(e) => setPv({ zone: e.target.value || undefined })} placeholder="eu-west" aria-label="Zone" />)}
+                </Row>
+                {pv.provider === 'docker' ? <Row gutter={8}>
+                    {fld(8, 'Docker Engine', <Input className="mono" value={pv.host ?? ''} onChange={(e) => setPv({ host: e.target.value || undefined })} placeholder="unix:///var/run/docker.sock" aria-label="Docker Engine" />, 'This computer\'s Engine (default), or another\'s: tcp://host:2376 with its TLS files')}
+                    {fld(6, 'Reached at', <Input className="mono" value={pv.publicHost ?? ''} onChange={(e) => setPv({ publicHost: e.target.value || undefined })} placeholder="the Engine's host" aria-label="Reached at" />, 'The address this Studio reaches the generators at (default: the Engine\'s host; 127.0.0.1 for this computer)')}
+                    {fld(5, 'CPUs each', <Input value={pv.cpu ?? ''} onChange={(e) => setPv({ cpu: e.target.value || undefined })} placeholder="no limit" aria-label="CPUs" />)}
+                    {fld(5, 'Memory each', <Input value={pv.memory ?? ''} onChange={(e) => setPv({ memory: e.target.value || undefined })} placeholder="4Gi" aria-label="Memory" />)}
+                    {(pv.host ?? '').startsWith('tcp://') && <>
+                        {fld(8, 'CA file', <Input className="mono" value={pv.tlsCa ?? ''} onChange={(e) => setPv({ tlsCa: e.target.value || undefined })} placeholder="{env:DOCKER_CERT_PATH}/ca.pem" aria-label="TLS CA" />)}
+                        {fld(8, 'Client certificate', <Input className="mono" value={pv.tlsCert ?? ''} onChange={(e) => setPv({ tlsCert: e.target.value || undefined })} placeholder="{env:DOCKER_CERT_PATH}/cert.pem" aria-label="TLS certificate" />)}
+                        {fld(8, 'Client key', <Input className="mono" value={pv.tlsKey ?? ''} onChange={(e) => setPv({ tlsKey: e.target.value || undefined })} placeholder="{env:DOCKER_CERT_PATH}/key.pem" aria-label="TLS key" />)}
+                    </>}
+                </Row> : <Row gutter={8}>
+                    {fld(9, 'API server', <Input className="mono" value={pv.apiServer ?? ''} onChange={(e) => setPv({ apiServer: e.target.value || undefined })} placeholder="https://aks-perf.hcp.westeurope.azmk8s.io:443" aria-label="Kubernetes API server" />)}
+                    {fld(7, 'Token', <Input className="mono" value={pv.token ?? ''} onChange={(e) => setPv({ token: e.target.value || undefined })} placeholder="{env:KUBE_TOKEN}" aria-label="Kubernetes token" status={pv.token && !/\{(env|config):[^}]+\}/.test(pv.token) ? 'error' : undefined} />, 'A service account token that may manage pods, services and secrets in the namespace, as {env:NAME} or {config:KEY}')}
+                    {fld(4, 'Namespace', <Input value={pv.namespace ?? ''} onChange={(e) => setPv({ namespace: e.target.value || undefined })} placeholder="default" aria-label="Namespace" />)}
+                    {fld(4, 'CA file', <Input className="mono" value={pv.caFile ?? ''} onChange={(e) => setPv({ caFile: e.target.value || undefined })} placeholder="ca.crt" aria-label="Cluster CA" />)}
+                    {fld(6, 'Reached through', <Select value={pv.serviceType ?? 'NodePort'} onChange={(v) => setPv({ serviceType: v })} options={[{ value: 'NodePort', label: 'A node port' }, { value: 'LoadBalancer', label: 'A load balancer' }]} aria-label="Service type" />)}
+                    {(pv.serviceType ?? 'NodePort') === 'NodePort' && fld(6, "A node's address", <Input className="mono" value={pv.publicHost ?? ''} onChange={(e) => setPv({ publicHost: e.target.value || undefined })} placeholder="10.20.0.4" aria-label="Node address" />)}
+                    {fld(6, 'CPU each', <Input value={pv.cpu ?? ''} onChange={(e) => setPv({ cpu: e.target.value || undefined })} placeholder="2" aria-label="CPU" />)}
+                    {fld(6, 'Memory each', <Input value={pv.memory ?? ''} onChange={(e) => setPv({ memory: e.target.value || undefined })} placeholder="4Gi" aria-label="Memory" />)}
+                </Row>}
+            </Form>}
+            {mode !== 'demand' && <>
             <SectionTitle help="Load generators (cs-test-studio agent, or its Docker image) spread a large test over several computers or zones; they start together and this Studio adds their numbers up."
                 extra={<Button size="small" icon={<PlusOutlined />} disabled={list.length >= 50} onClick={() => put([...list, { name: `gen-${list.length + 1}`, url: '', token: '{env:LOADGEN_TOKEN}' }])}>Add a load generator</Button>}>Where the load comes from</SectionTitle>
             <Typography.Text type="secondary" className="ap-note">{list.length ? `The ${maxUsersOf(sc)} user${maxUsersOf(sc) === 1 ? '' : 's'} ${maxUsersOf(sc) === 1 ? 'is' : 'are'} shared out among ${list.length} generator${list.length === 1 ? '' : 's'}.` : 'This computer runs the users.'}</Typography.Text>
@@ -325,6 +364,7 @@ function GeneratorsEditor({ sc, set }: { sc: LoadScenarioDef; set: (p: Partial<L
                     </Row>
                 ))}
             </Form>}
+            </>}
         </Space>
     );
 }
@@ -353,7 +393,8 @@ function ScheduleButton({ file, env }: { file: string; env?: string }) {
     const [open, setOpen] = React.useState(false);
     const [list, setList] = React.useState<LoadScheduleDef[]>([]);
     const [draft, setDraft] = React.useState<Partial<LoadScheduleDef>>({ kind: 'daily', at: '02:00', days: [1, 2, 3, 4, 5] });
-    const reload = React.useCallback(() => api.loadSchedules().then((r) => setList(r.schedules.filter((s) => s.file === file)), () => undefined), [file]);
+    const [background, setBackground] = React.useState<{ pid: number; since: string } | null>(null);
+    const reload = React.useCallback(() => api.loadSchedules().then((r) => { setList(r.schedules.filter((s) => s.file === file)); setBackground(r.background ?? null); }, () => undefined), [file]);
     React.useEffect(() => { void reload(); }, [reload]);
     const once = useInFlight();
     const add = () => once.run('add', async () => {
@@ -365,8 +406,11 @@ function ScheduleButton({ file, env }: { file: string; env?: string }) {
         <>
             <Button size="small" onClick={() => setOpen(true)}>{list.length ? `Scheduled (${list.length})` : 'Schedule'}</Button>
             <Modal open={open} title="Run this scenario on a schedule" footer={null} onCancel={() => setOpen(false)} width={620}>
+                <Alert type={background ? 'success' : 'info'} showIcon style={{ marginBottom: 12 }} message={background
+                    ? `The background scheduler runs these (since ${new Date(background.since).toLocaleString()}): they run even with the Studio closed.`
+                    : <>They run while the Studio is open. To run them with the Studio closed, start <Typography.Text code>cs-test-studio load-scheduler</Typography.Text> at log-in or as a service.</>} />
                 <Space direction="vertical" style={{ width: '100%' }}>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>Runs while the Studio is open on this computer (this computer's time{env ? `, environment ${env}` : ''}). For nightly runs without anyone's computer, use the load-test pipeline.</Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>Times are this computer's{env ? `, environment ${env}` : ''}. For nightly runs on no one's computer, use the load-test pipeline.</Typography.Text>
                     {list.map((s) => (
                         <div key={s.id} className="check-row">
                             <Tag color={s.enabled ? 'blue' : 'default'}>{when(s)}</Tag>
@@ -450,6 +494,34 @@ function InsightsPanel({ d }: { d: LoadRunDetailDef }) {
                 {x.insights.map((i, k) => <div key={k} style={{ fontSize: 12.5 }}><Tag color={i.severity === 'critical' ? 'red' : i.severity === 'warning' ? 'orange' : 'default'}>{i.kind}</Tag><b>{i.title}</b> — {i.detail}</div>)}
                 <Button size="small" onClick={ask}>Ask the assistant about this run</Button>
             </Space>} />
+    );
+}
+
+const PHASE_COLOR: Record<string, string> = { 'ramp-up': '#8c8c8c', 'ramp-down': '#bfbfbf', steady: '#52c41a', 'slowing down': '#fa8c16', saturated: '#cf1322', 'error burst': '#a8071a', recovered: '#1677ff' };
+/** The run's phases on a band (ramp-up, steady, slowing down, saturated, error burst, recovered) and its story, worded by Copilot on request. */
+function PhasesPanel({ d }: { d: LoadRunDetailDef }) {
+    const { message } = App.useApp();
+    const [x, setX] = React.useState<Awaited<ReturnType<typeof api.loadPhases>> | null>(null);
+    const [busy, setBusy] = React.useState(false);
+    React.useEffect(() => { void api.loadPhases(d.id).then(setX, () => setX(null)); }, [d.id]);
+    if (!x?.phases.length) return null;
+    const t0 = x.phases[0].from, span = Math.max(1, x.phases[x.phases.length - 1].to - t0);
+    const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    return (
+        <div data-testid="run-phases">
+            <Typography.Text strong>Phases of the run</Typography.Text>
+            <div style={{ display: 'flex', height: 22, borderRadius: 4, overflow: 'hidden', margin: '6px 0' }} role="list" aria-label="Phases of the run">
+                {x.phases.map((p, k) => <Tooltip key={k} title={<>{mmss(p.from)}–{mmss(p.to)} <b>{p.label}</b>: {p.why}</>}>
+                    <div role="listitem" aria-label={`${mmss(p.from)} to ${mmss(p.to)}: ${p.label}`} style={{ width: `${(100 * (p.to - p.from)) / span}%`, background: PHASE_COLOR[p.label] ?? '#8c8c8c', color: '#fff', fontSize: 11, lineHeight: '22px', textAlign: 'center', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', borderRight: '1px solid var(--panel-bg, #fff)' }}>{p.label}</div>
+                </Tooltip>)}
+            </div>
+            <Typography.Paragraph style={{ fontSize: 12.5, marginBottom: 4 }}>{x.story}</Typography.Paragraph>
+            <Space size={8} wrap>
+                <Tag bordered={false}>{x.by === 'copilot' ? `Worded by Copilot${x.model ? ` (${x.model})` : ''}, from the run's numbers` : 'From the run\'s numbers (rules)'}</Tag>
+                {x.note && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{x.note}</Typography.Text>}
+                {x.by !== 'copilot' && <Button size="small" icon={<RobotOutlined />} loading={busy} onClick={async () => { setBusy(true); try { setX(await api.loadPhases(d.id, true)); } catch (e) { message.error(errText(e)); } finally { setBusy(false); } }}>Copilot's account of the run</Button>}
+            </Space>
+        </div>
     );
 }
 
@@ -1094,6 +1166,7 @@ function RunView({ id, runs, onChanged }: { id: string; runs: LoadRunInfoDef[]; 
                             <Space direction="vertical">{d.result.slas.map((x, i) => <span key={i}>{!x.pass ? <CloseCircleFilled style={{ color: '#cf1322' }} /> : x.level === 'warning' ? <CheckCircleFilled style={{ color: '#d48806' }} /> : <CheckCircleFilled style={{ color: '#389e0d' }} />} <b>{x.name}</b>{x.sla.per === 'interval' ? ' (every interval)' : ''}: {x.details.join(', ')}{x.level === 'warning' ? ' — warning' : ''}</span>)}</Space>
                         </div>}
                         <InsightsPanel d={d} />
+                    <PhasesPanel d={d} />
                     </Space> }] : []),
                     { key: 'charts', label: 'Charts', children: <Space direction="vertical" size={14} style={{ width: '100%' }}>
                         {tl.length <= 1 && <Typography.Text type="secondary">{live ? 'The charts start after a couple of seconds…' : 'The run was too short for charts.'}</Typography.Text>}
@@ -1282,6 +1355,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [form, setForm] = React.useState<{ name: string; kind: 'api' | 'browser'; coll?: string; bpath?: string }>({ name: '', kind: 'api' });
     const [bpath, setBpath] = React.useState<BrowserPathDef | null>(null);
     const [importing, setImporting] = React.useState(false);
+    const [fromSpec, setFromSpec] = React.useState<{ text: string; url: string; name: string; writes: boolean; busy?: boolean } | null>(null);
     const [importText, setImportText] = React.useState('');
     // Addresses: #/perf/<scenario file>, #/perf-runs/<run id>, #/perf-trends/<scenario file>
     const runId = mode === 'runs' && here ? route[1] : undefined;
@@ -1459,6 +1533,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!collections.length && !paths.length} onClick={() => { setForm({ name: '', kind: collections.length ? 'api' : 'browser', coll: collections[0]?.file, bpath: paths[0]?.file }); setFormTouched(false); setCreating(true); }}>New scenario</Button>
                         </Tooltip>
                         <Tooltip title="Record what an app, a browser or the BDD tests send, as a user path"><Button size="small" disabled={!project} onClick={() => setRecording(true)}>Record</Button></Tooltip>
+                        <Tooltip title="An OpenAPI description (its text or its address) becomes an API collection and a load scenario that runs its operations"><Button size="small" icon={<ImportOutlined />} disabled={!project} onClick={() => setFromSpec({ text: '', url: '', name: '', writes: false })}>From OpenAPI</Button></Tooltip>
                         <Tooltip title="Recorded browser scenarios (for example the performance app's scenarios.json) become browser paths"><Button size="small" icon={<ImportOutlined />} disabled={!project} onClick={() => { setImportText(''); setImporting(true); }}>Import recorded</Button></Tooltip>
                     </div>}
                 </div>
@@ -1520,6 +1595,30 @@ export function Performance({ mode }: { mode: PerfMode }) {
                 {formUserProblem && <Typography.Text type="danger" style={{ fontSize: 12 }}>{formUserProblem}</Typography.Text>}
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>{form.kind === 'api' ? 'The virtual users send this collection\'s requests (light: many users per computer).' : 'Each virtual user is a real browser replaying the recorded steps (heavy: tens to a few hundred per computer).'}</Typography.Text>
             </Space>
+        </Modal>
+        <Modal open={!!fromSpec} title="A load scenario from an OpenAPI description" okText="Create" confirmLoading={!!fromSpec?.busy} onCancel={() => setFromSpec(null)} destroyOnClose
+            okButtonProps={{ disabled: !fromSpec || (!fromSpec.text.trim() && !fromSpec.url.trim()) }}
+            onOk={async () => {
+                if (!fromSpec) return;
+                setFromSpec({ ...fromSpec, busy: true });
+                try {
+                    const r = await api.loadFromOpenApi({ project, ...(fromSpec.text.trim() ? { text: fromSpec.text } : { url: fromSpec.url.trim() }), ...(fromSpec.name.trim() ? { name: fromSpec.name.trim() } : {}), writes: fromSpec.writes });
+                    setFromSpec(null);
+                    await refresh();
+                    navigate(['perf', ...r.scenario.split('/')]);
+                    modal.info({ title: `${r.report.included.length} operation${r.report.included.length === 1 ? '' : 's'} in the scenario`, width: 640, content: <div>
+                        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>Saved {r.collection} and {r.scenario}. Check the load (users, duration) and the service levels before running it.</Typography.Paragraph>
+                        {r.report.skipped.length > 0 && <><Typography.Text strong>Left out</Typography.Text><ul style={{ paddingLeft: 18, maxHeight: 220, overflow: 'auto' }}>{r.report.skipped.map((x, k) => <li key={k}><Typography.Text code>{x.method}</Typography.Text> {x.name}: {x.why}</li>)}</ul></>}
+                        {r.warnings.length > 0 && <><Typography.Text strong>From the description</Typography.Text><ul style={{ paddingLeft: 18 }}>{r.warnings.slice(0, 10).map((w, k) => <li key={k}>{w}</li>)}</ul></>}
+                    </div> });
+                } catch (e) { message.error(errText(e)); setFromSpec((x) => (x ? { ...x, busy: false } : x)); }
+            }}>
+            {fromSpec && <Space direction="vertical" style={{ width: '100%' }}>
+                <Input value={fromSpec.url} onChange={(e) => setFromSpec({ ...fromSpec, url: e.target.value })} placeholder="Its address, e.g. https://api.example.test/openapi.json" aria-label="OpenAPI address" disabled={!!fromSpec.text.trim()} />
+                <Input.TextArea className="mono" autoSize={{ minRows: 5, maxRows: 12 }} value={fromSpec.text} onChange={(e) => setFromSpec({ ...fromSpec, text: e.target.value })} placeholder="…or paste the description (JSON or YAML)" aria-label="OpenAPI description" />
+                <Input value={fromSpec.name} onChange={(e) => setFromSpec({ ...fromSpec, name: e.target.value })} placeholder="Name (default: the API's title)" aria-label="Scenario name" maxLength={200} />
+                <Checkbox checked={fromSpec.writes} onChange={(e) => setFromSpec({ ...fromSpec, writes: e.target.checked })}>Include writes (POST, PUT, PATCH, DELETE): they change the system's data at volume</Checkbox>
+            </Space>}
         </Modal>
         <Modal open={importing} title="Import recorded browser scenarios" okText="Import" okButtonProps={{ disabled: !importText.trim() }} onCancel={() => setImporting(false)}
             onOk={async () => { try { const r = await api.loadImportBrowserPaths(project, importText); message.success(`Imported ${r.files.length}: ${r.files.map((f) => f.split('/').pop()).join(', ')}`); setImporting(false); await refresh(); } catch (e) { message.error(errText(e)); } }}>

@@ -150,6 +150,8 @@ export interface LoadScenario {
      * exactly. 'auto': one per 200 users, at most the computer's cores less one (and 8). Default 1.
      */
     workers?: number | 'auto';
+    /** Load generators made for each run and removed after it (Docker or Kubernetes), instead of `generators` kept running. */
+    provision?: import('./provision').ProvisionDef;
     /** Network of the scenario's own users (WAN emulation). */
     wan?: WanProfile;
 }
@@ -183,6 +185,7 @@ export function validScenario(x: unknown): LoadScenario {
     if (s.slaProfile !== undefined && (typeof s.slaProfile !== 'string' || !/^[\w./ -]+\.sla\.json$/.test(s.slaProfile) || s.slaProfile.includes('..'))) fail('the service-level profile (a .sla.json file of the project)');
     if (s.slaInterval !== undefined && !(Number.isInteger(s.slaInterval) && s.slaInterval >= 1 && s.slaInterval <= 3600)) fail('service-level interval (1–3600 s)');
     if (s.iterationsPerUser !== undefined && !(Number.isInteger(s.iterationsPerUser) && s.iterationsPerUser >= 1 && s.iterationsPerUser <= 1_000_000)) fail('iterations per user (1–1000000)');
+    if (s.provision !== undefined) { const { validProvision } = require('./provision') as typeof import('./provision'); const e = validProvision(s.provision); if (e) fail(e); if (s.generators?.length) fail('on-demand generators or a list of generators, not both'); }
     if (s.workers !== undefined && s.workers !== 'auto' && !(Number.isInteger(s.workers) && s.workers >= 1 && s.workers <= 32)) fail('worker threads (1–32, or auto)');
     for (const w of [s.wan, ...(s.populations ?? []).map((p) => p.wan)]) if (w !== undefined && (typeof w !== 'object' || [w.latencyMs, w.bandwidthKbps, w.lossPercent].some((x) => x !== undefined && !(Number(x) >= 0)) || (w.lossPercent ?? 0) > 100 || [w.latencyMs, w.bandwidthKbps].some((x) => x !== undefined && !Number.isInteger(x)))) fail('network emulation (latency and bandwidth are whole numbers)');
     for (const p of s.populations ?? []) {

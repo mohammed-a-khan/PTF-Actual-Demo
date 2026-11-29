@@ -2,8 +2,8 @@
  * Scheduled load tests: a scenario run once at a time, every day, or on chosen weekdays (this computer's local
  * time), while the Studio is open. A schedule that finds its scenario still running, or too many tests running,
  * tries again each minute for up to 30 minutes, then records why it did not run. Kept in
- * <git dir>/cs-studio/load-schedules.json (this computer only; a pipeline schedule is the way for nightly runs
- * without a Studio).
+ * <git dir>/cs-studio/load-schedules.json (this computer only). Without the Studio open, `cs-test-studio load-scheduler` runs
+ * them (in the background, at log-in or as a service); while it runs, its lock file makes the Studio leave the schedules to it.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -46,11 +46,23 @@ export function nextRun(s: Pick<LoadSchedule, 'kind' | 'at' | 'days' | 'last'>, 
     return null;
 }
 
+/** The background scheduler's lock: { pid, since } while `cs-test-studio load-scheduler` runs (next to the schedules file). */
+export const lockFileOf = (schedulesFile: string) => schedulesFile.replace(/\.json$/, '.lock');
+/** Whether a background scheduler holds the schedules (its process is alive): the Studio then leaves them to it. */
+export function backgroundScheduler(schedulesFile: string): { pid: number; since: string } | null {
+    try {
+        const l = JSON.parse(fs.readFileSync(lockFileOf(schedulesFile), 'utf8')) as { pid: number; since: string };
+        if (!Number.isInteger(l.pid) || l.pid === process.pid) return null;
+        process.kill(l.pid, 0);
+        return l;
+    } catch { return null; }
+}
+
 export class LoadScheduler {
     private timer?: NodeJS.Timeout;
     /** Due but not started yet (busy): since when. */
     private readonly waiting = new Map<string, number>();
-    constructor(private readonly file: string, private readonly start: (file: string, env?: string) => Promise<string>, private readonly now: () => Date = () => new Date()) {}
+    constructor(private readonly file: string, private readonly start: (file: string, env?: string) => Promise<string>, private readonly now: () => Date = () => new Date(), private readonly background = false) {}
 
     private read(): LoadSchedule[] { try { return JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { return []; } }
     private write(list: LoadSchedule[]) { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify(list, null, 2)); }
@@ -74,8 +86,9 @@ export class LoadScheduler {
 
     remove(id: string): boolean { const list = this.read(); const next = list.filter((s) => s.id !== id); this.write(next); return next.length !== list.length; }
 
-    /** Start what is due. */
+    /** Start what is due (not while a background scheduler holds the schedules, unless this is it). */
     async tick(): Promise<void> {
+        if (!this.background && backgroundScheduler(this.file)) return;
         const now = this.now();
         const list = this.read();
         let changed = false;

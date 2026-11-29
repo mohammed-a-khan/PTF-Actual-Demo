@@ -1391,6 +1391,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ files: string[] }"
  },
  {
+  "name": "loadFromOpenApi",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/from-openapi",
+  "args": "b: { project: string; text?: string; url?: string; name?: string; writes?: boolean }",
+  "body": "b",
+  "result": "{ collection: string; scenario: string; report: { included: Array<{ id: string; name: string; method: string }>; skipped: Array<{ name: string; method: string; why: string }> }; warnings: string[] }"
+ },
+ {
+  "name": "loadPhases",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/runs/:id/analysis",
+  "args": "id: string, copilot = false",
+  "body": "{ copilot }",
+  "result": "{ phases: Array<{ from: number; to: number; label: string; users: number; p95: number; errorRate: number; throughput: number; why: string }>; story: string; by: 'copilot' | 'rules'; model?: string; note?: string }"
+ },
+ {
   "name": "loadScenario",
   "area": "load",
   "method": "GET",
@@ -2285,7 +2303,7 @@ export const CALLS: CatalogCall[] = [
   "method": "GET",
   "path": "/api/load/schedules",
   "args": "",
-  "result": "{ schedules: LoadScheduleDef[] }"
+  "result": "{ schedules: LoadScheduleDef[]; /** `cs-test-studio load-scheduler` runs them (the Studio may be closed). */ background?: { pid: number; since: string } }"
  },
  {
   "name": "loadSaveSchedule",
@@ -3757,7 +3775,8 @@ export const TYPES: Record<string, string> = {
  "LoadMonitorSeries": "export interface LoadMonitorSeries { name: string; unit: string; points: Array<{ t: number; v: number }>; max?: number; warn?: number; error?: string; generator?: boolean }",
  "LoadWanDef": "export interface LoadWanDef { latencyMs?: number; bandwidthKbps?: number; lossPercent?: number }",
  "LoadPopulationDef": "export interface LoadPopulationDef { name: string; collection?: string; browserPath?: string; requests: string[]; share: number; policy?: LoadPolicyDef; startDelay?: number; stopAfter?: number; wan?: LoadWanDef; logic?: import('./components/LogicEditor').Logic }",
- "LoadScenarioDef": "export interface LoadScenarioDef { format: 'cs-studio-load/1'; name: string; description?: string; collection: string; browserPath?: string; showBrowsers?: boolean; requests: string[]; mainName?: string; populations?: LoadPopulationDef[]; generators?: LoadGeneratorDef[]; slaProfile?: string; slaInterval?: number; regression?: { p95Percent?: number; avgPercent?: number; errorRatePoints?: number; throughputPercent?: number; steadyOnly?: boolean }; monitors?: LoadMonitorDef[]; monitorEvery?: number; alerting?: { webhook?: string; stopOnCritical?: boolean }; apm?: LoadApmDef; data?: { file?: string; source?: DataSourceDef; mode: 'sequential' | 'random' | 'perUser' | 'unique' }; thinkTime: { min: number; max: number }; pacing: number; policy: LoadPolicyDef; slas: LoadSla[]; stopOnErrorRate?: number; timeout: number; logic?: import('./components/LogicEditor').Logic; iterationsPerUser?: number; /** Worker threads on this computer (users split between them), or 'auto'. */ workers?: number | 'auto'; wan?: LoadWanDef }",
+ "LoadProvisionDef": "export interface LoadProvisionDef { provider: 'docker' | 'kubernetes'; count: number; image: string; zone?: string; host?: string; tlsCa?: string; tlsCert?: string; tlsKey?: string; publicHost?: string; apiServer?: string; token?: string; namespace?: string; caFile?: string; serviceType?: 'NodePort' | 'LoadBalancer'; cpu?: string; memory?: string }",
+ "LoadScenarioDef": "export interface LoadScenarioDef { format: 'cs-studio-load/1'; name: string; description?: string; collection: string; browserPath?: string; showBrowsers?: boolean; requests: string[]; mainName?: string; populations?: LoadPopulationDef[]; generators?: LoadGeneratorDef[]; slaProfile?: string; slaInterval?: number; regression?: { p95Percent?: number; avgPercent?: number; errorRatePoints?: number; throughputPercent?: number; steadyOnly?: boolean }; monitors?: LoadMonitorDef[]; monitorEvery?: number; alerting?: { webhook?: string; stopOnCritical?: boolean }; apm?: LoadApmDef; data?: { file?: string; source?: DataSourceDef; mode: 'sequential' | 'random' | 'perUser' | 'unique' }; thinkTime: { min: number; max: number }; pacing: number; policy: LoadPolicyDef; slas: LoadSla[]; stopOnErrorRate?: number; timeout: number; logic?: import('./components/LogicEditor').Logic; iterationsPerUser?: number; /** Worker threads on this computer (users split between them), or 'auto'. */ workers?: number | 'auto'; /** Load generators made for each run and removed after it. */ provision?: LoadProvisionDef; wan?: LoadWanDef }",
  "DataSourceDef": "export interface DataSourceDef { kind: 'file' | 'query' | 'procedure' | 'api' | 'generate'; file?: string; sheet?: string; path?: string; xpath?: string; delimiter?: string; connection?: string; sql?: string; procedure?: string; params?: string[]; collection?: string; request?: string; generate?: string; filter?: string; limit?: number; randomize?: boolean }",
  "DataPreview": "export interface DataPreview { columns: string[]; rows: Array<Record<string, string>>; total: number; readOnly?: string }",
  "RecCheckKind": "export type RecCheckKind = 'visible' | 'text' | 'contains' | 'value' | 'checked' | 'url' | 'title' | 'hidden' | 'enabled' | 'disabled' | 'attribute' | 'count' | 'cell' | 'compare' | 'column' | 'wait';",

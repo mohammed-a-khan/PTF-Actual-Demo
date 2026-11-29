@@ -42,7 +42,7 @@ import { junit, LoadRunDetail } from './load/runs';
 import { mergeRuns } from './load/merge';
 import { loadReportHtml, loadReportXlsx } from './load/report';
 import { htmlToPdf, loadReportDocx } from './load/reportDocs';
-import { publishRun } from './load/teamStore';
+import { teamStore, createResultsServer, serverTokens } from './load/resultsServer';
 import { regression } from './load/analysis';
 import { loadSummaryMarkdown } from './load/pipeline';
 import { maxUsers } from './load/policy';
@@ -374,7 +374,7 @@ export async function main(argv: string[]): Promise<number> {
         applyBaseline(d, argv);
         await writeLoadOutputs(d, argv);
         const team = arg(argv, '--team');
-        if (team) { try { process.stdout.write(`Shared with the team: ${publishRun(team, d, process.env.BUILD_DEFINITIONNAME ? { user: 'pipeline', pipeline: `${process.env.BUILD_DEFINITIONNAME} #${process.env.BUILD_BUILDNUMBER ?? ''}`.trim() } : {}).file}\n`); } catch (e) { process.stderr.write(`Not shared with the team: ${(e as Error).message}\n`); } }
+        if (team) { try { process.stdout.write(`Shared with the team: ${(await teamStore(team, process.env.CS_RESULTS_TOKEN).publish(d, process.env.BUILD_DEFINITIONNAME ? { user: 'pipeline', pipeline: `${process.env.BUILD_DEFINITIONNAME} #${process.env.BUILD_BUILDNUMBER ?? ''}`.trim() } : {})).file}\n`); } catch (e) { process.stderr.write(`Not shared with the team: ${(e as Error).message}\n`); } }
         process.stdout.write(d.result!.passed ? 'PASSED\n' : 'FAILED\n');
         return d.result!.passed ? 0 : 1;
     }
@@ -394,7 +394,7 @@ export async function main(argv: string[]): Promise<number> {
         applyBaseline(merged, argv);
         await writeLoadOutputs(merged, argv);
         const team = arg(argv, '--team');
-        if (team) { try { process.stdout.write(`Shared with the team: ${publishRun(team, { ...merged, id: `merged-${Date.now().toString(36)}` }, process.env.BUILD_DEFINITIONNAME ? { user: 'pipeline', pipeline: `${process.env.BUILD_DEFINITIONNAME} #${process.env.BUILD_BUILDNUMBER ?? ''}`.trim() } : {}).file}\n`); } catch (e) { process.stderr.write(`Not shared with the team: ${(e as Error).message}\n`); } }
+        if (team) { try { process.stdout.write(`Shared with the team: ${(await teamStore(team, process.env.CS_RESULTS_TOKEN).publish({ ...merged, id: `merged-${Date.now().toString(36)}` }, process.env.BUILD_DEFINITIONNAME ? { user: 'pipeline', pipeline: `${process.env.BUILD_DEFINITIONNAME} #${process.env.BUILD_BUILDNUMBER ?? ''}`.trim() } : {})).file}\n`); } catch (e) { process.stderr.write(`Not shared with the team: ${(e as Error).message}\n`); } }
         process.stdout.write(r.passed ? 'PASSED\n' : 'FAILED\n');
         return r.passed ? 0 : 1;
     }
@@ -456,6 +456,66 @@ export async function main(argv: string[]): Promise<number> {
         return ok ? 0 : 1;
     }
 
+    if (cmd === 'results-server') {
+        // The team's load results on a server (tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS; comma-separated, 16+ characters).
+        const dir = path.resolve(arg(argv, '--dir') ?? path.join(require('os').homedir(), '.cs-test-studio', 'team-results'));
+        const port = Number(arg(argv, '--port') ?? 4730), host = arg(argv, '--host') ?? '127.0.0.1';
+        const certF = arg(argv, '--tls-cert'), keyF = arg(argv, '--tls-key');
+        let server: import('http').Server;
+        try { server = createResultsServer({ dir, ...serverTokens(), ...(certF && keyF ? { tls: { cert: fs.readFileSync(certF), key: fs.readFileSync(keyF) } } : {}) }); }
+        catch (e) { process.stderr.write(`${(e as Error).message}\n`); return 2; }
+        await new Promise<void>((r) => server.listen(port, host, () => r()));
+        process.stdout.write(`Team results server on ${certF ? 'https' : 'http'}://${host}:${port} (results in ${dir}).\n${certF ? '' : 'Without --tls-cert / --tls-key the results and tokens travel unencrypted: use a private network.\n'}`);
+        await new Promise<void>(() => undefined);
+        return 0;
+    }
+
+    if (cmd === 'load-scheduler') {
+        // The scheduled load tests without the Studio open: the same schedules and run history as the Studio's
+        // (it leaves them to this while it runs). Each due test runs as `cs-test-studio load` would.
+        const root = await repoRoot(repoDir);
+        const gitDir = (() => { const d = path.join(root, '.git'); try { if (fs.statSync(d).isFile()) { const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(d, 'utf8')); if (m) return path.resolve(root, m[1].trim()); } } catch { /* a folder */ } return d; })();
+        const { LoadScheduler, lockFileOf, backgroundScheduler } = await import('./load/schedule');
+        const { LoadRuns } = await import('./load/runs');
+        const schedulesFile = path.join(gitDir, 'cs-studio', 'load-schedules.json');
+        const other = backgroundScheduler(schedulesFile);
+        if (other) { process.stderr.write(`A background scheduler is running already (process ${other.pid}, since ${other.since}).\n`); return 2; }
+        fs.mkdirSync(path.dirname(schedulesFile), { recursive: true });
+        fs.writeFileSync(lockFileOf(schedulesFile), JSON.stringify({ pid: process.pid, since: new Date().toISOString() }));
+        const runs = new LoadRuns(path.join(gitDir, 'cs-studio', 'load-runs'), path.join(__dirname, 'load', 'worker.js'));
+        const team = arg(argv, '--team');
+        const running = new Set<string>();
+        const outDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cs-load-sched-'));
+        const start = async (file: string, env?: string): Promise<string> => {
+            if (running.has(file)) throw new Error(`${file} is still running.`);
+            running.add(file);
+            const id = `sched-${Date.now().toString(36)}`;
+            const json = path.join(outDir, `${id}.json`);
+            const args = [__filename, 'load', file, '--repo', root, '--json', json, ...(env ? ['--env', env] : []), ...(team ? ['--team', team] : [])];
+            process.stdout.write(`${new Date().toISOString()}  starting ${file}${env ? ` (${env})` : ''}\n`);
+            const child = require('child_process').spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            let out = '';
+            child.stdout.on('data', (c: Buffer) => { out = (out + c).slice(-4000); });
+            child.stderr.on('data', (c: Buffer) => { out = (out + c).slice(-4000); });
+            child.on('close', (code: number) => {
+                running.delete(file);
+                try { const info = runs.importRun(JSON.parse(fs.readFileSync(json, 'utf8'))); process.stdout.write(`${new Date().toISOString()}  ${file}: ${code === 0 ? 'passed' : 'failed'} (run ${info.id} in the Studio's history)\n`); }
+                catch { process.stderr.write(`${new Date().toISOString()}  ${file}: no results (exit ${code}). ${out.split('\n').filter(Boolean).slice(-3).join(' ')}\n`); }
+                fs.rmSync(json, { force: true });
+            });
+            return id;
+        };
+        const scheduler = new LoadScheduler(schedulesFile, start, () => new Date(), true);
+        const every = Number(arg(argv, '--every-ms') ?? process.env.CS_STUDIO_LOAD_TICK_MS) || 30_000;
+        process.stdout.write(`Running the scheduled load tests of ${root} (${scheduler.list().filter((s) => s.enabled).length} enabled). Ctrl+C to stop.\n`);
+        const stop = () => { scheduler.end(); try { fs.rmSync(lockFileOf(schedulesFile), { force: true }); } catch { /* gone */ } fs.rmSync(outDir, { recursive: true, force: true }); process.exit(0); };
+        process.once('SIGINT', stop); process.once('SIGTERM', stop);
+        await scheduler.tick();
+        const t = setInterval(() => { void scheduler.tick().catch((e: Error) => process.stderr.write(`${e.message}\n`)); }, every);
+        await new Promise<void>(() => { void t; });
+        return 0;
+    }
+
     if (cmd === 'load') {
         // In a pipeline: secrets are the pipeline's environment variables ({env:NAME}); the proxy is
         // HTTPS_PROXY / NO_PROXY when set.
@@ -511,7 +571,7 @@ export async function main(argv: string[]): Promise<number> {
         if (team) {
             // A pipeline publishes as itself (Azure DevOps sets BUILD_DEFINITIONNAME / BUILD_BUILDNUMBER).
             const pipe = process.env.BUILD_DEFINITIONNAME ? `${process.env.BUILD_DEFINITIONNAME} #${process.env.BUILD_BUILDNUMBER ?? ''}`.trim() : undefined;
-            try { const t = publishRun(team, { ...detail, id: `${detail.id}-${Date.now().toString(36)}` }, pipe ? { user: 'pipeline', pipeline: pipe } : {}); process.stdout.write(`Shared with the team: ${t.file}\n`); }
+            try { const t = await teamStore(team, process.env.CS_RESULTS_TOKEN).publish({ ...detail, id: `${detail.id}-${Date.now().toString(36)}` }, pipe ? { user: 'pipeline', pipeline: pipe } : {}); process.stdout.write(`Shared with the team: ${t.file}\n`); }
             catch (e) { process.stderr.write(`Not shared with the team: ${(e as Error).message}\n`); }
         }
         process.stdout.write(r.passed ? 'PASSED\n' : 'FAILED\n');
@@ -530,6 +590,8 @@ export async function main(argv: string[]): Promise<number> {
         '  cs-test-studio docs <test/<project>/api/<name>.collection.json> [--html <file>] [--md <file>] [--repo <dir>]',
         '  cs-test-studio run <test/<project>/api/<name>.collection.json> [--env <env>] [--iterations <n>] [--data <file>] [--folder <name>] [--var name=value] [--bail] [--junit <file>] [--json <file>] [--html <file>] [--repo <dir>]',
         '  cs-test-studio load <test/<project>/load/<name>.load.json> [--env <env>] [--part <n>/<parts>] [--start-at <time>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--team <folder>] [--repo <dir>]',
+        '  cs-test-studio results-server [--dir <folder>] [--port 4730] [--host 0.0.0.0] [--tls-cert <file> --tls-key <file>]   (the team\'s load results; tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS)',
+        '  cs-test-studio load-scheduler [--repo <dir>] [--team <folder>]   (the scheduled load tests while the Studio is closed: at log-in or as a service)',
         '  cs-test-studio load-merge <part1.json> <part2.json> … [--baseline <results.json>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--summary <file>] [--team <folder>]',
         '  cs-test-studio load-report <results.json> [--baseline <results.json>] [--junit|--html|--pdf|--docx|--xlsx|--summary <file>] [--team <folder>]',
         '',
