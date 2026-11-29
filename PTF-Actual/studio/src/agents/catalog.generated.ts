@@ -2987,7 +2987,7 @@ export const CALLS: CatalogCall[] = [
   "path": "/api/pipeline/tests",
   "args": "b: Record<string, unknown>",
   "body": "b",
-  "result": "{ yaml: string; file: string; exists: boolean; secretNames: string[]; variableGroup: string; saved: boolean }"
+  "result": "TestPipelinePreview"
  },
  {
   "name": "teamNotes",
@@ -4016,6 +4016,8 @@ export const TYPES: Record<string, string> = {
  "Finding": "export interface Finding { id: string; ruleId: string; type: string; reason: string; confidence: 'high' | 'medium'; file: string; line: number; column: number; preview: string; fingerprint: string; suggestedName?: string }",
  "GateResult": "export type GateResult =\n    | { status: 'ok'; sha?: string; output?: string; overridden?: boolean }",
  "MergeResult": "export type MergeResult = { status: 'ok' | 'conflicts' | 'rejected'; message?: string; conflicts?: string[] };",
+ "PipelineTemplateDef": "export interface PipelineTemplateDef { repository: string; ref: string; path: string; pool?: string; agentName?: string; nodeVersion?: string; emailTo?: string }",
+ "TestPipelinePreview": "export interface TestPipelinePreview {\n    yaml: string; file: string; exists: boolean; secretNames: string[]; variableGroup: string; saved: boolean;\n    style?: 'template'; template?: PipelineTemplateDef; repoName?: string; templateRead?: boolean; stages?: string[] | null; passed?: string[]; left?: string[]; warnings?: string[];\n    suite?: { file: string; exists: boolean; text?: string };\n}",
  "SecretMeta": "export interface SecretMeta { name: string; project?: string; /** The framework project (config/<config>) it is for; none: every project of the repository. */ config?: string; env?: string; createdAt: string; updatedAt: string; length: number }",
  "Definition": "export interface Definition { source: string; label: string; line?: number; raw: string }",
  "EffectiveEntry": "export interface EffectiveEntry { key: string; value: string; sensitive: boolean; from: Definition; overrides: Definition[]; runtimePlaceholders: boolean }",

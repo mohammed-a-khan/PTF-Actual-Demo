@@ -176,6 +176,7 @@ import { compareEnvironments, resolveConfig } from '../env/resolve';
 import { checkUnchanged, createEnvironment, removeKey, setValue, storeSecret } from '../env/edit';
 import { AdoClient, AdoSettings } from '../ado/client';
 import { pipelineFile, testPipeline, TestPipelineOptions } from '../run/pipelineYaml';
+import { DEFAULT_TEMPLATE, readTemplate, repoNameOf, suiteFor, templatePipeline, TemplateInfo, TemplateSettings } from '../run/templatePipeline';
 import { adoSettingsFor, checkInAdo, readPipelineSettings, requirements, syncToAdo, writePipelineSettings } from '../ado/pipelineSecrets';
 import { SecurityScans, readSettings as readSecuritySettings, writeSettings as writeSecuritySettings, SETTINGS_PATH as SECURITY_SETTINGS_PATH, ruleList as securityRuleList } from '../security/service';
 import type { Exchange } from '../security/passive';
@@ -1747,6 +1748,60 @@ export function createServer(opts: ServerOptions): StudioServer {
         }
         return { ci, ...(registry ? { registry } : {}) };
     };
+    /**
+     * The test pipeline as the team's shared template runs it: the template is read from Azure DevOps (its parameters
+     * and accepted stages), the project gets a suite file when it has none. Saving writes the pipeline, the suite file
+     * (a new one only) and the template settings (.cs-studio/pipeline.json, shared with the team).
+     */
+    const templateTestPipeline = async (b: Record<string, unknown>, project: string, envs: string[], reqs: ReturnType<typeof requirements>) => {
+        const saved = readPipelineSettings(opts.repoRoot).template ?? DEFAULT_TEMPLATE;
+        const t0 = (b.template && typeof b.template === 'object' ? b.template : {}) as Record<string, unknown>;
+        const val = (k: keyof TemplateSettings, max = 200) => (typeof t0[k] === 'string' ? (t0[k] as string).trim().slice(0, max) : (saved[k] ?? ''));
+        const template: TemplateSettings = { repository: val('repository') || DEFAULT_TEMPLATE.repository, ref: val('ref') || 'main', path: (val('path') || DEFAULT_TEMPLATE.path).replace(/^\/+/, '') };
+        for (const k of ['pool', 'agentName', 'nodeVersion', 'emailTo'] as const) { const v = val(k); if (v) template[k] = v; }
+        if (template.emailTo && !/^[^\s@,;]+@[^\s@,;]+(\s*[,;]\s*[^\s@,;]+@[^\s@,;]+)*$/.test(template.emailTo)) throw new BadRequest('Email: addresses separated by commas.');
+        if (template.pool && !/^[\w .()-]{1,100}$/.test(template.pool)) throw new BadRequest('Pool: the agent pool name.');
+        if (template.agentName && !/^[\w.-]{1,100}$/.test(template.agentName)) throw new BadRequest('Agent: the agent name.');
+        if (template.nodeVersion && !/^[\w.]{1,20}$/.test(template.nodeVersion)) throw new BadRequest('Node.js version: e.g. 20 or 20.x.');
+        // The template itself, from Azure DevOps: which parameters it takes, which stages it runs.
+        let info: TemplateInfo = { parameters: null, stages: null };
+        let readNote: string | null = null;
+        try {
+            const text = await adoClient(project, envs[0]).getText(`git/repositories/${encodeURIComponent(template.repository)}/items?path=${encodeURIComponent('/' + template.path)}&versionDescriptor.version=${encodeURIComponent(template.ref)}&includeContent=true`, 'Code (Read)');
+            info = readTemplate(text);
+        } catch (e) { readNote = `${template.path} could not be read from ${template.repository} (${(e as Error).message.split('\n')[0]})`; }
+        const remote = (await runGit(['remote', 'get-url', 'origin'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim() || null;
+        const repoName = typeof b.repoName === 'string' && b.repoName.trim() ? b.repoName.trim() : repoNameOf(remote, opts.repoRoot);
+        const suite = typeof b.suiteConfig === 'string' && b.suiteConfig.trim() ? { file: b.suiteConfig.trim(), exists: fs.existsSync(safePath(opts.repoRoot, b.suiteConfig.trim())) } as ReturnType<typeof suiteFor> : suiteFor(opts.repoRoot, project);
+        if (!/^[\w.-]+\.ya?ml$/.test(suite.file)) throw new BadRequest('The suite file: a .yaml file at the top of the repository, e.g. test-suite.yaml.');
+        let out: ReturnType<typeof templatePipeline>;
+        try {
+            out = templatePipeline({
+                name: str(b.name, 'name', { max: 100 }), project, envs, repoName, suiteConfig: suite.file, template, info,
+                ...(typeof b.branch === 'string' && b.branch.trim() ? { branch: b.branch.trim() } : {}),
+                ...(typeof b.tags === 'string' && b.tags.trim() ? { tags: b.tags.trim() } : {}),
+                ...(typeof b.schedule === 'string' && b.schedule.trim() ? { schedule: b.schedule.trim() } : {}),
+                prValidation: b.prValidation === true,
+                variableGroup: typeof b.variableGroup === 'string' && b.variableGroup.trim() ? b.variableGroup.trim() : readPipelineSettings(opts.repoRoot).variableGroup,
+                secretNames: reqs.rows.map((r) => r.name),
+            });
+        } catch (e) { throw new BadRequest((e as Error).message); }
+        const warnings = [...(readNote ? [readNote] : []), ...out.warnings];
+        const target = pipelineFile(str(b.name, 'name', { max: 100 }));
+        const abs = safePath(opts.repoRoot, target);
+        const exists = fs.existsSync(abs);
+        if (b.save === true) {
+            if (exists && b.overwrite !== true) throw new BadRequest(`${target} exists: choose to replace it.`);
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            fs.writeFileSync(abs, out.yaml);
+            if (!suite.exists && suite.text) fs.writeFileSync(safePath(opts.repoRoot, suite.file), suite.text);
+            writePipelineSettings(opts.repoRoot, { template });
+            log('pipeline.tests', `Wrote the pipeline ${target} for ${project} (shared template ${template.repository}/${template.path})`);
+        }
+        return { yaml: out.yaml, file: target, exists, secretNames: reqs.rows.map((r) => r.name), variableGroup: readPipelineSettings(opts.repoRoot).variableGroup, saved: b.save === true,
+            style: 'template' as const, template, repoName, templateRead: info.parameters !== null, stages: info.stages, passed: out.passed, left: out.left, warnings,
+            suite: { file: suite.file, exists: suite.exists, ...(suite.text ? { text: suite.text } : {}) } };
+    };
     // An Azure DevOps pipeline that runs the project's tests (preview; written to pipelines/ when asked).
     app.post('/api/pipeline/tests', async (req) => {
         const b = body(req);
@@ -1755,6 +1810,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const envs = Array.isArray(b.envs) && b.envs.length ? b.envs.map(String) : all;
         for (const e of envs) if (!all.includes(e)) throw new BadRequest(`There is no environment "${e}" for ${project}.`);
         const reqs = requirements(opts.repoRoot, opts.store, projectId, project, envs[0] ?? 'dev');
+        if (b.style === 'template') return templateTestPipeline(b, project, envs, reqs);
         const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
         const o: TestPipelineOptions = {
             name: str(b.name, 'name', { max: 100 }), project, envs,

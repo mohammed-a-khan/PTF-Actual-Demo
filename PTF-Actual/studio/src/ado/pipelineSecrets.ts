@@ -19,27 +19,37 @@ import { SecretStore } from '../secrets/store';
 import { UserError } from '../core/errors';
 import { AdoClient, AdoSettings } from './client';
 import { isTrustedAdoHost, PersonalSettings, DEFAULT_SETTINGS } from '../core/settings';
+import { DEFAULT_TEMPLATE, TemplateSettings } from '../run/templatePipeline';
 
 export const PIPELINE_SETTINGS_PATH = '.cs-studio/pipeline.json';
 export const DEFAULT_GROUP_PATTERN = '{project}-{env}-secrets';
 /** Variables an ADO agent provides itself — never expected in a variable group. */
 const AGENT_PROVIDED = /^(BUILD|SYSTEM|AGENT|RELEASE|PIPELINE|ENVIRONMENT|TF|COMMON|SYSTEM_ACCESSTOKEN)_|^(PATH|HOME|TEMP|TMP|USERPROFILE|PROJECT|ENVIRONMENT)$/;
 
-export interface PipelineSettings { variableGroup: string }
+/**
+ * The team's pipeline settings (.cs-studio/pipeline.json, in the repository): the variable group name, and the
+ * shared pipeline template test pipelines use (its repository, branch, stage template, pool…).
+ */
+export interface PipelineSettings { variableGroup: string; template?: TemplateSettings }
 
 export function readPipelineSettings(repoRoot: string): PipelineSettings {
-    try {
-        const d = JSON.parse(fs.readFileSync(path.join(repoRoot, PIPELINE_SETTINGS_PATH), 'utf8'));
-        if (typeof d.variableGroup === 'string' && d.variableGroup.trim()) return { variableGroup: d.variableGroup.trim() };
-    } catch { /* defaults */ }
-    return { variableGroup: DEFAULT_GROUP_PATTERN };
+    let d: Record<string, unknown> = {};
+    try { d = JSON.parse(fs.readFileSync(path.join(repoRoot, PIPELINE_SETTINGS_PATH), 'utf8')); } catch { /* defaults */ }
+    const variableGroup = typeof d.variableGroup === 'string' && d.variableGroup.trim() ? d.variableGroup.trim() : DEFAULT_GROUP_PATTERN;
+    const t = d.template && typeof d.template === 'object' ? d.template as Record<string, unknown> : null;
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const template = t ? Object.fromEntries(Object.entries({ repository: str(t.repository), ref: str(t.ref), path: str(t.path), pool: str(t.pool), agentName: str(t.agentName), nodeVersion: str(t.nodeVersion), emailTo: str(t.emailTo) }).filter(([, v]) => v !== undefined)) as Partial<TemplateSettings> : null;
+    return { variableGroup, ...(template ? { template: { ...DEFAULT_TEMPLATE, ...template } } : {}) };
 }
 
-export function writePipelineSettings(repoRoot: string, s: PipelineSettings): void {
-    if (!/^[\w {}.-]{1,120}$/.test(s.variableGroup)) throw new UserError('The variable group name may use letters, digits, spaces, - _ . and {project} / {env}.');
+/** Writes the given settings; the ones not given are kept as they are in the file. */
+export function writePipelineSettings(repoRoot: string, s: Partial<PipelineSettings>): void {
+    if (s.variableGroup !== undefined && !/^[\w {}.-]{1,120}$/.test(s.variableGroup)) throw new UserError('The variable group name may use letters, digits, spaces, - _ . and {project} / {env}.');
     const p = path.join(repoRoot, PIPELINE_SETTINGS_PATH);
+    let had: Record<string, unknown> = {};
+    try { had = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* new */ }
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(s, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(p, JSON.stringify({ ...had, ...s }, null, 2) + '\n', 'utf8');
 }
 
 export const groupNameFor = (pattern: string, project: string, env: string) => pattern.replace(/\{project\}/g, project).replace(/\{env\}/g, env);

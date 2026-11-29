@@ -208,6 +208,13 @@ export type GateResult =
     | { status: 'blocked'; findings: Finding[]; digest: string; overrideAllowed: boolean; overrideRefusal: string | null }
     | { status: 'rejected'; message: string };
 export type MergeResult = { status: 'ok' | 'conflicts' | 'rejected'; message?: string; conflicts?: string[] };
+/** A test pipeline: standalone, or using the team's shared template (then what was read from it, and the suite file). */
+export interface PipelineTemplateDef { repository: string; ref: string; path: string; pool?: string; agentName?: string; nodeVersion?: string; emailTo?: string }
+export interface TestPipelinePreview {
+    yaml: string; file: string; exists: boolean; secretNames: string[]; variableGroup: string; saved: boolean;
+    style?: 'template'; template?: PipelineTemplateDef; repoName?: string; templateRead?: boolean; stages?: string[] | null; passed?: string[]; left?: string[]; warnings?: string[];
+    suite?: { file: string; exists: boolean; text?: string };
+}
 export interface SecretMeta { name: string; project?: string; /** The framework project (config/<config>) it is for; none: every project of the repository. */ config?: string; env?: string; createdAt: string; updatedAt: string; length: number }
 export interface Definition { source: string; label: string; line?: number; raw: string }
 export interface EffectiveEntry { key: string; value: string; sensitive: boolean; from: Definition; overrides: Definition[]; runtimePlaceholders: boolean }
@@ -1250,7 +1257,7 @@ export const api = {
     notifications: () => request<NotifyDef>('GET', '/api/notifications'),
     saveNotifications: (channels: NotifyChannelDef[], webhooks: Record<string, string>) => request<NotifyDef>('PUT', '/api/notifications', { channels, webhooks }),
     testNotification: (id: string) => request<NotifyDeliveryDef>('POST', '/api/notifications/test', { id }),
-    testPipeline: (b: Record<string, unknown>) => request<{ yaml: string; file: string; exists: boolean; secretNames: string[]; variableGroup: string; saved: boolean }>('POST', '/api/pipeline/tests', b),
+    testPipeline: (b: Record<string, unknown>) => request<TestPipelinePreview>('POST', '/api/pipeline/tests', b),
     missions: () => request<MissionsDef>('GET', '/api/missions'),
     mission: (id: string) => request<MissionDef>('GET', `/api/missions/${encodeURIComponent(id)}`),
     missionStart: (key: string, inputs: Record<string, string>, autonomy: 'supervised' | 'autonomous', budget: Partial<MissionBudgetDef>, queue = false) => request<MissionSummaryDef>('POST', '/api/missions', { key, inputs, autonomy, budget, queue }),
