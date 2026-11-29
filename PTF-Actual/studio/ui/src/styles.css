@@ -246,6 +246,11 @@ mark.intraline { background: var(--m-mark); color: inherit; padding: 0; border-r
 .side-menu .ant-menu-item-group-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 14px 20px 4px !important; }
 .side-menu .ant-menu-item { height: 34px !important; line-height: 34px !important; margin-block: 1px !important; }
 .side-menu.ant-menu-inline-collapsed .ant-menu-item-group-title { padding: 6px 0 !important; }
+.side-menu .menu-group-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; border-radius: 4px; outline: none; }
+.side-menu .menu-group-toggle:hover, .side-menu .menu-group-toggle:focus-visible { color: var(--text, inherit); }
+.side-menu .menu-group-toggle:focus-visible { box-shadow: 0 0 0 2px var(--accent-soft, rgba(147,24,108,.3)); }
+.side-menu .menu-group-caret { font-size: 9px; transition: transform .15s ease; }
+.side-menu .menu-group-caret.open { transform: rotate(90deg); }
 .side-label { display: inline-flex; align-items: center; gap: 8px; }
 .side-collapse { margin: 8px 0 12px 14px; align-self: flex-start; }
 /* Empty states: small and quiet */

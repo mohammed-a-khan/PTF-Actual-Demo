@@ -436,6 +436,27 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
         else navigate([p], false, { menu: true });
     };
     const [collapsed, setCollapsed] = React.useState(() => { try { return localStorage.getItem('cs-studio-menu') === 'collapsed'; } catch { return false; } });
+    // Menu sections (Tests, Agents, API…) open or closed by their title; remembered on this computer. A closed
+    // section still shows the screen that is open, so the menu always says where you are.
+    const [closedGroups, setClosedGroups] = React.useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('cs-studio-menu-groups') ?? '[]'); } catch { return []; } });
+    const toggleGroup = (name: string) => setClosedGroups((c) => {
+        const next = c.includes(name) ? c.filter((x) => x !== name) : [...c, name];
+        try { localStorage.setItem('cs-studio-menu-groups', JSON.stringify(next)); } catch { /* not kept */ }
+        return next;
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const grp = (name: string, children: any[]): any => {
+        if (collapsed) return { type: 'group', label: null, children };
+        const closed = closedGroups.includes(name);
+        const label = (
+            <span className="menu-group-toggle" role="button" tabIndex={0} aria-expanded={!closed} aria-label={`${closed ? 'Open' : 'Close'} the ${name} section`}
+                onClick={(e) => { e.stopPropagation(); toggleGroup(name); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(name); } }}>
+                <RightOutlined className={`menu-group-caret${closed ? '' : ' open'}`} />{name}
+            </span>
+        );
+        return { type: 'group', label, children: closed ? children.filter((c) => c && c.key === page) : children };
+    };
     const toggleMenu = () => setCollapsed((c) => { try { localStorage.setItem('cs-studio-menu', c ? 'open' : 'collapsed'); } catch { /* ignore */ } return !c; });
     // The menu's width: dragged at its right edge (remembered); dragged very narrow it collapses; double-click resets.
     const MENU_MIN = 160, MENU_MAX = 420, MENU_DEFAULT = 204;
@@ -513,7 +534,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         onDoubleClick={() => { setCollapsed(false); setMenuWidth(MENU_DEFAULT); saveWidth(MENU_DEFAULT); try { localStorage.setItem('cs-studio-menu', 'open'); } catch { /* ignore */ } }}
                         onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const w = Math.max(MENU_MIN, Math.min(MENU_MAX, menuWidth + (e.key === 'ArrowRight' ? 16 : -16))); setCollapsed(false); setMenuWidth(w); saveWidth(w); } }} />
                     <Menu mode="inline" selectedKeys={[page]} onClick={({ key }) => go(key as Page)} className="side-menu" items={[
-                        { type: 'group', label: collapsed ? null : 'Tests', children: [
+                        grp('Tests', [
                             { key: 'code', icon: <CodeOutlined />, label: 'Code' },
                             { key: 'runs', icon: <ExperimentOutlined />, label: 'Run tests' },
                             { key: 'quality', icon: <SafetyCertificateOutlined />, label: 'Quality' },
@@ -524,44 +545,44 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'monitors', icon: <HeartOutlined />, label: 'Monitors' },
                             { key: 'appcoverage', icon: <AimOutlined />, label: 'App coverage' },
                             { key: 'recorder', icon: <VideoCameraOutlined />, label: 'Recorder' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Agents', children: [
+                        ]),
+                        grp('Agents', [
                             { key: 'inbox', icon: collapsed ? <Badge dot={inboxCount > 0} offset={[-2, 2]}><InboxOutlined /></Badge> : <InboxOutlined />, label: <span className="side-label">Inbox{inboxCount > 0 && <Badge count={inboxCount} size="small" overflowCount={99} />}</span> },
                             { key: 'agents', icon: <RobotOutlined />, label: 'Agents' },
                             { key: 'agent-builder', icon: <BuildOutlined />, label: 'Agent builder' },
                             { key: 'missions', icon: <AimOutlined />, label: 'Missions' },
                             { key: 'knowledge', icon: <ReadOutlined />, label: 'Knowledge' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'API', children: [
+                        ]),
+                        grp('API', [
                             { key: 'api', icon: <ApiOutlined />, label: 'Requests' },
                             { key: 'api-runner', icon: <PlayCircleOutlined />, label: 'Runner' },
                             { key: 'api-history', icon: <FieldTimeOutlined />, label: 'History' },
                             { key: 'api-mocks', icon: <CloudServerOutlined />, label: 'Mocks' },
                             { key: 'contracts', icon: <AuditOutlined />, label: 'Contracts' },
                             { key: 'faults', icon: <ThunderboltOutlined />, label: 'Fault proxy' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Performance', children: [
+                        ]),
+                        grp('Performance', [
                             { key: 'perf', icon: <DashboardOutlined />, label: 'Scenarios' },
                             { key: 'perf-runs', icon: <LineChartOutlined />, label: 'Runs' },
                             { key: 'perf-trends', icon: <RiseOutlined />, label: 'Trends' },
                             { key: 'perf-compare', icon: <SwapOutlined />, label: 'Compare' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Data', children: [
+                        ]),
+                        grp('Data', [
                             { key: 'db', icon: <DatabaseOutlined />, label: 'Database' },
                             { key: 'testdata', icon: <TableOutlined />, label: 'Test data' },
                             { key: 'pdf', icon: <FilePdfOutlined />, label: 'PDF checks' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Git', children: [
+                        ]),
+                        grp('Git', [
                             { key: 'git', icon: <BranchesOutlined />, label: <span className="side-label">Source control{changes > 0 && <Badge count={changes} size="small" color="#93186C" />}{status?.hasConflicts && <Badge status="error" />}</span> },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Azure DevOps', children: [
+                        ]),
+                        grp('Azure DevOps', [
                             { key: 'prs', icon: <PullRequestOutlined />, label: 'Pull requests' },
                             { key: 'pipelines', icon: <DeploymentUnitOutlined />, label: 'Pipelines' },
                             { key: 'work', icon: <ProfileOutlined />, label: 'Work items' },
                             { key: 'testplans', icon: <CheckSquareOutlined />, label: 'Test plans' },
                             { key: 'coverage', icon: <ApartmentOutlined />, label: 'Coverage' },
-                        ] },
-                        { type: 'group', label: collapsed ? null : 'Setup', children: [
+                        ]),
+                        grp('Setup', [
                             { key: 'env', icon: <EnvironmentOutlined />, label: 'Environments' },
                             { key: 'secrets', icon: <LockOutlined />, label: 'Secrets' },
                             { key: 'pipeline', icon: <CloudServerOutlined />, label: 'Pipeline secrets' },
@@ -569,7 +590,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'health', icon: <MedicineBoxOutlined />, label: 'Health check' },
                             { key: 'notify', icon: <BellOutlined />, label: 'Notifications' },
                             { key: 'activity', icon: <HistoryOutlined />, label: 'Activity' },
-                        ] },
+                        ]),
                     ]} />
                     <Tooltip title={collapsed ? 'Show menu labels' : 'Collapse the menu (more room for your work)'} placement="right">
                         <Button type="text" size="small" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={toggleMenu} className="side-collapse" aria-label={collapsed ? 'Show the menu labels' : 'Collapse the menu'} />
