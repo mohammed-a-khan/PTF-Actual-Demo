@@ -33,7 +33,8 @@ function setup(o: { signedIn?: boolean; existing?: boolean; crash?: boolean; del
     });
     const sent = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { method: string; params: any }) : []); // eslint-disable-line @typescript-eslint/no-explicit-any
     const done = async () => { await c.stop(); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } // The stopped server may still be writing its last log line: removal retries.
-        fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
+        // Removing the temporary folder is clean-up, not what is tested: if the server is still writing, try again later.
+        try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { setTimeout(() => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* left in the temp folder */ } }, 3000).unref(); } };
     return { c, home, repo, sent, logs, done };
 }
 
