@@ -3615,6 +3615,47 @@ export const CALLS: CatalogCall[] = [
   "result": "{ changes: Array<{ kind: 'breaking' | 'change'; where: string; what: string }>; breaking: number }"
  },
  {
+  "name": "faults",
+  "area": "faults",
+  "method": "GET",
+  "path": "/api/faults",
+  "args": "",
+  "result": "{ proxies: FaultProxyViewDef[]; file: string }"
+ },
+ {
+  "name": "faultSave",
+  "area": "faults",
+  "method": "PUT",
+  "path": "/api/faults",
+  "args": "b: { id?: string; name: string; target: string; port: number; rules: FaultRuleDef[] }",
+  "body": "b",
+  "result": "FaultProxyViewDef"
+ },
+ {
+  "name": "faultDelete",
+  "area": "faults",
+  "method": "DELETE",
+  "path": "/api/faults/:id",
+  "args": "id: string",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "faultStart",
+  "area": "faults",
+  "method": "POST",
+  "path": "/api/faults/:id/start",
+  "args": "id: string",
+  "result": "FaultProxyViewDef"
+ },
+ {
+  "name": "faultStop",
+  "area": "faults",
+  "method": "POST",
+  "path": "/api/faults/:id/stop",
+  "args": "id: string",
+  "result": "FaultProxyViewDef"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4315,6 +4356,8 @@ export const TYPES: Record<string, string> = {
  "AppCovFileDef": "export interface AppCovFileDef { file: string; known: number; ran: number; percent: number; scenarios: string[] }",
  "AppCovDef": "export interface AppCovDef { id: string; project: string; env: string; run?: string; at: string; app: string; scenarios: Array<{ name: string; feature: string; status: string; files: Record<string, number[]>; lines: number }>; files: AppCovFileDef[]; outside: number; total: AppCovTotalDef; errors?: string[]; hasSources: boolean }",
  "PactDef": "export interface PactDef { consumer: { name: string }; provider: { name: string }; interactions: Array<{ description: string; request: { method: string; path: string; query?: string; headers?: Record<string, string>; body?: unknown }; response: { status: number; headers?: Record<string, string>; body?: unknown; matchingRules?: { body?: Record<string, unknown> } } }>; metadata: Record<string, unknown> }",
+ "FaultRuleDef": "export interface FaultRuleDef { method?: string; path?: string; latencyMs?: number; jitterMs?: number; error?: { rate: number; status?: number; body?: string }; resetRate?: number; hangRate?: number; bandwidthKbps?: number }",
+ "FaultProxyViewDef": "export interface FaultProxyViewDef { id: string; name: string; target: string; port: number; rules: FaultRuleDef[]; running: boolean; address?: string; stats?: { requests: number; passed: number; delayed: number; errors: number; resets: number; hangs: number; throttled: number; upstreamErrors: number; since: string } }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

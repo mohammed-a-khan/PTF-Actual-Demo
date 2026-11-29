@@ -542,6 +542,26 @@ export async function main(argv: string[]): Promise<number> {
         return breaking && !argv.includes('--allow-breaking') ? 1 : 0;
     }
 
+    if (cmd === 'fault-proxy') {
+        // A fault proxy in front of a real service, without the Studio (a pipeline's resilience tests).
+        const target = arg(argv, '--target');
+        if (!target) { process.stderr.write('Usage: cs-test-studio fault-proxy --target <service address> [--port 0] [--host 127.0.0.1] [--latency ms] [--jitter ms] [--error-rate 0..1] [--error-status 503] [--reset-rate 0..1] [--hang-rate 0..1] [--kbps n] [--rules <rules.json>]\n'); return 2; }
+        const f = await import('./fault/proxy');
+        let rules: import('./fault/proxy').FaultRule[];
+        try {
+            rules = arg(argv, '--rules') ? (JSON.parse(fs.readFileSync(arg(argv, '--rules')!, 'utf8')) as unknown[]).map(f.validRule)
+                : [f.validRule({ latencyMs: arg(argv, '--latency'), jitterMs: arg(argv, '--jitter'), error: arg(argv, '--error-rate') ? { rate: arg(argv, '--error-rate'), status: arg(argv, '--error-status') ?? 503 } : undefined, resetRate: arg(argv, '--reset-rate'), hangRate: arg(argv, '--hang-rate'), bandwidthKbps: arg(argv, '--kbps') })];
+        } catch (e) { process.stderr.write(`${(e as Error).message}\n`); return 2; }
+        const p = new f.FaultProxy({ id: 'cli', name: 'cli', target, port: Number(arg(argv, '--port') ?? 0), host: arg(argv, '--host') ?? '127.0.0.1', rules });
+        await p.start();
+        process.stdout.write(`Fault proxy at ${p.address} → ${target}. Ctrl+C to stop.\n`);
+        const show = () => process.stdout.write(`${new Date().toISOString()} ${JSON.stringify(p.stats)}\n`);
+        const t = setInterval(show, 30_000);
+        await new Promise<void>((r) => { process.on('SIGINT', () => r()); process.on('SIGTERM', () => r()); });
+        clearInterval(t); show(); await p.stop();
+        return 0;
+    }
+
     if (cmd === 'monitor') {
         // The production monitors without the Studio open (on a server, as a service): the same definitions
         // (.cs-studio/monitors.json) and results as the Studio's. Alert addresses and test secrets come from the
@@ -714,6 +734,7 @@ export async function main(argv: string[]): Promise<number> {
         '  cs-test-studio security-scan (--url <address> [--max-pages 20] [--probe-cors] [--zap <api> [--zap-key-env NAME] [--active]] | --traces <folder> | --har <file>) [--fail-on high|medium|low|info|none] [--html|--sarif|--junit|--md <file>] [--repo <dir>]   (passive security checks; exit 1 when the gate fails)',
         '  cs-test-studio contract-verify <contract.pact.json> --base-url <provider> [--auth-env NAME] [--junit <file>]   (exit 1 when an interaction does not match)',
         '  cs-test-studio openapi-diff <old spec> <new spec> [--allow-breaking]   (exit 1 on a change that breaks consumers)',
+        '  cs-test-studio fault-proxy --target <service> [--port 0] [--latency ms] [--error-rate 0..1] [--reset-rate 0..1] [--hang-rate 0..1] [--kbps n] [--rules <file>]   (a slow or failing service on purpose, in front of a real one)',
         '  cs-test-studio monitor [--once [--all]] [--repo <dir>]   (the production monitors of .cs-studio/monitors.json without the Studio; --once: the due ones once, exit 1 on a failure)',
         '  cs-test-studio results-server [--dir <folder>] [--port 4730] [--host 0.0.0.0] [--tls-cert <file> --tls-key <file>]   (the team\'s load results; tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS)',
         '  cs-test-studio load-scheduler [--repo <dir>] [--team <folder>]   (the scheduled load tests while the Studio is closed: at log-in or as a service)',

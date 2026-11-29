@@ -120,6 +120,19 @@ export class CSBrowserManager {
                 await this.closeExistingBrowserProcesses(browserType);
             }
 
+            // A remote browser (BROWSER_WS_ENDPOINT): a cloud grid (BrowserStack, LambdaTest, Sauce Labs…) or a
+            // team's own Playwright browser server. A new remote browser per scenario (a grid session), with the
+            // same context options as a local one; the address carries the grid's capabilities and keys, so keep
+            // it in a secret (BROWSER_WS_ENDPOINT={env:GRID_WS} in the environment's config).
+            const wsEndpoint = this.config.get('BROWSER_WS_ENDPOINT');
+            if (wsEndpoint && !this.context) {
+                await this.connectRemote(browserType, wsEndpoint);
+                await this.createContext();
+                await this.createPage();
+                CSReporter.info(`Browser ${browserType} (remote) connected in ${Date.now() - startTime}ms`);
+                return;
+            }
+
             // Check for CDP connection mode (BROWSER_CDP_URL)
             // Connects to an already-running Edge/Chrome with remote debugging enabled.
             // This is the solution for enterprise VDIs with Conditional Access device compliance:
@@ -234,6 +247,7 @@ export class CSBrowserManager {
         const contextOptions: any = {
             headless: isHeadless,
             channel: browserType === 'edge' ? 'msedge' : undefined,
+            ...(this.config.get('BROWSER_EXECUTABLE_PATH', '') ? { executablePath: this.config.get('BROWSER_EXECUTABLE_PATH') } : {}),
             timeout: this.config.getNumber('BROWSER_LAUNCH_TIMEOUT', 30000),
             slowMo: this.config.getNumber('BROWSER_SLOWMO', 0),
             viewport: isHeadless ? {
@@ -351,6 +365,30 @@ export class CSBrowserManager {
      *   "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --remote-debugging-port=9222
      *   Or: start msedge --remote-debugging-port=9222
      */
+    /**
+     * Connect to a remote browser by its Playwright WebSocket address (browserType.connect). Extra headers
+     * (some grids sign in with a header): BROWSER_WS_HEADERS as JSON. Edge and Chrome connect as Chromium.
+     */
+    private async connectRemote(browserType: string, wsEndpoint: string): Promise<void> {
+        const pw = this.ensurePlaywright();
+        const kind = browserType === 'firefox' ? 'firefox' : browserType === 'webkit' || browserType === 'safari' ? 'webkit' : 'chromium';
+        let headers: Record<string, string> | undefined;
+        const raw = this.config.get('BROWSER_WS_HEADERS');
+        if (raw) {
+            try { headers = JSON.parse(raw); } catch { throw new Error('BROWSER_WS_HEADERS must be JSON, e.g. {"Authorization":"Bearer …"}'); }
+        }
+        // The address may hold keys: only its host is reported.
+        let where = 'the remote browser';
+        try { where = new URL(wsEndpoint).host; } catch { /* not a URL: said by connect */ }
+        CSReporter.info(`Connecting to a remote ${kind} browser at ${where}`);
+        try {
+            this.browser = await pw[kind].connect(wsEndpoint, { timeout: this.config.getNumber('BROWSER_LAUNCH_TIMEOUT', 30000), ...(headers ? { headers } : {}) });
+        } catch (error: any) {
+            const msg = String(error?.message ?? error).split('\n')[0].replace(wsEndpoint, where);
+            throw new Error(`Could not connect to the remote browser at ${where}: ${msg}`);
+        }
+    }
+
     private async connectOverCDP(cdpUrl: string): Promise<void> {
         const pw = this.ensurePlaywright();
 
@@ -437,6 +475,9 @@ export class CSBrowserManager {
             slowMo: this.config.getNumber('BROWSER_SLOWMO', 0),
             args: defaultArgs
         };
+        // A browser installed outside Playwright's cache (locked-down machines, a pre-installed Chromium).
+        const executablePath = this.config.get('BROWSER_EXECUTABLE_PATH', '');
+        if (executablePath) browserOptions.executablePath = executablePath;
 
         // Add proxy if configured
         const proxyEnabled = this.config.getBoolean('BROWSER_PROXY_ENABLED', false);
@@ -977,6 +1018,15 @@ export class CSBrowserManager {
                 omitContent: this.config.getBoolean('BROWSER_HAR_OMIT_CONTENT', false)
             };
             CSReporter.info(`HAR recording enabled: ${this.currentHarPath}`);
+        }
+
+        // Device emulation: a Playwright device profile ("iPhone 15", "Pixel 7", "iPad Pro 11") gives the viewport,
+        // user agent, pixel ratio, touch and mobile mode; BROWSER_USER_AGENT below still wins when set.
+        const deviceName = this.config.get('BROWSER_DEVICE', '');
+        if (deviceName) {
+            const device = (this.ensurePlaywright().devices as Record<string, Record<string, unknown>>)[deviceName];
+            if (!device) CSReporter.warn(`BROWSER_DEVICE "${deviceName}" is not a Playwright device name; the browser is not emulating a device.`);
+            else { const { defaultBrowserType, ...profile } = device; void defaultBrowserType; Object.assign(contextOptions, profile); CSReporter.info(`Emulating device: ${deviceName}`); }
         }
 
         // Add user agent if specified

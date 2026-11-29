@@ -816,6 +816,9 @@ export interface AppCovDef { id: string; project: string; env: string; run?: str
 
 export interface PactDef { consumer: { name: string }; provider: { name: string }; interactions: Array<{ description: string; request: { method: string; path: string; query?: string; headers?: Record<string, string>; body?: unknown }; response: { status: number; headers?: Record<string, string>; body?: unknown; matchingRules?: { body?: Record<string, unknown> } } }>; metadata: Record<string, unknown> }
 
+export interface FaultRuleDef { method?: string; path?: string; latencyMs?: number; jitterMs?: number; error?: { rate: number; status?: number; body?: string }; resetRate?: number; hangRate?: number; bandwidthKbps?: number }
+export interface FaultProxyViewDef { id: string; name: string; target: string; port: number; rules: FaultRuleDef[]; running: boolean; address?: string; stats?: { requests: number; passed: number; delayed: number; errors: number; resets: number; hangs: number; throttled: number; upstreamErrors: number; since: string } }
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1370,6 +1373,11 @@ export const api = {
     contractVerify: (file: string, baseUrl: string, authSecret?: string) => request<{ passed: boolean; results: Array<{ description: string; request: string; ok: boolean; problems: string[]; status?: number; ms?: number }> }>('POST', '/api/contracts/verify', { file, baseUrl, ...(authSecret ? { authSecret } : {}) }),
     contractCheckSpec: (file: string, spec: string) => request<{ results: Array<{ description: string; request: string; problems: string[] }> }>('POST', '/api/contracts/check-spec', { file, spec }),
     specDiff: (b: { old: string; oldRef?: string; new?: string; newRef?: string }) => request<{ changes: Array<{ kind: 'breaking' | 'change'; where: string; what: string }>; breaking: number }>('POST', '/api/contracts/spec-diff', b),
+    faults: () => request<{ proxies: FaultProxyViewDef[]; file: string }>('GET', '/api/faults'),
+    faultSave: (b: { id?: string; name: string; target: string; port: number; rules: FaultRuleDef[] }) => request<FaultProxyViewDef>('PUT', '/api/faults', b),
+    faultDelete: (id: string) => request<{ ok: true }>('DELETE', `/api/faults/${encodeURIComponent(id)}`),
+    faultStart: (id: string) => request<FaultProxyViewDef>('POST', `/api/faults/${encodeURIComponent(id)}/start`),
+    faultStop: (id: string) => request<FaultProxyViewDef>('POST', `/api/faults/${encodeURIComponent(id)}/stop`),
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });

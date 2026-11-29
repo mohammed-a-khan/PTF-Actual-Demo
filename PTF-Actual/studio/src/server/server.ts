@@ -181,6 +181,7 @@ import { SecurityScans, readSettings as readSecuritySettings, writeSettings as w
 import type { Exchange } from '../security/passive';
 import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
 import { zapScan } from '../security/zap';
+import { FaultProxy, FaultProxyDef, FaultRule, validRule } from '../fault/proxy';
 import { checkAgainstSpec, contractFromExchanges, diffSpecs, Pact, verifyPact } from '../contract/contract';
 import { AppCoverage, attribute, closeShared, CoverageRecorder, inspectorSocket, ScenarioTime, testsForFiles } from '../coverage/appCoverage';
 import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
@@ -6545,6 +6546,60 @@ export function createServer(opts: ServerOptions): StudioServer {
         const newText = await textAt(newFile, typeof b.newRef === 'string' && b.newRef ? b.newRef : undefined);
         try { const changes = diffSpecs(oldText, newText); return { changes, breaking: changes.filter((c) => c.kind === 'breaking').length }; }
         catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    // ---- Fault proxies: a real service made slow or unreliable on purpose (in front of it), to see how the
+    // application copes. The team's definitions: .cs-studio/fault-proxies.json; running ones live in this Studio.
+    const FAULTS_FILE = '.cs-studio/fault-proxies.json';
+    const readFaultDefs = (): FaultProxyDef[] => { try { const j = JSON.parse(fs.readFileSync(path.join(opts.repoRoot, FAULTS_FILE), 'utf8')); return Array.isArray(j.proxies) ? j.proxies : []; } catch { return []; } };
+    const writeFaultDefs = (l: FaultProxyDef[]) => { const f = path.join(opts.repoRoot, FAULTS_FILE); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `${JSON.stringify({ proxies: l }, null, 2)}\n`); };
+    const runningFaults = new Map<string, FaultProxy>();
+    app.addHook('onClose', async () => { for (const p of runningFaults.values()) await p.stop().catch(() => undefined); runningFaults.clear(); });
+    const faultView = (d: FaultProxyDef) => { const r = runningFaults.get(d.id); return { ...d, running: !!r, ...(r ? { address: r.address, stats: r.stats } : {}) }; };
+    app.get('/api/faults', async () => ({ proxies: readFaultDefs().map(faultView), file: FAULTS_FILE }));
+    app.put('/api/faults', async (req) => {
+        const b = body(req);
+        const name = str(b.name, 'name', { max: 80 }).trim();
+        if (!name) throw new BadRequest('Name the proxy.');
+        const target = str(b.target, 'target', { max: 500 }).trim();
+        try { if (!/^https?:$/.test(new URL(target).protocol)) throw new Error(); } catch { throw new BadRequest('The service behind the proxy: an http(s) address.'); }
+        const port = Number(b.port ?? 0);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new BadRequest('Port: 0 (any free one) to 65535.');
+        let rules: FaultRule[];
+        try { rules = (Array.isArray(b.rules) ? b.rules : []).slice(0, 50).map(validRule); } catch (e) { throw new BadRequest((e as Error).message); }
+        const list = readFaultDefs();
+        const id = typeof b.id === 'string' && list.some((x) => x.id === b.id) ? b.id : Date.now().toString(36);
+        const d: FaultProxyDef = { id, name, target, port, rules };
+        writeFaultDefs(list.some((x) => x.id === id) ? list.map((x) => (x.id === id ? d : x)) : [...list, d]);
+        // A running proxy takes the new rules at once.
+        const r = runningFaults.get(id);
+        if (r) r.def.rules = rules;
+        return faultView(d);
+    });
+    app.delete('/api/faults/:id', async (req) => {
+        const id = String((req.params as { id: string }).id);
+        await runningFaults.get(id)?.stop();
+        runningFaults.delete(id);
+        writeFaultDefs(readFaultDefs().filter((x) => x.id !== id));
+        return { ok: true };
+    });
+    app.post('/api/faults/:id/start', async (req) => {
+        const d = readFaultDefs().find((x) => x.id === String((req.params as { id: string }).id));
+        if (!d) throw new BadRequest('No such proxy.');
+        if (runningFaults.has(d.id)) throw new BadRequest('It is running.');
+        const p = new FaultProxy(d);
+        try { await p.start(); } catch (e) { throw new BadRequest(/EADDRINUSE/.test((e as Error).message) ? `Port ${d.port} is in use: choose another (or 0 for any free one).` : (e as Error).message); }
+        runningFaults.set(d.id, p);
+        log('fault.start', `Started the fault proxy ${d.name} at ${p.address} in front of ${d.target}`);
+        return faultView(d);
+    });
+    app.post('/api/faults/:id/stop', async (req) => {
+        const id = String((req.params as { id: string }).id);
+        const p = runningFaults.get(id);
+        if (!p) throw new BadRequest('It is not running.');
+        await p.stop();
+        runningFaults.delete(id);
+        log('fault.stop', `Stopped the fault proxy ${p.def.name}: ${p.stats.requests} requests, ${p.stats.errors} errors, ${p.stats.resets} resets, ${p.stats.hangs} hangs, ${p.stats.delayed} delayed`);
+        return { ...faultView(p.def), stats: p.stats };
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */
