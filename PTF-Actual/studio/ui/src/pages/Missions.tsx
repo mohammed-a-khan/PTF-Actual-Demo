@@ -228,7 +228,7 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
 }
 
 /** Screens a mission is often opened from, by name (for "Back to …" inside the drawer). */
-const FROM_TITLE: Record<string, string> = { inbox: 'Inbox', agents: 'Agents', 'agent-builder': 'Agent builder', knowledge: 'Knowledge', runs: 'Run tests', quality: 'Quality', activity: 'Activity', notify: 'Notifications', prs: 'Pull requests', work: 'Work items' };
+const FROM_TITLE: Record<string, string> = { appmap: 'App map', testdata: 'Test data', security: 'Security', inbox: 'Inbox', agents: 'Agents', 'agent-builder': 'Agent builder', knowledge: 'Knowledge', runs: 'Run tests', quality: 'Quality', activity: 'Activity', notify: 'Notifications', prs: 'Pull requests', work: 'Work items' };
 
 function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: { id: string; onClose: () => void; onChanged: () => void; openConversation: (session: string) => void; onDelete: (id: string) => Promise<void> }) {
     const { message, modal } = App.useApp();

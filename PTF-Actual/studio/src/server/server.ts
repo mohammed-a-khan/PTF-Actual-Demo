@@ -181,6 +181,7 @@ import { SecurityScans, readSettings as readSecuritySettings, writeSettings as w
 import type { Exchange } from '../security/passive';
 import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
 import { zapScan } from '../security/zap';
+import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
 export interface ServerOptions {
@@ -6231,6 +6232,55 @@ export function createServer(opts: ServerOptions): StudioServer {
         fs.rmSync(path.join(snapDir(project), `${snapshotSlug(p.name)}.json`), { force: true });
         log('testdata.snapshot', `Deleted the snapshot "${p.name}" of ${project}`);
         return { ok: true };
+    });
+    // ---- The application's map: its screens and forms, which the tests already open (from the traces of recent
+    // UI runs), and test ideas for the rest; the explore-and-automate mission turns the chosen ideas into tests.
+    const appMapFile = (project: string) => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'app-maps', `${project}.json`);
+    /** The pages the recent UI runs of a project opened (from their traces), for "tested". */
+    const visitedByRuns = (project: string) => {
+        const visits: Array<{ url: string; contentType?: string }> = [];
+        const runs = runner.list().filter((r) => r.state !== 'running' && r.summary?.reportDir && r.request.project === project).slice(0, 10);
+        for (const r of runs) {
+            try {
+                const { files } = uiRunTraces(r.id);
+                for (const f of files.slice(0, 50)) {
+                    if (/\.har$/i.test(f.file) || fs.statSync(f.abs).size > 300 * 1024 * 1024) continue;
+                    for (const x of exchangesFromTrace(fs.readFileSync(f.abs), '')) if (x.method === 'GET') visits.push({ url: x.url, contentType: x.responseHeaders['content-type'] });
+                }
+            } catch { /* a run without traces */ }
+        }
+        return { visits, runs: runs.length };
+    };
+    app.get('/api/explore/map', async (req) => {
+        const project = apiProject((req.query as Record<string, unknown>).project);
+        try { return JSON.parse(fs.readFileSync(appMapFile(project), 'utf8')); } catch { return null; }
+    });
+    app.post('/api/explore/map', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
+        const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const url = (str(b.url, 'url', { optional: true, max: 2000 }) ?? '').trim() || values.BASE_URL || values.APP_URL || '';
+        try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address to map.' : `No address: give one, or set BASE_URL for ${project}/${env}.`); }
+        const n = personal().network;
+        let pw: unknown;
+        try { pw = loadPlaywright(opts.repoRoot); } catch { pw = require('playwright'); }
+        const t0 = Date.now();
+        const r = await crawlApp(pw, { url, maxPages: Math.max(1, Math.min(150, Number(b.maxPages) || 40)), perPattern: Math.max(1, Math.min(5, Number(b.perPattern) || 2)), ignoreHttpsErrors: b.ignoreHttpsErrors === true, ...(n.proxyMode === 'manual' && n.proxyUrl ? { proxy: { server: n.proxyUrl, bypass: n.bypass.join(',') } } : {}) }).catch((e) => { throw new BadRequest((e as Error).message.split('\n')[0]); });
+        const { visits, runs } = visitedByRuns(project);
+        const tested = testedPatterns(visits, new URL(url).origin);
+        for (const s of r.screens) s.tested = tested.has(s.pattern);
+        const ideas = testIdeas(r.screens);
+        const map = { project, env, url, at: new Date().toISOString(), ms: Date.now() - t0, pages: r.pages, runsRead: runs, screens: r.screens, ideas, errors: r.errors };
+        try { fs.mkdirSync(path.dirname(appMapFile(project)), { recursive: true }); fs.writeFileSync(appMapFile(project), JSON.stringify(map)); } catch { /* shown anyway */ }
+        log('explore.map', `Mapped ${url}: ${r.screens.length} screens (${r.screens.filter((s) => s.tested).length} opened by tests), ${ideas.length} test ideas`, { project, env });
+        return map;
+    });
+    app.post('/api/explore/plan', async (req) => {
+        const b = body(req);
+        const ideas = (Array.isArray(b.ideas) ? b.ideas : []).slice(0, 60).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { screen: String(o.screen ?? ''), title: String(o.title ?? ''), steps: Array.isArray(o.steps) ? (o.steps as unknown[]).map(String).slice(0, 30) : [], risk: (['high', 'medium', 'low'].includes(String(o.risk)) ? String(o.risk) : 'medium') as TestIdea['risk'], why: String(o.why ?? '') }; });
+        if (!ideas.length) throw new BadRequest('Choose at least one test idea.');
+        return { text: planText(str(b.app ?? 'the application', 'app', { max: 300 }), ideas) };
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */

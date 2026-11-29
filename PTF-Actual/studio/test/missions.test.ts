@@ -274,7 +274,7 @@ test('mission routes: templates, start with a fake agent, answer, memory accepte
         const srv = createServer({ repoRoot: dir, store, userName: 'Tester', token: 'tk', missionAgent: a.agent, missionRunTests: async () => ({ id: 'x', state: 'passed' }) });
         const call = async (method: string, url: string, payload?: unknown) => { const r = await srv.app.inject({ method: method as never, url, headers: { authorization: 'Bearer tk' }, ...(payload ? { payload: payload as never } : {}) }); return { status: r.statusCode, json: (() => { try { return r.json(); } catch { return r.body; } })() as any }; }; // eslint-disable-line @typescript-eslint/no-explicit-any
         const list = await call('GET', '/api/missions');
-        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'automate-testcase', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'code-review', 'fix-review', 'team-story', 'explore-app']);
+        assert.deepEqual(list.json.templates.map((t: { key: string }) => t.key), ['fix-failing', 'automate-story', 'automate-testcase', 'heal-locators', 'flaky-hunter', 'coverage-gaps', 'review-pr', 'code-review', 'fix-review', 'team-story', 'automate-app', 'explore-app']);
         assert.equal((await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: {} })).status, 400);
         const st = await call('POST', '/api/missions', { key: 'coverage-gaps', inputs: { project: 'shop', scope: 'sprint 12' } });
         assert.equal(st.status, 200, JSON.stringify(st.json));

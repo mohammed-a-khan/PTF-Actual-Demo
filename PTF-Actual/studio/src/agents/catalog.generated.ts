@@ -3425,6 +3425,33 @@ export const CALLS: CatalogCall[] = [
   "result": "{ ok: true }"
  },
  {
+  "name": "appMap",
+  "area": "explore",
+  "method": "GET",
+  "path": "/api/explore/map",
+  "args": "project: string",
+  "query": "{ project }",
+  "result": "AppMapDef | null"
+ },
+ {
+  "name": "appMapRun",
+  "area": "explore",
+  "method": "POST",
+  "path": "/api/explore/map",
+  "args": "b: { project: string; env: string; url?: string; maxPages?: number; perPattern?: number; ignoreHttpsErrors?: boolean }",
+  "body": "b",
+  "result": "AppMapDef"
+ },
+ {
+  "name": "appMapPlan",
+  "area": "explore",
+  "method": "POST",
+  "path": "/api/explore/plan",
+  "args": "app: string, ideas: AppIdeaDef[]",
+  "body": "{ app, ideas }",
+  "result": "{ text: string }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4111,6 +4138,10 @@ export const TYPES: Record<string, string> = {
  "TdPiiDef": "export interface TdPiiDef { columns: Array<{ name: string; type: string }>; found: Array<{ column: string; kind: string; why: string; strategy: TdStrategy }>; sample: number; preview: { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>> } }",
  "TdSnapshotRow": "export interface TdSnapshotRow { name: string; env: string; alias: string; createdAt: string; by: string; note?: string; tables: Array<{ name: string; rows: number; truncated: boolean }> }",
  "TdChangeDef": "export interface TdChangeDef { table: string; added: number; removed: number; changed: number; same: boolean; examples: { added: string[]; removed: string[]; changed: Array<{ key: string; column: string; source: unknown; target: unknown }> } }",
+ "AppFieldDef": "export interface AppFieldDef { name: string; label: string; type: string; required: boolean; options?: string[]; maxLength?: number; pattern?: string }",
+ "AppScreenDef": "export interface AppScreenDef { pattern: string; urls: string[]; title: string; headings: string[]; forms: Array<{ action: string; method: string; fields: AppFieldDef[]; submit: string; password: boolean; search: boolean }>; buttons: string[]; links: number; status?: number; tested: boolean; error?: string }",
+ "AppIdeaDef": "export interface AppIdeaDef { screen: string; title: string; steps: string[]; risk: 'high' | 'medium' | 'low'; why: string }",
+ "AppMapDef": "export interface AppMapDef { project: string; env: string; url: string; at: string; ms: number; pages: number; runsRead: number; screens: AppScreenDef[]; ideas: AppIdeaDef[]; errors: Array<{ url: string; error: string }> }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

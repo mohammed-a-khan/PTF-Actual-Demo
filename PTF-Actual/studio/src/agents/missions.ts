@@ -263,6 +263,28 @@ You lead a team; work through them:
 }
 
 TEMPLATES.push({
+    key: 'automate-app', title: 'Explore and automate',
+    about: 'Turns the screens no test opens yet into tests: works from the application map\'s test plan (or maps the application itself), reuses the project\'s steps and pages, writes the features, data, page objects and steps to the framework\'s standards and runs them until they pass. The Studio runs the new features to prove it.',
+    inputs: [P, E, { key: 'plan', label: 'Test plan', multiline: true, placeholder: 'From App map: the test ideas you picked. Empty: the agent maps the application and plans itself (you approve the plan).' }, { key: 'url', label: 'Application address', placeholder: 'Empty: BASE_URL of the environment' }],
+    writes: true, budget: { minutes: 120, modelCalls: 320, attempts: 3 },
+    goal: (c) => `Goal: the screens of the application that no test opens yet are tested in project ${c.inputs.project}, environment ${c.inputs.env}, and the new features pass.
+Application: ${c.inputs.url || `the BASE_URL of ${c.inputs.env} (studio_call GET /api/env/resolve?project=${c.inputs.project}&env=${c.inputs.env})`}.
+${c.inputs.plan?.trim() ? `The person picked these test ideas (already approved: automate them; ask with mission_ask only if one cannot be automated as written):\n${c.inputs.plan.trim()}` : `1. Map the application: studio_call POST /api/explore/map { "project": "${c.inputs.project}", "env": "${c.inputs.env}"${c.inputs.url ? `, "url": "${c.inputs.url}"` : ''} } gives its screens, forms, which screens the tests already open, and test ideas ranked by risk.
+2. Choose the most valuable ideas (high risk first, at most 12), write them as a plan (the feature text) and submit it with mission_ask (kind "plan"); wait for approval or changes.`}
+Then:
+- Read the project's features, steps and pages first; reuse them (a step that exists is used as it is; never change what an existing step or page method does).
+- Explore each screen in the Studio browser for its elements and messages; write page objects with @CSGetElement and descriptions, steps, and JSON test data (Scenario Outline with runFlag) to the framework's standards; no fixed waits, no hard-coded addresses or passwords (secrets from the store).
+- A check that would need production data, or a step a person must judge, goes in findings instead of a fake test.
+- Run the features with tests_run until they pass; run them once more.
+Report with verify.features = the feature files you wrote, and findings for any idea you could not automate.`,
+    verify: (c, r) => {
+        const features = [...new Set([...c.changedFiles.filter((f) => f.endsWith('.feature')), ...(r.verify?.features ?? []).filter((f) => c.changedFiles.includes(f))])];
+        if (!features.length) return { kind: 'fail', why: 'No feature file was written in the mission\'s copy.' };
+        return { kind: 'tests', request: { project: c.inputs.project, env: c.inputs.env, features, headless: true }, repeat: 1, why: `The ${features.length} new or changed feature(s) run in the mission's copy.` };
+    },
+});
+
+TEMPLATES.push({
     key: 'explore-app', title: 'Explore the application',
     about: 'An exploratory testing session on a charter: tours the screens like a tester (wrong input, limits, back and refresh, double submit, empty and long values), logs what it covered, bugs with steps and screenshots, risks, questions and test ideas. Several explorers can tour at once, each in its own browser. Changes nothing.',
     inputs: [P, E, { key: 'charter', label: 'Charter', required: true, multiline: true, placeholder: 'What to explore and what to look for, e.g. the checkout with discount codes: wrong, expired and stacked codes, rounding' }, { key: 'url', label: 'Application address', placeholder: 'Empty: BASE_URL of the environment' }, { key: 'explorers', label: 'Explorers at once (1 to 3)', kind: 'number', placeholder: '1' }],

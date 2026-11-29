@@ -793,6 +793,11 @@ export interface TdPiiDef { columns: Array<{ name: string; type: string }>; foun
 export interface TdSnapshotRow { name: string; env: string; alias: string; createdAt: string; by: string; note?: string; tables: Array<{ name: string; rows: number; truncated: boolean }> }
 export interface TdChangeDef { table: string; added: number; removed: number; changed: number; same: boolean; examples: { added: string[]; removed: string[]; changed: Array<{ key: string; column: string; source: unknown; target: unknown }> } }
 
+export interface AppFieldDef { name: string; label: string; type: string; required: boolean; options?: string[]; maxLength?: number; pattern?: string }
+export interface AppScreenDef { pattern: string; urls: string[]; title: string; headings: string[]; forms: Array<{ action: string; method: string; fields: AppFieldDef[]; submit: string; password: boolean; search: boolean }>; buttons: string[]; links: number; status?: number; tested: boolean; error?: string }
+export interface AppIdeaDef { screen: string; title: string; steps: string[]; risk: 'high' | 'medium' | 'low'; why: string }
+export interface AppMapDef { project: string; env: string; url: string; at: string; ms: number; pages: number; runsRead: number; screens: AppScreenDef[]; ideas: AppIdeaDef[]; errors: Array<{ url: string; error: string }> }
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1319,6 +1324,9 @@ export const api = {
     tdChanges: (project: string, name: string) => request<{ snapshot: string; env: string; alias: string; tables: TdChangeDef[] }>('GET', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}/changes`),
     tdRestore: (project: string, name: string) => request<{ statements: number; order: string[]; notes: string[]; rows: number }>('POST', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}/restore`, { confirm: true }),
     tdDeleteSnapshot: (project: string, name: string) => request<{ ok: true }>('DELETE', `/api/testdata/snapshots/${encodeURIComponent(project)}/${encodeURIComponent(name)}`),
+    appMap: (project: string) => request<AppMapDef | null>('GET', '/api/explore/map' + q({ project })),
+    appMapRun: (b: { project: string; env: string; url?: string; maxPages?: number; perPattern?: number; ignoreHttpsErrors?: boolean }) => request<AppMapDef>('POST', '/api/explore/map', b),
+    appMapPlan: (app: string, ideas: AppIdeaDef[]) => request<{ text: string }>('POST', '/api/explore/plan', { app, ideas }),
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });
