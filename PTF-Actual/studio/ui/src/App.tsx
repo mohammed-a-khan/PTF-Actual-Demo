@@ -4,7 +4,7 @@ import { Alert, App, Badge, Button, Divider, Drawer, Dropdown, Form, Input, Layo
 import {
     ArrowLeftOutlined, LeftOutlined, RightOutlined,
     ApiOutlined, ArrowDownOutlined, DashboardOutlined, DatabaseOutlined, FilePdfOutlined, FieldTimeOutlined, LineChartOutlined, PlayCircleOutlined, RiseOutlined, SwapOutlined, ArrowUpOutlined, BranchesOutlined, CloudSyncOutlined, DownOutlined, EnvironmentOutlined,
-    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
+    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
     InboxOutlined,
 } from '@ant-design/icons';
 import { api, GateResult, hasToken, LogEntry, setProtectedRunConfirm } from './api';
@@ -34,6 +34,7 @@ import { onAgentContext, setAgentScreen } from './agentContext';
 import { ApiRunner } from './pages/ApiRunner';
 import { Database } from './pages/Database';
 import { PdfChecks } from './pages/PdfChecks';
+import { Security } from './pages/Security';
 import { Health } from './pages/Health';
 import { Missions } from './pages/Missions';
 import { Inbox } from './pages/Inbox';
@@ -50,12 +51,13 @@ import { Coverage } from './pages/Coverage';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 
-type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     code: { title: 'Code', about: '' },
     runs: { title: 'Run tests', about: 'Pick features, tags or scenarios and run them on this computer.' },
     visual: { title: 'Visual review', about: 'Screenshots and accessibility checks from the runs: see what changed and approve it as the new baseline.' },
+    security: { title: 'Security', about: 'Passive security checks of the traffic your tests make (UI and API runs) or of a site, and ZAP when the team has one: what an attacker could use and how to fix it.' },
     healing: { title: 'Healed locators', about: 'Elements the framework found with another locator than the page object\'s: update the page object or dismiss.' },
     quality: { title: 'Quality', about: 'How each scenario does across the runs on this computer (failing, flaky, causes, quarantine, the quality gate), and the results published to Azure DevOps.' },
     'agent-builder': { title: 'Agent builder', about: 'Your team\'s own agents: an assistant to chat with, or a mission that works alone and is checked by the Studio. Kept in the repository.' },
@@ -88,7 +90,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -505,6 +507,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'quality', icon: <SafetyCertificateOutlined />, label: 'Quality' },
                             { key: 'healing', icon: <MedicineBoxOutlined />, label: 'Healed locators' },
                             { key: 'visual', icon: <EyeOutlined />, label: 'Visual review' },
+                            { key: 'security', icon: <SecurityScanOutlined />, label: 'Security' },
                             { key: 'recorder', icon: <VideoCameraOutlined />, label: 'Recorder' },
                         ] },
                         { type: 'group', label: collapsed ? null : 'Agents', children: [
@@ -574,6 +577,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     <div style={{ display: page === 'api' ? 'block' : 'none' }}><ApiWorkspace /></div>
                     <div style={{ display: page === 'db' ? 'block' : 'none' }}><Database /></div>
                     {page === 'pdf' && <PdfChecks />}
+                    {page === 'security' && <Security />}
                     {page === 'health' && <Health />}
                     {page === 'notify' && <Notifications />}
                     <div style={{ display: page === 'recorder' ? 'block' : 'none' }}><Recorder /></div>

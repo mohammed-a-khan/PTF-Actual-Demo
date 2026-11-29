@@ -89,6 +89,7 @@ const AGENT_ONLY = [
     { name: 'apiMonitorRuns', area: 'apiws', method: 'GET', path: '/api/apiws/monitors/:id/runs', args: 'id: string', result: '{ runs: ApiRunJob[] }' },
     { name: 'loadSlaProfile', area: 'load', method: 'GET', path: '/api/load/sla-profile', args: 'file: string', query: 'file', result: '{ file: string; profile: { name: string; description?: string; slas: LoadSla[]; interval?: number } }' },
     { name: 'knowledgeRemoveInvalid', area: 'knowledge', method: 'POST', path: '/api/knowledge/sources/remove-invalid', args: 'index: number', body: '{ index }', result: '{ sources: unknown }' },
+    { name: 'securityReportText', area: 'security', method: 'GET', path: '/api/security/scans/:id/report', args: 'id: string, format?: \'md\' | \'sarif\' | \'junit\' | \'html\'', query: 'format', result: 'the scan as Markdown (for a pull request comment), SARIF, JUnit XML or HTML' },
 ];
 
 function catalog(text) {

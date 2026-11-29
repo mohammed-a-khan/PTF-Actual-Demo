@@ -456,6 +456,55 @@ export async function main(argv: string[]): Promise<number> {
         return ok ? 0 : 1;
     }
 
+    if (cmd === 'security-scan') {
+        // Passive security checks in a pipeline: a site (--url, opened in a browser, link by link), the traces and
+        // HAR files of a framework run (--traces <folder>), a HAR (--har), or ZAP (--zap <api address>).
+        const { passiveScan, markAccepted, countBySeverity, gateFails, SEVERITIES } = await import('./security/passive');
+        const { exchangesFromHar, exchangesFromTrace, scanPages } = await import('./security/sources');
+        const { readSettings } = await import('./security/service');
+        const { htmlReport, junitReport, sarifReport, markdownReport } = await import('./security/report');
+        const settings = readSettings(repoDir);
+        const failOn = (arg(argv, '--fail-on') ?? settings.failOn) as import('./security/passive').Severity | 'none';
+        if (![...SEVERITIES, 'none'].includes(failOn)) { process.stderr.write('--fail-on: high, medium, low, info or none\n'); return 2; }
+        const url = arg(argv, '--url'), traces = arg(argv, '--traces'), har = arg(argv, '--har'), zap = arg(argv, '--zap');
+        if (!url && !traces && !har) { process.stderr.write('Usage: cs-test-studio security-scan (--url <address> [--max-pages 20] [--probe-cors] [--zap <api> [--zap-key-env NAME] [--active]] | --traces <folder> | --har <file>) [--fail-on high|medium|low|info|none] [--html <file>] [--sarif <file>] [--junit <file>] [--md <file>] [--repo <dir>]\n'); return 2; }
+        const exchanges: import('./security/passive').Exchange[] = [];
+        const extra: import('./security/passive').SecurityFinding[] = [];
+        let target = url ?? traces ?? har ?? '';
+        let kind: import('./security/report').SecurityScan['kind'] = url ? 'page' : traces ? 'ui-run' : 'har';
+        const problems: Array<{ url: string; error: string }> = [];
+        let pages: string[] | undefined;
+        if (url && zap) {
+            const { zapScan } = await import('./security/zap');
+            const keyEnv = arg(argv, '--zap-key-env');
+            const r = await zapScan({ api: zap, ...(keyEnv && process.env[keyEnv] ? { key: process.env[keyEnv] } : {}), target: url, active: argv.includes('--active'), maxMinutes: Number(arg(argv, '--minutes') ?? 30), onStep: (t) => process.stdout.write(`${t}\n`) });
+            extra.push(...r.findings); kind = 'zap';
+        } else if (url) {
+            let pw: unknown;
+            try { pw = (await import('./load/browserPath')).loadPlaywright(repoDir); } catch { pw = require('playwright'); }
+            const r = await scanPages(pw, { url, maxPages: Number(arg(argv, '--max-pages') ?? 20), probeCors: argv.includes('--probe-cors'), onPage: (u, n) => process.stdout.write(`Page ${n}: ${u}\n`) });
+            exchanges.push(...r.exchanges); problems.push(...r.errors); pages = r.pages;
+        }
+        if (traces) {
+            const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : /\.(zip|har)$/i.test(e.name) ? [path.join(d, e.name)] : []));
+            for (const f of walk(path.resolve(traces))) {
+                try { exchanges.push(...(/\.har$/i.test(f) ? exchangesFromHar(JSON.parse(fs.readFileSync(f, 'utf8')), path.basename(f)) : exchangesFromTrace(fs.readFileSync(f), path.basename(f)))); }
+                catch (e) { problems.push({ url: f, error: (e as Error).message.split('\n')[0] }); }
+            }
+            target = traces;
+        }
+        if (har) exchanges.push(...exchangesFromHar(JSON.parse(fs.readFileSync(har, 'utf8')), path.basename(har)));
+        const findings = markAccepted([...extra.filter((f) => !settings.disabled.includes(f.rule)), ...passiveScan(exchanges, { disabled: settings.disabled })], settings.accepted);
+        const scan: import('./security/report').SecurityScan = { id: 'cli', project: '', kind, target, startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), state: 'finished', requests: exchanges.length, findings, failOn, ...(pages ? { pages } : {}), ...(problems.length ? { problems } : {}) };
+        const write = (flag: string, data: () => string) => { const f = arg(argv, flag); if (!f) return; fs.mkdirSync(path.dirname(path.resolve(f)), { recursive: true }); fs.writeFileSync(f, data()); process.stdout.write(`${flag.slice(2)}: ${f}\n`); };
+        write('--html', () => htmlReport(scan)); write('--sarif', () => sarifReport(scan)); write('--junit', () => junitReport(scan)); write('--md', () => markdownReport(scan));
+        const c = countBySeverity(findings);
+        for (const f of findings) process.stdout.write(`${f.accepted ? 'accepted' : f.severity.toUpperCase().padEnd(8)} ${f.title} — ${f.origin} (${f.where.length})\n`);
+        const failed = gateFails(findings, failOn);
+        process.stdout.write(`${exchanges.length} requests read. ${SEVERITIES.map((v) => `${c[v]} ${v}`).join(', ')}. ${failed ? `FAILED (gate: ${failOn} or worse)` : 'PASSED'}\n`);
+        return failed ? 1 : 0;
+    }
+
     if (cmd === 'results-server') {
         // The team's load results on a server (tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS; comma-separated, 16+ characters).
         const dir = path.resolve(arg(argv, '--dir') ?? path.join(require('os').homedir(), '.cs-test-studio', 'team-results'));
@@ -590,6 +639,7 @@ export async function main(argv: string[]): Promise<number> {
         '  cs-test-studio docs <test/<project>/api/<name>.collection.json> [--html <file>] [--md <file>] [--repo <dir>]',
         '  cs-test-studio run <test/<project>/api/<name>.collection.json> [--env <env>] [--iterations <n>] [--data <file>] [--folder <name>] [--var name=value] [--bail] [--junit <file>] [--json <file>] [--html <file>] [--repo <dir>]',
         '  cs-test-studio load <test/<project>/load/<name>.load.json> [--env <env>] [--part <n>/<parts>] [--start-at <time>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--team <folder>] [--repo <dir>]',
+        '  cs-test-studio security-scan (--url <address> [--max-pages 20] [--probe-cors] [--zap <api> [--zap-key-env NAME] [--active]] | --traces <folder> | --har <file>) [--fail-on high|medium|low|info|none] [--html|--sarif|--junit|--md <file>] [--repo <dir>]   (passive security checks; exit 1 when the gate fails)',
         '  cs-test-studio results-server [--dir <folder>] [--port 4730] [--host 0.0.0.0] [--tls-cert <file> --tls-key <file>]   (the team\'s load results; tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS)',
         '  cs-test-studio load-scheduler [--repo <dir>] [--team <folder>]   (the scheduled load tests while the Studio is closed: at log-in or as a service)',
         '  cs-test-studio load-merge <part1.json> <part2.json> … [--baseline <results.json>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--summary <file>] [--team <folder>]',

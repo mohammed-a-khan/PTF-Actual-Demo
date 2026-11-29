@@ -104,6 +104,7 @@ import { differentScenarios, htmlToPdf, loadComparisonDocx, loadComparisonHtml, 
 import { compareRuns as compareLoadRuns, explainRun } from '../load/explain';
 import { DbSessions } from '../db/sessions';
 import { DbType, DRIVER, listConnections, protectedEnvironment } from '../db/connections';
+import { loadPlaywright } from '../load/browserPath';
 import { describeSource, loadDataRows } from '../data/load';
 import { validSource } from '../data/source';
 import { RecorderSessions, RecordOptions } from '../recorder/session';
@@ -173,6 +174,11 @@ import { checkUnchanged, createEnvironment, removeKey, setValue, storeSecret } f
 import { AdoClient, AdoSettings } from '../ado/client';
 import { pipelineFile, testPipeline, TestPipelineOptions } from '../run/pipelineYaml';
 import { adoSettingsFor, checkInAdo, readPipelineSettings, requirements, syncToAdo, writePipelineSettings } from '../ado/pipelineSecrets';
+import { SecurityScans, readSettings as readSecuritySettings, writeSettings as writeSecuritySettings, SETTINGS_PATH as SECURITY_SETTINGS_PATH, ruleList as securityRuleList } from '../security/service';
+import type { Exchange } from '../security/passive';
+import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
+import { zapScan } from '../security/zap';
+import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
 export interface ServerOptions {
     repoRoot: string;
@@ -5912,6 +5918,156 @@ export function createServer(opts: ServerOptions): StudioServer {
         const applied = applyOf(change, model, b);
         log('pdf.feature', `Wrote ${out}`, { file: out, ...(applied.recoveryDir ? { recoveryDir: relPath(applied.recoveryDir) } : {}) });
         return { file: out, exists: true, text, warnings };
+    });
+    // ---- Security checks: the traffic of tests (UI runs' traces, API runs, a HAR, a page scan) read by passive
+    // rules, and ZAP's alerts when the team has a ZAP. The settings and accepted risks: .cs-studio/security.json.
+    const security = new SecurityScans({ dir: path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'security'), repoRoot: opts.repoRoot, knownSecrets: () => { try { return opts.store.exists ? opts.store.knownSecrets().map((k) => k.value) : []; } catch { return []; } }, log: (a, s) => log(a, s) });
+    const secFailOn = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : ['high', 'medium', 'low', 'info', 'none'].includes(String(v)) ? String(v) as SecurityScan['failOn'] : (() => { throw new BadRequest('failOn: high, medium, low, info or none.'); })());
+    const secKey = (ref?: string) => { if (!ref) return undefined; const m = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(ref.trim()); return m ? process.env[m[1]] : studioSecret(ref.trim()); };
+    const uiRunTraces = (id: string) => {
+        const r = runner.get(id);
+        if (!r) throw new BadRequest('Unknown run.');
+        if (r.state === 'running' || !r.summary?.reportDir) throw new BadRequest('The run has no results yet.');
+        const base = runner.base(r);
+        const ev = readEvidence(base, r.summary.reportDir, { features: indexFeatures(base), ran: r.request.features });
+        const root = path.join(base, ev.resultsRoot);
+        const files = new Map<string, string>();
+        for (const sc of ev.scenarios) for (const f of sc.files) if (f.kind === 'trace' && !files.has(f.file)) files.set(f.file, sc.name);
+        for (const f of ev.run) if (f.kind === 'trace' && !files.has(f.file)) files.set(f.file, '');
+        for (const f of ev.run) if (f.kind === 'har' && !files.has(f.file)) files.set(f.file, '');
+        return { r, root, files: [...files.entries()].map(([file, scenario]) => ({ abs: path.resolve(root, file), file, scenario })).filter((x) => x.abs.startsWith(path.resolve(root) + path.sep)) };
+    };
+    app.get('/api/security/settings', async () => ({ ...readSecuritySettings(opts.repoRoot), rules: securityRuleList(), file: SECURITY_SETTINGS_PATH }));
+    app.put('/api/security/settings', async (req) => {
+        const b = body(req);
+        const cur = readSecuritySettings(opts.repoRoot);
+        const ids = new Set(securityRuleList().map((r) => r.id));
+        const disabled = Array.isArray(b.disabled) ? (b.disabled as unknown[]).map(String).filter((x) => ids.has(x) || /^zap-/.test(x)) : cur.disabled;
+        const zapApi = b.zap && typeof b.zap === 'object' ? str((b.zap as Record<string, unknown>).api, 'zap.api', { optional: true, max: 300 }) : undefined;
+        const zapKey = b.zap && typeof b.zap === 'object' ? str((b.zap as Record<string, unknown>).key, 'zap.key', { optional: true, max: 200 }) : undefined;
+        if (zapApi && !/^https?:\/\/[^\s]+$/i.test(zapApi)) throw new BadRequest('ZAP address: http(s)://host:port');
+        // The key is a reference (a Studio secret's name or {env:NAME}), never the key itself: the file is committed.
+        if (zapKey && !/^(\{env:[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_.-]*)$/.test(zapKey)) throw new BadRequest('ZAP key: the name of a Studio secret or {env:NAME}, not the key itself.');
+        const next = { ...cur, disabled, failOn: secFailOn(b.failOn) ?? cur.failOn, ...(b.zap === null ? { zap: undefined } : zapApi ? { zap: { api: zapApi, ...(zapKey ? { key: zapKey } : {}) } } : {}) };
+        writeSecuritySettings(opts.repoRoot, next);
+        log('security.settings', `Security settings: gate ${next.failOn}, ${next.disabled.length} rule(s) off${next.zap ? `, ZAP ${next.zap.api}` : ''}`);
+        return next;
+    });
+    app.post('/api/security/accept', async (req) => {
+        const b = body(req);
+        const rule = str(b.rule, 'rule', { max: 120 }), origin = str(b.origin, 'origin', { max: 300 });
+        const reason = str(b.reason, 'reason', { max: 500 }).trim();
+        if (reason.length < 5) throw new BadRequest('Say why the risk is accepted (at least a few words).');
+        const s = readSecuritySettings(opts.repoRoot);
+        s.accepted = [...s.accepted.filter((a) => !(a.rule === rule && a.origin === origin)), { rule, origin, reason, by: opts.userName ?? 'unknown', at: new Date().toISOString() }];
+        writeSecuritySettings(opts.repoRoot, s);
+        log('security.accept', `Accepted ${rule} on ${origin}: ${reason}`);
+        return { accepted: s.accepted };
+    });
+    app.delete('/api/security/accept', async (req) => {
+        const q = req.query as Record<string, unknown>;
+        const rule = str(q.rule, 'rule', { max: 120 }), origin = str(q.origin, 'origin', { max: 300 });
+        const s = readSecuritySettings(opts.repoRoot);
+        s.accepted = s.accepted.filter((a) => !(a.rule === rule && a.origin === origin));
+        writeSecuritySettings(opts.repoRoot, s);
+        log('security.unaccept', `No longer accepted: ${rule} on ${origin}`);
+        return { accepted: s.accepted };
+    });
+    /** What can be scanned: the finished UI runs (with traces) and the API runs kept. */
+    app.get('/api/security/sources', async () => ({
+        uiRuns: runner.list().filter((r) => r.state !== 'running' && r.summary?.reportDir).slice(0, 30).map((r) => ({ id: r.id, startedAt: r.startedAt, state: r.state, project: r.request.project, env: r.request.env, features: r.request.features ?? [], scenarios: r.summary?.scenarios.length ?? 0 })),
+        apiRuns: keptRuns().sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 30).map((j) => ({ id: j.id, name: j.name, project: j.project, env: j.env, startedAt: j.startedAt, requests: j.summary.requests })),
+        zap: readSecuritySettings(opts.repoRoot).zap ?? null,
+    }));
+    app.get('/api/security/scans', async (req) => security.list(typeof (req.query as Record<string, unknown>).project === 'string' ? (req.query as Record<string, string>).project : undefined));
+    app.get('/api/security/scans/:id', async (req) => { const s = security.get((req.params as { id: string }).id); if (!s) throw new BadRequest('Unknown scan.'); return s; });
+    app.delete('/api/security/scans/:id', async (req) => { try { security.remove((req.params as { id: string }).id); } catch (e) { throw new BadRequest((e as Error).message); } return { ok: true }; });
+    app.post('/api/security/scans/:id/stop', async (req) => { try { security.stop((req.params as { id: string }).id); } catch (e) { throw new BadRequest((e as Error).message); } return { ok: true }; });
+    app.get('/api/security/scans/:id/report', async (req, reply) => {
+        const s = security.get((req.params as { id: string }).id);
+        if (!s) throw new BadRequest('Unknown scan.');
+        const f = String((req.query as Record<string, unknown>).format ?? 'html');
+        const name = `security-${s.startedAt.slice(0, 10)}-${s.id}`;
+        if (f === 'sarif') return reply.type('application/sarif+json').header('Content-Disposition', `attachment; filename="${name}.sarif"`).send(sarifReport(s, (() => { try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "package.json"), "utf8")).version ?? "1"); } catch { return "1"; } })()));
+        if (f === 'junit') return reply.type('application/xml').header('Content-Disposition', `attachment; filename="${name}.xml"`).send(junitReport(s));
+        if (f === 'md') return reply.type('text/markdown; charset=utf-8').send(markdownReport(s));
+        return reply.type('text/html; charset=utf-8').send(htmlReport(s));
+    });
+    app.post('/api/security/scan', async (req) => {
+        const b = body(req);
+        const kind = str(b.kind, 'kind', { max: 20 });
+        const failOn = secFailOn(b.failOn);
+        if (kind === 'page') {
+            const url = str(b.url, 'url', { max: 2000 }).trim();
+            try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest('An http(s) address to scan.'); }
+            const project = b.project ? apiProject(b.project) : '';
+            const maxPages = Math.max(1, Math.min(200, Number(b.maxPages) || 20));
+            const n = personal().network;
+            const s = security.start({ project, kind: 'page', target: url, failOn }, async (ctl) => {
+                const r = await scanPages((() => { try { return loadPlaywright(opts.repoRoot); } catch { return require('playwright'); } })(), { url, maxPages, probeCors: b.probeCors === true, ignoreHttpsErrors: b.ignoreHttpsErrors === true, ...(n.proxyMode === 'manual' && n.proxyUrl ? { proxy: { server: n.proxyUrl, bypass: n.bypass.join(',') } } : {}), signal: ctl.signal, onPage: (u, i) => ctl.progress(`Page ${i} of up to ${maxPages}: ${u}`) });
+                return { exchanges: r.exchanges, pages: r.pages, problems: r.errors };
+            });
+            return { id: s.id };
+        }
+        if (kind === 'ui-run') {
+            const { r, files } = uiRunTraces(str(b.run, 'run', { max: 100 }));
+            if (!files.length) throw new BadRequest('This run kept no traces or HAR files: run with traces on (the framework\'s TRACE_CAPTURE_MODE / BROWSER_TRACE settings) to check its traffic.');
+            const s = security.start({ project: r.request.project ?? '', kind: 'ui-run', target: `UI run ${r.startedAt.slice(0, 16).replace('T', ' ')}${r.request.features?.length ? ` (${r.request.features.slice(0, 3).join(', ')})` : ''}`, failOn }, async (ctl) => {
+                const exchanges: Exchange[] = [], problems: Array<{ url: string; error: string }> = [];
+                for (const [i, f] of files.entries()) {
+                    if (ctl.signal.aborted) break;
+                    ctl.progress(`File ${i + 1} of ${files.length}: ${path.basename(f.file)}`);
+                    try {
+                        if (fs.statSync(f.abs).size > 500 * 1024 * 1024) { problems.push({ url: f.file, error: 'larger than 500 MB' }); continue; }
+                        const src = `UI test${f.scenario ? ` "${f.scenario}"` : ''}`;
+                        exchanges.push(...(/\.har$/i.test(f.file) ? exchangesFromHar(JSON.parse(fs.readFileSync(f.abs, 'utf8')), src) : exchangesFromTrace(fs.readFileSync(f.abs), src)));
+                    } catch (e) { problems.push({ url: f.file, error: (e as Error).message.split('\n')[0] }); }
+                }
+                return { exchanges, problems };
+            });
+            return { id: s.id };
+        }
+        if (kind === 'api-run') {
+            const j = keptRun(str(b.run, 'run', { max: 100 }));
+            if (!j) throw new BadRequest('Unknown API run.');
+            const s = security.start({ project: j.project, kind: 'api-run', target: `API run ${j.name}`, failOn }, async () => ({ exchanges: exchangesFromApiJob(j) }));
+            return { id: s.id };
+        }
+        if (kind === 'har') {
+            const project = b.project ? apiProject(b.project) : '';
+            const file = str(b.file, 'file', { max: 500 });
+            let abs: string;
+            try { abs = safePath(opts.repoRoot, file); } catch (e) { throw new BadRequest((e as Error).message); }
+            if (!/\.har$/i.test(file) || !fs.existsSync(abs)) throw new BadRequest('A .har file in the repository.');
+            const s = security.start({ project, kind: 'har', target: file, failOn }, async () => ({ exchanges: exchangesFromHar(JSON.parse(fs.readFileSync(abs, 'utf8')), `HAR ${path.basename(file)}`) }));
+            return { id: s.id };
+        }
+        if (kind === 'zap') {
+            const set = readSecuritySettings(opts.repoRoot);
+            if (!set.zap?.api) throw new BadRequest('Set ZAP\'s address in the security settings first.');
+            const target = str(b.url, 'url', { max: 2000 }).trim();
+            try { if (!/^https?:$/.test(new URL(target).protocol)) throw new Error(); } catch { throw new BadRequest('An http(s) address to scan.'); }
+            const active = b.active === true;
+            const project = b.project ? apiProject(b.project) : '';
+            if (active) {
+                // The active scan attacks the site: only on purpose, and never on a protected environment.
+                if (b.confirmActive !== true) throw new BadRequest('The active scan sends attacks (SQL injection, XSS…) to the site: confirm it is a test environment you may attack.');
+                if (project && b.env) {
+                    const env = envParam(b.env);
+                    const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+                    const prot = protectedEnvironment(env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${env}` : null);
+                    if (prot) throw new BadRequest(`${env} is protected (${prot}): no active scan there.`);
+                }
+            }
+            const key = secKey(set.zap.key);
+            const s = security.start({ project, kind: 'zap', target, failOn }, async (ctl) => {
+                const r = await zapScan({ api: set.zap!.api, ...(key ? { key } : {}), target, spider: b.spider !== false, active, maxMinutes: Math.max(1, Math.min(240, Number(b.maxMinutes) || 30)), onStep: ctl.progress, signal: ctl.signal });
+                return { findings: r.findings };
+            });
+            log('security.zap', `ZAP ${active ? 'active' : 'passive'} scan of ${target}`);
+            return { id: s.id };
+        }
+        throw new BadRequest('kind: page, ui-run, api-run, har or zap.');
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */

@@ -3261,6 +3261,91 @@ export const CALLS: CatalogCall[] = [
   "result": "{ dirs: string[]; snapshots: VisualSnapshot[] }"
  },
  {
+  "name": "securitySettings",
+  "area": "security",
+  "method": "GET",
+  "path": "/api/security/settings",
+  "args": "",
+  "result": "SecuritySettingsDef"
+ },
+ {
+  "name": "securitySaveSettings",
+  "area": "security",
+  "method": "PUT",
+  "path": "/api/security/settings",
+  "args": "b: { disabled?: string[]; failOn?: SecuritySeverity | 'none'; zap?: { api: string; key?: string } | null }",
+  "body": "b",
+  "result": "SecuritySettingsDef"
+ },
+ {
+  "name": "securityAccept",
+  "area": "security",
+  "method": "POST",
+  "path": "/api/security/accept",
+  "args": "rule: string, origin: string, reason: string",
+  "body": "{ rule, origin, reason }",
+  "result": "{ accepted: SecurityAcceptedDef[] }"
+ },
+ {
+  "name": "securityUnaccept",
+  "area": "security",
+  "method": "DELETE",
+  "path": "/api/security/accept",
+  "args": "rule: string, origin: string",
+  "query": "{ rule, origin }",
+  "result": "{ accepted: SecurityAcceptedDef[] }"
+ },
+ {
+  "name": "securitySources",
+  "area": "security",
+  "method": "GET",
+  "path": "/api/security/sources",
+  "args": "",
+  "result": "SecuritySourcesDef"
+ },
+ {
+  "name": "securityScans",
+  "area": "security",
+  "method": "GET",
+  "path": "/api/security/scans",
+  "args": "project?: string",
+  "query": "{ project }",
+  "result": "SecurityScanRow[]"
+ },
+ {
+  "name": "securityScan",
+  "area": "security",
+  "method": "GET",
+  "path": "/api/security/scans/:id",
+  "args": "id: string",
+  "result": "SecurityScanDef"
+ },
+ {
+  "name": "securityStart",
+  "area": "security",
+  "method": "POST",
+  "path": "/api/security/scan",
+  "args": "b: SecurityStartBody",
+  "body": "b",
+  "result": "{ id: string }"
+ },
+ {
+  "name": "securityStop",
+  "area": "security",
+  "method": "POST",
+  "path": "/api/security/scans/:id/stop",
+  "args": "id: string",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "securityDelete",
+  "area": "security",
+  "method": "DELETE",
+  "path": "/api/security/scans/:id",
+  "args": "id: string",
+  "result": "{ ok: true }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -3560,6 +3645,15 @@ export const CALLS: CatalogCall[] = [
   "args": "index: number",
   "body": "{ index }",
   "result": "{ sources: unknown }"
+ },
+ {
+  "name": "securityReportText",
+  "area": "security",
+  "method": "GET",
+  "path": "/api/security/scans/:id/report",
+  "args": "id: string, format?: 'md' | 'sarif' | 'junit' | 'html'",
+  "query": "format",
+  "result": "the scan as Markdown (for a pull request comment), SARIF, JUnit XML or HTML"
  }
 ];
 export const TYPES: Record<string, string> = {
@@ -3919,6 +4013,17 @@ export const TYPES: Record<string, string> = {
  "ScenarioEvidence": "export interface ScenarioEvidence {\n    index: number; name: string; feature: string; status: string; durationMs?: number;\n    steps: StepDetail[]; location?: { file: string; line: number };\n    failedStep?: { name: string; error?: string; screenshot?: EvidenceFile }; files: EvidenceFile[]; matchedByTime: boolean;\n}",
  "RunEvidence": "export interface RunEvidence { resultsRoot: string; reportIndex: string | null; scenarios: ScenarioEvidence[]; run: EvidenceFile[]; hasPlaywright: boolean }",
  "LogLine": "export interface LogLine { n: number; stream: 'out' | 'err' | 'studio'; text: string }",
+ "SecuritySeverity": "export type SecuritySeverity = 'high' | 'medium' | 'low' | 'info';",
+ "SecurityWhereDef": "export interface SecurityWhereDef { url: string; method: string; status?: number; evidence?: string; source?: string }",
+ "SecurityFindingDef": "export interface SecurityFindingDef { rule: string; severity: SecuritySeverity; title: string; why: string; fix: string; origin: string; owasp?: string; cwe?: number; where: SecurityWhereDef[]; accepted?: { reason: string; by: string; at: string } }",
+ "SecurityAcceptedDef": "export interface SecurityAcceptedDef { rule: string; origin: string; reason: string; by: string; at: string }",
+ "SecurityRuleDef": "export interface SecurityRuleDef { id: string; severity: SecuritySeverity; title: string; why: string; fix: string; owasp?: string; cwe?: number }",
+ "SecuritySettingsDef": "export interface SecuritySettingsDef { disabled: string[]; failOn: SecuritySeverity | 'none'; zap?: { api: string; key?: string }; accepted: SecurityAcceptedDef[]; rules?: SecurityRuleDef[]; file?: string }",
+ "SecurityKind": "export type SecurityKind = 'page' | 'ui-run' | 'api-run' | 'har' | 'zap';",
+ "SecurityScanDef": "export interface SecurityScanDef { id: string; project: string; kind: SecurityKind; target: string; startedAt: string; endedAt?: string; state: 'running' | 'finished' | 'failed' | 'stopped'; error?: string; requests: number; pages?: string[]; progress?: string; findings: SecurityFindingDef[]; problems?: Array<{ url: string; error: string }>; failOn: SecuritySeverity | 'none' }",
+ "SecurityScanRow": "export type SecurityScanRow = Omit<SecurityScanDef, 'findings' | 'pages' | 'problems'> & { counts: Record<SecuritySeverity, number>; accepted: number; failed: boolean; findings: number; pages: number };",
+ "SecuritySourcesDef": "export interface SecuritySourcesDef {\n    uiRuns: Array<{ id: string; startedAt: string; state: string; project?: string; env?: string; features: string[]; scenarios: number }>;\n    apiRuns: Array<{ id: string; name: string; project: string; env: string; startedAt: string; requests: number }>;\n    zap: { api: string; key?: string } | null;\n}",
+ "SecurityStartBody": "export type SecurityStartBody =\n    | { kind: 'page'; url: string; maxPages?: number; probeCors?: boolean; ignoreHttpsErrors?: boolean; project?: string; failOn?: SecuritySeverity | 'none' }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

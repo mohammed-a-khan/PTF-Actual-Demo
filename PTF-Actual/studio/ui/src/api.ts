@@ -761,6 +761,26 @@ export async function followDebug(id: string, onState: (s: DebugState) => void, 
     }
 }
 
+export type SecuritySeverity = 'high' | 'medium' | 'low' | 'info';
+export interface SecurityWhereDef { url: string; method: string; status?: number; evidence?: string; source?: string }
+export interface SecurityFindingDef { rule: string; severity: SecuritySeverity; title: string; why: string; fix: string; origin: string; owasp?: string; cwe?: number; where: SecurityWhereDef[]; accepted?: { reason: string; by: string; at: string } }
+export interface SecurityAcceptedDef { rule: string; origin: string; reason: string; by: string; at: string }
+export interface SecurityRuleDef { id: string; severity: SecuritySeverity; title: string; why: string; fix: string; owasp?: string; cwe?: number }
+export interface SecuritySettingsDef { disabled: string[]; failOn: SecuritySeverity | 'none'; zap?: { api: string; key?: string }; accepted: SecurityAcceptedDef[]; rules?: SecurityRuleDef[]; file?: string }
+export type SecurityKind = 'page' | 'ui-run' | 'api-run' | 'har' | 'zap';
+export interface SecurityScanDef { id: string; project: string; kind: SecurityKind; target: string; startedAt: string; endedAt?: string; state: 'running' | 'finished' | 'failed' | 'stopped'; error?: string; requests: number; pages?: string[]; progress?: string; findings: SecurityFindingDef[]; problems?: Array<{ url: string; error: string }>; failOn: SecuritySeverity | 'none' }
+export type SecurityScanRow = Omit<SecurityScanDef, 'findings' | 'pages' | 'problems'> & { counts: Record<SecuritySeverity, number>; accepted: number; failed: boolean; findings: number; pages: number };
+export interface SecuritySourcesDef {
+    uiRuns: Array<{ id: string; startedAt: string; state: string; project?: string; env?: string; features: string[]; scenarios: number }>;
+    apiRuns: Array<{ id: string; name: string; project: string; env: string; startedAt: string; requests: number }>;
+    zap: { api: string; key?: string } | null;
+}
+export type SecurityStartBody =
+    | { kind: 'page'; url: string; maxPages?: number; probeCors?: boolean; ignoreHttpsErrors?: boolean; project?: string; failOn?: SecuritySeverity | 'none' }
+    | { kind: 'ui-run' | 'api-run'; run: string; failOn?: SecuritySeverity | 'none' }
+    | { kind: 'har'; file: string; project?: string; failOn?: SecuritySeverity | 'none' }
+    | { kind: 'zap'; url: string; active?: boolean; confirmActive?: boolean; spider?: boolean; maxMinutes?: number; project?: string; env?: string; failOn?: SecuritySeverity | 'none' };
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1254,6 +1274,29 @@ export const api = {
         if (!res.ok) { w?.close(); throw new ApiError(`Could not open the report (${res.status})`, res.status); }
         const url = URL.createObjectURL(new Blob([await res.text()], { type: 'text/html' }));
         if (w) w.location.href = url; else window.open(url, '_blank');
+    },
+    securitySettings: () => request<SecuritySettingsDef>('GET', '/api/security/settings'),
+    securitySaveSettings: (b: { disabled?: string[]; failOn?: SecuritySeverity | 'none'; zap?: { api: string; key?: string } | null }) => request<SecuritySettingsDef>('PUT', '/api/security/settings', b),
+    securityAccept: (rule: string, origin: string, reason: string) => request<{ accepted: SecurityAcceptedDef[] }>('POST', '/api/security/accept', { rule, origin, reason }),
+    securityUnaccept: (rule: string, origin: string) => request<{ accepted: SecurityAcceptedDef[] }>('DELETE', '/api/security/accept' + q({ rule, origin })),
+    securitySources: () => request<SecuritySourcesDef>('GET', '/api/security/sources'),
+    securityScans: (project?: string) => request<SecurityScanRow[]>('GET', '/api/security/scans' + q({ project })),
+    securityScan: (id: string) => request<SecurityScanDef>('GET', `/api/security/scans/${encodeURIComponent(id)}`),
+    securityStart: (b: SecurityStartBody) => request<{ id: string }>('POST', '/api/security/scan', b),
+    securityStop: (id: string) => request<{ ok: true }>('POST', `/api/security/scans/${encodeURIComponent(id)}/stop`),
+    securityDelete: (id: string) => request<{ ok: true }>('DELETE', `/api/security/scans/${encodeURIComponent(id)}`),
+    /** A scan's report: HTML opens in a new tab; SARIF, JUnit and Markdown are saved (fetched with the token). */
+    securityReport: async (id: string, format: 'html' | 'sarif' | 'junit' | 'md') => {
+        const w = format === 'html' ? window.open('', '_blank') : null;
+        const res = await fetch(`/api/security/scans/${encodeURIComponent(id)}/report` + q({ format }), { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) { w?.close(); throw new ApiError(`Could not get the report (${res.status})`, res.status); }
+        const type = format === 'html' ? 'text/html' : format === 'sarif' ? 'application/sarif+json' : format === 'junit' ? 'application/xml' : 'text/markdown';
+        const url = URL.createObjectURL(new Blob([await res.text()], { type }));
+        if (format === 'html') { if (w) w.location.href = url; else window.open(url, '_blank'); return; }
+        const a = document.createElement('a');
+        a.href = url; a.download = `security-${id}.${format === 'sarif' ? 'sarif' : format === 'junit' ? 'xml' : 'md'}`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
     },
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
