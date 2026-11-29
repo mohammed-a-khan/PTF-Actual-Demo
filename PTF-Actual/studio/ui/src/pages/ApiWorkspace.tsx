@@ -7,7 +7,7 @@ import React from 'react';
 import { useUnsaved } from '../unsaved';
 import { Alert, App, Button, Checkbox, Col, Drawer, Dropdown, Empty, Form, Input, Modal, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Tree, Typography, Upload , Switch } from 'antd';
 import type { InputRef } from 'antd';
-import { ApiOutlined, EllipsisOutlined, EditOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, DownOutlined, ExperimentOutlined, FileAddOutlined, FolderAddOutlined, FolderOutlined, ImportOutlined, LockOutlined, PlusOutlined, SaveOutlined, SettingOutlined, CodeOutlined } from '@ant-design/icons';
+import { ApiOutlined, RobotOutlined, EllipsisOutlined, EditOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, DownOutlined, ExperimentOutlined, FileAddOutlined, FolderAddOutlined, FolderOutlined, ImportOutlined, LockOutlined, PlusOutlined, SaveOutlined, SettingOutlined, CodeOutlined } from '@ant-design/icons';
 import {
     api, ApiAuth, ApiCheck, ApiCheckKind, ApiCollectionDef, CorrelationCandidateDef, CorrelationStep, ApiCollectionInfo, ApiExtract, ApiFeaturePreview, baseHashesOf, ApiItemDef, ApiKV, ApiPart, ApiRequestDef, ApiSendResult, ApiScripts as ApiScriptsDef, ApiScopeEntry, ApiScopeName, ApiMsgProtocol, HarReportDef, HttpMethod,
 } from '../api';
@@ -25,6 +25,8 @@ import { collectionNameProblem, collectionSlug, splitUrlQuery } from '../compone
 import { errText, openInEditor, showRun } from '../state';
 import { navigate, useRoute } from '../route';
 import { askCopilot, useAgentContext } from '../agentContext';
+import { diffFields, diffParts, partsSummary, useOutsideChange } from '../outsideChange';
+import { OutsideChangeBanner, OutsideConflictBanner } from '../components/OutsideChangeBanner';
 import { Split } from '../components/Split';
 import { apiRoute, askChangedElsewhere, askUnsaved, FieldProblems, isChangedElsewhere, NumField, restoredName, SectionTitle, shownTab, splitTab, useFieldProblems, useInFlight, useRememberedTab, useRouteTab, versionOf, withBase } from '../apiperf-ui';
 
@@ -57,6 +59,8 @@ function findItem(items: ApiItemDef[], id: string): ApiItemDef | null {
     }
     return null;
 }
+/** Header values not shown to Copilot (a typed-in token or cookie); Studio secrets are masked anyway. */
+const SENSITIVE_HEADER = /authorization|cookie|api[-_]?key|token|secret|password/i;
 const allRequests = (items: ApiItemDef[]): ApiRequestDef[] => items.flatMap((it) => (it.kind === 'folder' ? allRequests(it.items) : [it]));
 /** A request named in a message: "request 1 "New request"" when another request has the same name, else its name in quotes. */
 const requestRefOf = (c: ApiCollectionDef, r: ApiRequestDef): string => {
@@ -229,6 +233,29 @@ function ScriptsEditor({ scripts, onChange }: { scripts?: ApiScriptsDef; onChang
 // ---------------------------------------------------------------- request & collection editors
 
 /** WebSocket steps: send a message, or wait for one containing a text (and save a value from it). */
+/**
+ * Copilot on the request shown: it sees the request and its last response (studio_context), reads and sends requests,
+ * and changes the collection file (approved); the screen shows its change at once (Undo there).
+ */
+function RequestCopilotMenu({ req, result, file }: { req: ApiRequestDef; result: ApiSendResult | null; file: string | null }) {
+    const res = result?.response;
+    const where = `the request "${req.name}" (${req.method} ${req.url})${file ? ` in ${file}` : ''}`;
+    const saveNote = file ? ' Change the collection file and save it; I will see the change in the API screen.' : ' The collection is not saved yet: tell me what to add, I will add it here.';
+    const items = [
+        { key: 'explain', label: 'Explain the response', disabled: !res, prompt: `Explain the last response of ${where}: what it says, and anything unexpected (status, time, size, fields, errors). It is in studio_context (lastResponse).` },
+        { key: 'checks', label: 'Write checks from the response', disabled: !res, prompt: `Write checks for ${where} from its last response: the status, the content type, a response-time limit, and the fields and values that matter (not values that change on every call, such as ids and dates: check their type or format instead).${saveNote}` },
+        { key: 'negative', label: 'Add negative and edge-case requests', prompt: `Add requests that test ${where} with invalid, missing, too long and boundary inputs and without authorisation, each named for what it tries and with checks for the error it should get. Send each once to see the real answer before writing its checks.${saveNote}` },
+        { key: 'chain', label: 'Pass values to the next requests', disabled: !res, prompt: `Find the values in the response of ${where} that later requests of the collection need (ids, tokens, links), save them (Save values) and use them in those requests instead of fixed values.${saveNote}` },
+        { key: 'why', label: 'Why does it not answer as expected?', disabled: !result, prompt: `Find out why ${where} does not answer as expected. Look at what was sent and what came back (studio_context: lastResponse), the environment's values, and if needed the application's code (app_code_checkout). Say the cause and the fix; change the request only if it is the request that is wrong.` },
+        { key: 'ask', label: 'Ask Copilot about this request…', prompt: `About ${where}: ` },
+    ];
+    return (
+        <Dropdown trigger={['click']} menu={{ items: items.map((i) => ({ key: i.key, label: i.label, disabled: i.disabled })), onClick: ({ key }) => { const i = items.find((x) => x.key === key); if (i) askCopilot(i.prompt); } }}>
+            <Tooltip title="Copilot on this request: it sees the request and its last response"><Button icon={<RobotOutlined />} aria-label="Copilot on this request" data-testid="api-copilot" /></Tooltip>
+        </Dropdown>
+    );
+}
+
 function RequestEditor({ req, onChange, onSend, sending, result, project, env, row, onRow, saved, file, sendProblem, routeBase }: {
     req: ApiRequestDef; onChange: (r: ApiRequestDef) => void; onSend: () => void; sending: boolean; result: ApiSendResult | null;
     project: string; env?: string; row: number; onRow: (index: number, row: Record<string, string> | undefined) => void; saved: Record<string, string>; file?: string | null;
@@ -274,6 +301,7 @@ function RequestEditor({ req, onChange, onSend, sending, result, project, env, r
                 {/* Off while a field is in error (the request would go with a value not shown) or there is no address. */}
                 <Tooltip title={sendProblem ? `Cannot be sent yet: ${sendProblem}` : undefined}><Button type="primary" icon={<CaretRightOutlined />} loading={sending} disabled={!!sendProblem} onClick={onSend}>{req.ws ? 'Connect' : 'Send'}</Button></Tooltip>
                 {!req.ws && <Tooltip title={sendProblem ? `Cannot be shown as code yet: ${sendProblem}` : 'The request as code (cURL, Python, Java, C#…)'}><Button icon={<CodeOutlined />} disabled={!!sendProblem} onClick={() => setCodeOpen(true)} aria-label="Code" /></Tooltip>}
+                <RequestCopilotMenu req={req} result={result} file={file ?? null} />
             </Space.Compact>
             {sendProblem && <Typography.Text type="danger" role="alert" style={{ fontSize: 12, marginTop: -4 }}>{sendProblem.charAt(0).toUpperCase() + sendProblem.slice(1)}</Typography.Text>}
             {req.notes?.length ? <Alert type="info" showIcon closable message={`${req.notes.length} imported line${req.notes.length === 1 ? '' : 's'} could not be converted`} description={<pre className="code-box" style={{ maxHeight: 120 }}>{req.notes.join('\n')}</pre>} /> : null}
@@ -621,7 +649,6 @@ export function ApiWorkspace() {
     const [collapsed, setCollapsed] = React.useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem('cs-api-collapsed') ?? '[]') as string[]); } catch { return new Set(); } });
     React.useEffect(() => { try { localStorage.setItem('cs-api-collapsed', JSON.stringify([...collapsed].slice(-500))); } catch { /* private mode */ } }, [collapsed]);
     const agentRoute = useRoute();
-    useAgentContext('api', { project, environment: env, collection: open?.file ?? null, collectionName: open?.collection.name, request: sel }, agentRoute[0] === 'api');
     const [saved, setSaved] = React.useState<Record<string, string>>({});
     const [scopesOpen, setScopesOpen] = React.useState(false);
     const [flowOpen, setFlowOpen] = React.useState(false);
@@ -703,6 +730,37 @@ export function ApiWorkspace() {
             setSel((cur) => (cur && findItem(r.collection.items, cur)?.kind === 'request' ? cur : null));
         }).catch(() => undefined);
     };
+    // Changed outside this screen (Copilot in the chat, another tab): shown at once when nothing is unsaved here.
+    const outside = useOutsideChange<ApiCollectionDef>({
+        file: open?.file, version: open?.version, dirty: !!open?.dirty, active: agentRoute[0] === 'api', current: open?.collection,
+        read: (f) => api.apiCollection(f).then((r) => ({ data: r.collection, version: versionOf(r) })),
+        onFresh: (c, v) => {
+            setOpen((o) => (o && !o.dirty ? { ...o, collection: c, version: v } : o));
+            setSel((cur) => (cur && findItem(c.items, cur)?.kind === 'request' ? cur : null));
+        },
+    });
+    const outsideDiff = outside.change ? diffParts(allRequests(outside.change.before.items), allRequests(outside.change.after.items), (r) => r.id) : null;
+    const outsideSettings = outside.change ? diffFields(outside.change.before, outside.change.after, ['items']) : [];
+    /** Requests the outside change added or changed: marked in the list until the change is accepted (OK) or undone. */
+    const outsideMarks = new Map<string, string>([...(outsideDiff?.added ?? []).map((id): [string, string] => [id, 'new']), ...(outsideDiff?.changed ?? []).map((id): [string, string] => [id, 'changed'])]);
+    // What Copilot sees: the request shown (as written) and its last response, with the checks that failed.
+    const shownReq = open && sel ? findItem(open.collection.items, sel) : null;
+    const shownRes = sel ? result[sel] : undefined;
+    useAgentContext('api', {
+        project, environment: env, collection: open?.file ?? null, collectionName: open?.collection.name, unsaved: !!open?.dirty, request: sel,
+        ...(shownReq && shownReq.kind === 'request' ? { requestShown: {
+            name: shownReq.name, method: shownReq.method, url: shownReq.url, baseUrl: open?.collection.baseUrl,
+            query: shownReq.query, headers: shownReq.headers.map((h) => (SENSITIVE_HEADER.test(h.key) ? { ...h, value: h.value ? '(hidden)' : '' } : h)), auth: shownReq.auth.type,
+            ...(shownReq.body.mode !== 'none' ? { body: { mode: shownReq.body.mode, text: (shownReq.body.text ?? '').slice(0, 3000) } } : {}),
+            checks: shownReq.checks, saves: shownReq.extract,
+        } } : {}),
+        ...(shownRes ? { lastResponse: shownRes.response ? {
+            status: shownRes.response.status, statusText: shownRes.response.statusText, timeMs: shownRes.response.timeMs, size: shownRes.response.size,
+            contentType: shownRes.response.headers['content-type'], body: shownRes.response.body.slice(0, 6000), truncated: shownRes.response.truncated || shownRes.response.body.length > 6000,
+            sentTo: `${shownRes.prepared.method} ${shownRes.prepared.url}`,
+            failedChecks: (shownRes.checks ?? []).filter((c) => !c.pass).map((c) => c.message),
+        } : { error: shownRes.error, sentTo: `${shownRes.prepared.method} ${shownRes.prepared.url}` } } : {}),
+    }, agentRoute[0] === 'api');
     /** Discard: the saved collection again (no changes), or nothing for one never saved. */
     const discard = () => {
         if (!open) return;
@@ -992,7 +1050,7 @@ export function ApiWorkspace() {
     // Tree of the open collection
     const treeData = (items: ApiItemDef[]): Array<{ key: string; title: React.ReactNode; isLeaf?: boolean; children?: unknown[] }> => items.filter(matches).map((it) => it.kind === 'folder'
         ? { key: it.id, title: <span className="api-node"><FolderOutlined /> <span className="t">{it.name}</span><Dropdown trigger={['click']} menu={{ items: [{ key: 'r', label: 'Add request' }, { key: 'n', label: 'Rename' }, { key: 'd', label: 'Remove', danger: true }], onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); if (key === 'r') addItem('request', it.id); else if (key === 'd') removeItem(it.id); else askName('Rename folder', it.name, (v) => renameFolder(it.id, v)); } }}><Button size="small" type="text" className="node-more" onClick={(e) => e.stopPropagation()}>⋯</Button></Dropdown></span>, children: treeData(it.items) }
-        : { key: it.id, isLeaf: true, title: <span className="api-node"><span className="method" style={{ color: it.ws ? protocolOf(it.ws).color : methodColor(it.method) }}>{it.ws ? protocolOf(it.ws).short : it.method}</span><span className="t">{it.name}</span>{result[it.id]?.checks && <span>{result[it.id].checks!.every((c) => c.pass) ? <CheckCircleFilled style={{ color: '#389e0d', fontSize: 11 }} /> : <CloseCircleFilled style={{ color: '#cf1322', fontSize: 11 }} />}</span>}<Dropdown trigger={['click']} menu={{ items: [{ key: 'ren', label: 'Rename' }, { key: 'dup', label: 'Duplicate' }, { key: 'del', label: 'Remove', danger: true }], onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); if (key === 'dup') duplicate(it.id); else if (key === 'ren') askName('Rename request', it.name, (v) => renameFolder(it.id, v)); else removeItem(it.id); } }}><Button size="small" type="text" className="node-more" onClick={(e) => e.stopPropagation()} aria-label="Request actions">⋯</Button></Dropdown></span> });
+        : { key: it.id, isLeaf: true, title: <span className="api-node"><span className="method" style={{ color: it.ws ? protocolOf(it.ws).color : methodColor(it.method) }}>{it.ws ? protocolOf(it.ws).short : it.method}</span><span className="t">{it.name}</span>{outsideMarks.get(it.id) && <Tag bordered={false} color={outsideMarks.get(it.id) === 'new' ? 'green' : 'blue'} style={{ marginInline: 4, fontSize: 10, lineHeight: '16px' }}>{outsideMarks.get(it.id)}</Tag>}{result[it.id]?.checks && <span>{result[it.id].checks!.every((c) => c.pass) ? <CheckCircleFilled style={{ color: '#389e0d', fontSize: 11 }} /> : <CloseCircleFilled style={{ color: '#cf1322', fontSize: 11 }} />}</span>}<Dropdown trigger={['click']} menu={{ items: [{ key: 'ren', label: 'Rename' }, { key: 'dup', label: 'Duplicate' }, { key: 'del', label: 'Remove', danger: true }], onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); if (key === 'dup') duplicate(it.id); else if (key === 'ren') askName('Rename request', it.name, (v) => renameFolder(it.id, v)); else removeItem(it.id); } }}><Button size="small" type="text" className="node-more" onClick={(e) => e.stopPropagation()} aria-label="Request actions">⋯</Button></Dropdown></span> });
 
     const collections = (meta?.collections ?? []).filter((c) => c.project === project);
     const nameProblem = (n: string) => collectionNameProblem(n, open?.project ?? project, collections, open?.file);
@@ -1069,6 +1127,12 @@ export function ApiWorkspace() {
                         <Tooltip title="Write a framework feature (Gherkin) that runs these requests with the framework's API steps"><Button size="small" icon={<ExperimentOutlined />} disabled={countRequests(open.collection.items) === 0} onClick={() => setFeature(true)}>Create test</Button></Tooltip>
                         <Dropdown menu={{ items: [{ key: 'exp', label: 'Export as a collection v2.1 file' }, ...(open.file ? [{ key: 'doc-html', label: 'Documentation (HTML page)' }, { key: 'doc-md', label: 'Documentation (Markdown)' }, { key: 'doc-wiki', label: 'Publish the documentation to the Azure DevOps wiki…' }, { key: 'pipe', label: 'Run it in a pipeline…' }, { key: 'del', danger: true, label: 'Delete this collection…' }] : [])], onClick: ({ key }) => (key === 'exp' ? void exportFile() : key.startsWith('doc-') ? void docs(key.slice(4) as 'html') : key === 'pipe' ? leave(() => setPipeline({ group: '', schedule: '', yaml: null })) : modal.confirm({ title: `Delete "${open.collection.name}"?`, content: `${open.file} is deleted from the project (Git keeps it in history if it was committed).`, okText: 'Delete', okButtonProps: { danger: true }, onOk: async () => { try { await api.apiDeleteCollection(open.file!); setOpen(null); navigate(['api']); await loadMeta(); } catch (e) { message.error(errText(e)); } } })) }}><Button size="small">⋯</Button></Dropdown>
                     </div>
+                    {outside.change && outsideDiff && <OutsideChangeBanner what={`The collection "${open.collection.name}"`}
+                        summary={[partsSummary(outsideDiff, 'request'), outsideSettings.length ? `settings changed (${outsideSettings.join(', ')})` : ''].filter(Boolean).join('; ')}
+                        onDismiss={outside.dismiss}
+                        onUndo={() => { const before = outside.change!.before; setOpen((o) => (o ? { ...o, collection: before, dirty: true } : o)); setSel((cur) => (cur && findItem(before.items, cur)?.kind === 'request' ? cur : null)); outside.dismiss(); message.info('The version shown before is back here: Save to write it.'); }} />}
+                    {outside.conflict && <OutsideConflictBanner what={`The collection "${open.collection.name}"`} onKeepMine={outside.dismissConflict}
+                        onShowTheirs={() => { const c = outside.conflict!; setOpen((o) => (o ? { ...o, collection: c.data, version: c.version, dirty: false } : o)); setSel((cur) => (cur && findItem(c.data.items, cur)?.kind === 'request' ? cur : null)); outside.dismissConflict(); }} />}
                     {missing && missing.file === open.file && missing.shownSel === sel && <Alert type="warning" showIcon closable onClose={() => setMissing(null)} style={{ margin: '8px 12px 0' }}
                         message={`Not found: the collection "${missing.name}" has no request "${missing.id}" (it was deleted, or the link is wrong). Showing ${sel ? 'the request shown before' : 'the collection settings'} instead.`} />}
                     <FieldProblems value={fields.report}><AuthContext.Provider value={{ project: open.project, env: env ?? envs[0], collection: open.collection }}>

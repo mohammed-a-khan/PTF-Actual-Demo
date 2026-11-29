@@ -6,12 +6,14 @@
 import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
+import { RobotOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
 import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
 import { askCopilot, useAgentContext } from '../agentContext';
+import { diffFields, useOutsideChange } from '../outsideChange';
+import { OutsideChangeBanner, OutsideConflictBanner } from '../components/OutsideChangeBanner';
 import { Split } from '../components/Split';
 import { LineChart } from '../components/LineChart';
 import { curveFromCsv, curveProblems, policyCurve, validPolicy } from '../../../src/load/policy';
@@ -1171,6 +1173,34 @@ const KEY: Record<PerfMode, string> = { scenarios: 'perf', runs: 'perf-runs', tr
 /** When Compare says "≈ same" (the same rule as src/load/explain.ts compareRuns, for every measure). */
 const SAME_RULE = '≈ same means normal run-to-run variation. Response times (average, median, p90, p95, p99 and each transaction\'s p95): a change under 10%, or under 20 ms however large the %, e.g. 3 ms → 8 ms is +167% but only 5 ms. Throughput: under 10%. Error rate: under 0.1 points.';
 /** Performance: Scenarios (edit, run), Runs (live and results), Trends (one scenario across runs). */
+/** The parts of a scenario as the screen names them (what changed outside the screen). */
+const SCENARIO_FIELDS: Record<string, string> = { name: 'name', description: 'description', collection: 'collection', requests: 'requests', populations: 'populations', policy: 'load policy', thinkTime: 'think time', pacing: 'pacing', slas: 'service levels', data: 'test data', stopOnErrorRate: 'stop on error rate', timeout: 'time-out', monitors: 'server monitors', generators: 'load generators', logic: 'user path logic', regression: 'regression limits', alerting: 'alerting', apm: 'APM' };
+
+/**
+ * Copilot on the scenario shown: it sees the scenario and its latest runs (studio_context), reads runs and results,
+ * and changes the scenario file (approved); the screen shows its change at once (Undo there). It never starts a run
+ * unless asked (a run is approved too).
+ */
+function ScenarioCopilotMenu({ sc, file, runs }: { sc: LoadScenarioDef; file: string | null; runs: LoadRunInfoDef[] }) {
+    const where = `the load scenario "${sc.name}"${file ? ` (${file})` : ''}`;
+    const saveNote = file ? ' Change the scenario file and save it; I will see the change in the Performance screen. Do not start a run unless I ask.' : ' The scenario is not saved yet: tell me what to change, I will change it here.';
+    const last = runs[0], prev = runs[1];
+    const items = [
+        { key: 'review', label: 'Review this scenario', prompt: `Review ${where}: users and ramp-up, think time and pacing, the test data each user gets, values that must be passed between requests (correlation), service levels and stop conditions. Say what would make the results wrong or unrealistic, and fix it.${saveNote}` },
+        { key: 'journey', label: 'Build the user journey from the API collection', disabled: !sc.collection, prompt: `Build the user journey of ${where} from its API collection ${sc.collection}: the requests in the order a real user makes them, think time between them, the test data each user needs, and the values passed from one request to the next. Read the collection first.${saveNote}` },
+        { key: 'slas', label: 'Set service levels from the runs', disabled: !last, prompt: `Set service levels for ${where} from its runs (latest: ${last?.id ?? 'none'}): response time (p95) per request, error rate and throughput, with a warning level before the failing one. Read the runs' results first and say what you based each level on.${saveNote}` },
+        { key: 'plan', label: 'Plan the next run (capacity)', prompt: `Plan the next run of ${where} to find how much load the system takes: the load steps (users, ramp-up, how long each holds), the stop conditions, and what to watch (server monitors, errors). Base it on the latest runs if there are any.${saveNote}` },
+        { key: 'analyse', label: 'Analyse the latest run', disabled: !last, prompt: `Analyse run ${last?.id} of ${where}: where the time goes (which requests, from which load), errors and when they start, whether the service levels held, and the likely bottleneck. Read the run's results and say what to try next.` },
+        { key: 'compare', label: 'Compare the last two runs', disabled: !prev, prompt: `Compare runs ${last?.id} and ${prev?.id} of ${where}: what got better or worse (p95, errors, throughput) per request, whether the load was the same, and what in the scenario or the system explains the difference.` },
+        { key: 'ask', label: 'Ask Copilot about this scenario…', prompt: `About ${where}: ` },
+    ];
+    return (
+        <Dropdown trigger={['click']} menu={{ items: items.map((i) => ({ key: i.key, label: i.label, disabled: i.disabled })), onClick: ({ key }) => { const i = items.find((x) => x.key === key); if (i) askCopilot(i.prompt); } }}>
+            <Tooltip title="Copilot on this scenario: it sees the scenario and its latest runs"><Button size="small" icon={<RobotOutlined />} aria-label="Copilot on this scenario" data-testid="perf-copilot">Copilot</Button></Tooltip>
+        </Dropdown>
+    );
+}
+
 export function Performance({ mode }: { mode: PerfMode }) {
     const { message, modal } = App.useApp();
     // The inner tab is the address's last segment (…/~load); the rest names the scenario, run or comparison.
@@ -1195,7 +1225,6 @@ export function Performance({ mode }: { mode: PerfMode }) {
     useUnsaved('load-scenario', !!open?.dirty, `the load scenario "${open?.sc.name ?? ''}"`, { lostOnLeave: true, save: problem ? undefined : async () => !!(await save()), discard,
         // Back/Forward between this scenario's tabs keeps its changes.
         keeps: (to) => !!open?.file && to[0] === 'perf' && splitTab(to).rest.slice(1).join('/') === open.file });
-    useAgentContext('perf', { project, environment: env, scenario: open?.file ?? null, scenarioName: open?.sc.name, unsaved: open?.dirty });
     const [reqs, setReqs] = React.useState<Req[] | null>(null);
     const [err, setErr] = React.useState<string | null>(null);
     const [creating, setCreating] = React.useState(false);
@@ -1212,6 +1241,25 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const compareFile = mode === 'compare' && here && route[1] ? decodeURIComponent(route.slice(1, cmpAt > 0 ? cmpAt : undefined).join('/')) : null;
     const compareIds = mode === 'compare' && cmpAt > 0 ? { a: route[cmpAt + 1], b: route[cmpAt + 2] } : {};
     const view = mode === 'runs' ? 'run' : 'scenario';
+    // Changed outside this screen (Copilot in the chat, another tab): shown at once when nothing is unsaved here.
+    const outside = useOutsideChange<LoadScenarioDef>({
+        file: open?.file, version: open?.version, dirty: !!open?.dirty, active: here && mode === 'scenarios', current: open?.sc,
+        read: (f) => api.loadScenario(f).then((r) => ({ data: r.scenario, version: versionOf(r) })),
+        onFresh: (sc, v) => setOpenRaw((o) => (o && !o.dirty ? { ...o, sc, version: v } : o)),
+    });
+    // The scenario's runs, latest first (what Copilot compares and reads).
+    const scenarioRuns = open?.file ? runs.filter((r) => r.scenario === open.file).sort((a, b) => b.startedAt.localeCompare(a.startedAt)) : [];
+    const runBrief = (r: LoadRunInfoDef) => ({ id: r.id, env: r.env, startedAt: r.startedAt, state: r.state, maxUsers: r.maxUsers, durationS: r.duration, passed: r.passed, stopReason: r.stopReason, summary: r.summary });
+    // What Copilot sees: the scenario shown (how it loads the system, what it checks) and its latest runs; on a run, that run.
+    useAgentContext('perf', {
+        project, environment: env, scenario: open?.file ?? null, scenarioName: open?.sc.name, unsaved: !!open?.dirty,
+        ...(open && mode === 'scenarios' ? { scenarioShown: {
+            collection: open.sc.collection, browserPath: open.sc.browserPath, requests: open.sc.requests, policy: open.sc.policy, thinkTime: open.sc.thinkTime, pacing: open.sc.pacing,
+            populations: open.sc.populations?.map((p) => ({ name: p.name, share: p.share, requests: p.requests.length })), data: open.sc.data, slas: open.sc.slas,
+            stopOnErrorRate: open.sc.stopOnErrorRate, timeoutMs: open.sc.timeout, monitors: open.sc.monitors?.length ?? 0,
+        }, latestRuns: scenarioRuns.slice(0, 3).map(runBrief) } : {}),
+        ...(runId ? { runShown: runs.find((r) => r.id === runId) ? runBrief(runs.find((r) => r.id === runId)!) : { id: runId } } : {}),
+    }, here);
 
     const refresh = React.useCallback(async () => {
         try {
@@ -1396,8 +1444,13 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             <Tooltip title={running ? `"${running.name}" is running` : problem ? `Cannot run yet: ${problem}` : undefined}><Button size="small" type="primary" icon={<CaretRightOutlined />} disabled={!!running || !!problem} onClick={() => void run()}>Run</Button></Tooltip>
                             {open.file && <ScheduleButton file={open.file} env={env} />}
                             {open.file && <PipelineButton file={open.file} />}
+                            <ScenarioCopilotMenu sc={open.sc} file={open.file} runs={scenarioRuns} />
                             {open.file && <Dropdown menu={{ items: [{ key: 'd', danger: true, label: 'Delete this scenario…' }], onClick: () => modal.confirm({ title: `Delete "${open.sc.name}"?`, okButtonProps: { danger: true }, onOk: async () => { try { await api.loadDeleteScenario(open.file!); setOpen(null); navigate(['perf']); await refresh(); } catch (e) { message.error(errText(e)); } } }) }}><Button size="small">⋯</Button></Dropdown>}
                         </div>
+                        {outside.change && <OutsideChangeBanner what={`The scenario "${open.sc.name}"`} summary={(() => { const f = diffFields(outside.change.before, outside.change.after); return f.length ? `changed: ${f.map((k) => SCENARIO_FIELDS[k] ?? k).join(', ')}` : ''; })()}
+                            onDismiss={outside.dismiss} onUndo={() => { const before = outside.change!.before; setOpenRaw((o) => (o ? { ...o, sc: before, dirty: true } : o)); outside.dismiss(); message.info('The version shown before is back here: Save to write it.'); }} />}
+                        {outside.conflict && <OutsideConflictBanner what={`The scenario "${open.sc.name}"`} onKeepMine={outside.dismissConflict}
+                            onShowTheirs={() => { const c = outside.conflict!; setOpenRaw((o) => (o ? { ...o, sc: c.data, version: c.version, dirty: false } : o)); outside.dismissConflict(); }} />}
                         <FieldProblems value={fields.report}><ScenarioEditor routeBase={open.file ? ['perf', ...open.file.split('/')] : null} project={project} env={env} sc={open.sc} onChange={(sc) => setOpen({ ...open, sc, dirty: true })} reqs={reqs} collections={collections} onCollection={() => setReqs(null)} browserPaths={paths} bpath={bpath} /></FieldProblems>
                     </>
                     : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test your APIs: virtual users run the requests of an API collection<br />under a load policy, and the results are checked against your service levels.</>} />}
