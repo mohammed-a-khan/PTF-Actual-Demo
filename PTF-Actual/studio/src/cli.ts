@@ -505,6 +505,41 @@ export async function main(argv: string[]): Promise<number> {
         return failed ? 1 : 0;
     }
 
+    if (cmd === 'monitor') {
+        // The production monitors without the Studio open (on a server, as a service): the same definitions
+        // (.cs-studio/monitors.json) and results as the Studio's. Alert addresses and test secrets come from the
+        // environment ({env:NAME}, or a variable named as the secret). --once: run each due monitor once and exit
+        // (for a scheduled pipeline); exit 1 when one fails.
+        const m = await import('./monitor/synthetic');
+        const root = await repoRoot(repoDir).catch(() => repoDir);
+        const dir = path.join(root, '.git', 'cs-studio', 'monitors');
+        const results = new m.MonitorResults(dir);
+        const other = m.backgroundMonitor(dir);
+        if (other && !argv.includes('--once')) { process.stderr.write(`Another monitor runner (pid ${other.pid}, since ${other.since}) runs these monitors.\n`); return 2; }
+        const sched = new m.MonitorScheduler({
+            repoRoot: root, results,
+            run: m.monitorRunner({ root, loadPw: () => { try { return (require('./load/browserPath') as typeof import('./load/browserPath')).loadPlaywright(root); } catch { return require('playwright'); } }, secretEnv: () => ({}) }),
+            webhook: (d) => { if (!d.alert) return undefined; const x = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(d.alert.secret); return process.env[x ? x[1] : d.alert.secret]; },
+            log: (t) => process.stdout.write(`${new Date().toISOString()} ${t}\n`),
+        });
+        const defs = m.readMonitorDefs(root).filter((d) => d.enabled);
+        if (!defs.length) { process.stderr.write(`No monitors switched on in ${m.MONITORS_FILE}.\n`); return 2; }
+        if (argv.includes('--once')) {
+            let failed = 0;
+            for (const d of argv.includes('--all') ? defs : sched.due()) { const r = await sched.runNow(d); if (!r.ok) failed++; }
+            return failed ? 1 : 0;
+        }
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(m.monitorLock(dir), JSON.stringify({ pid: process.pid, since: new Date().toISOString() }));
+        const release = () => { try { const l = JSON.parse(fs.readFileSync(m.monitorLock(dir), 'utf8')); if (l.pid === process.pid) fs.rmSync(m.monitorLock(dir)); } catch { /* gone */ } };
+        process.on('exit', release); process.on('SIGINT', () => process.exit(0)); process.on('SIGTERM', () => process.exit(0));
+        process.stdout.write(`Running ${defs.length} monitor(s) of ${root}. Ctrl+C to stop.\n`);
+        setInterval(() => { for (const d of m.readMonitorDefs(root)) { try { results.prune(d.id); } catch { /* none */ } } }, 6 * 3600_000).unref();
+        sched.start(Number(arg(argv, '--tick-ms') ?? 30_000));
+        await new Promise<void>(() => undefined);
+        return 0;
+    }
+
     if (cmd === 'results-server') {
         // The team's load results on a server (tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS; comma-separated, 16+ characters).
         const dir = path.resolve(arg(argv, '--dir') ?? path.join(require('os').homedir(), '.cs-test-studio', 'team-results'));
@@ -640,6 +675,7 @@ export async function main(argv: string[]): Promise<number> {
         '  cs-test-studio run <test/<project>/api/<name>.collection.json> [--env <env>] [--iterations <n>] [--data <file>] [--folder <name>] [--var name=value] [--bail] [--junit <file>] [--json <file>] [--html <file>] [--repo <dir>]',
         '  cs-test-studio load <test/<project>/load/<name>.load.json> [--env <env>] [--part <n>/<parts>] [--start-at <time>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--team <folder>] [--repo <dir>]',
         '  cs-test-studio security-scan (--url <address> [--max-pages 20] [--probe-cors] [--zap <api> [--zap-key-env NAME] [--active]] | --traces <folder> | --har <file>) [--fail-on high|medium|low|info|none] [--html|--sarif|--junit|--md <file>] [--repo <dir>]   (passive security checks; exit 1 when the gate fails)',
+        '  cs-test-studio monitor [--once [--all]] [--repo <dir>]   (the production monitors of .cs-studio/monitors.json without the Studio; --once: the due ones once, exit 1 on a failure)',
         '  cs-test-studio results-server [--dir <folder>] [--port 4730] [--host 0.0.0.0] [--tls-cert <file> --tls-key <file>]   (the team\'s load results; tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS)',
         '  cs-test-studio load-scheduler [--repo <dir>] [--team <folder>]   (the scheduled load tests while the Studio is closed: at log-in or as a service)',
         '  cs-test-studio load-merge <part1.json> <part2.json> … [--baseline <results.json>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--summary <file>] [--team <folder>]',

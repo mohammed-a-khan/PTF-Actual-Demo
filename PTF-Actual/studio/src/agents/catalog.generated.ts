@@ -3452,6 +3452,48 @@ export const CALLS: CatalogCall[] = [
   "result": "{ text: string }"
  },
  {
+  "name": "monitors",
+  "area": "monitors",
+  "method": "GET",
+  "path": "/api/monitors",
+  "args": "",
+  "result": "{ monitors: MonitorViewDef[]; background: { pid: number; since: string } | null; file: string }"
+ },
+ {
+  "name": "monitorSave",
+  "area": "monitors",
+  "method": "PUT",
+  "path": "/api/monitors",
+  "args": "m: MonitorDefIn",
+  "body": "m",
+  "result": "MonitorViewDef"
+ },
+ {
+  "name": "monitorDelete",
+  "area": "monitors",
+  "method": "DELETE",
+  "path": "/api/monitors/:id",
+  "args": "id: string",
+  "result": "{ ok: true }"
+ },
+ {
+  "name": "monitorRun",
+  "area": "monitors",
+  "method": "POST",
+  "path": "/api/monitors/:id/run",
+  "args": "id: string",
+  "result": "MonitorCheckDef"
+ },
+ {
+  "name": "monitor",
+  "area": "monitors",
+  "method": "GET",
+  "path": "/api/monitors/:id",
+  "args": "id: string, days = 7",
+  "query": "{ days }",
+  "result": "MonitorViewDef & { checks: MonitorCheckDef[]; month: MonitorStatsDef }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4142,6 +4184,10 @@ export const TYPES: Record<string, string> = {
  "AppScreenDef": "export interface AppScreenDef { pattern: string; urls: string[]; title: string; headings: string[]; forms: Array<{ action: string; method: string; fields: AppFieldDef[]; submit: string; password: boolean; search: boolean }>; buttons: string[]; links: number; status?: number; tested: boolean; error?: string }",
  "AppIdeaDef": "export interface AppIdeaDef { screen: string; title: string; steps: string[]; risk: 'high' | 'medium' | 'low'; why: string }",
  "AppMapDef": "export interface AppMapDef { project: string; env: string; url: string; at: string; ms: number; pages: number; runsRead: number; screens: AppScreenDef[]; ideas: AppIdeaDef[]; errors: Array<{ url: string; error: string }> }",
+ "MonitorDefIn": "export interface MonitorDefIn {\n    id?: string; name: string; kind: 'page' | 'scenarios'; project: string; env: string; everyMinutes: number; enabled: boolean;\n    page?: { url: string; expectStatus?: number; expectText?: string; maxMs?: number };\n    scenarios?: { tags?: string; features?: string[]; names?: string[] };\n    alert?: { kind: 'teams' | 'slack' | 'webhook'; secret: string; after?: number };\n}",
+ "MonitorCheckDef": "export interface MonitorCheckDef { at: string; ok: boolean; ms: number; error?: string; status?: number; vitals?: { ttfb?: number; fcp?: number; lcp?: number; cls?: number }; passed?: number; failed?: number; failures?: string[]; shot?: string; alert?: string }",
+ "MonitorStatsDef": "export interface MonitorStatsDef { checks: number; uptime: number | null; p50: number; p95: number; lcpP75?: number; incidents: Array<{ from: string; to?: string; checks: number; error: string }> }",
+ "MonitorViewDef": "export type MonitorViewDef = MonitorDefIn & { id: string; busy: boolean; last: MonitorCheckDef | null; streak: number; day: MonitorStatsDef; week: MonitorStatsDef; recent: Array<{ at: string; ok: boolean; ms: number }> };",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

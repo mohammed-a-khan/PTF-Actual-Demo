@@ -181,6 +181,7 @@ import { SecurityScans, readSettings as readSecuritySettings, writeSettings as w
 import type { Exchange } from '../security/passive';
 import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
 import { zapScan } from '../security/zap';
+import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
 import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
@@ -6281,6 +6282,73 @@ export function createServer(opts: ServerOptions): StudioServer {
         const ideas = (Array.isArray(b.ideas) ? b.ideas : []).slice(0, 60).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { screen: String(o.screen ?? ''), title: String(o.title ?? ''), steps: Array.isArray(o.steps) ? (o.steps as unknown[]).map(String).slice(0, 30) : [], risk: (['high', 'medium', 'low'].includes(String(o.risk)) ? String(o.risk) : 'medium') as TestIdea['risk'], why: String(o.why ?? '') }; });
         if (!ideas.length) throw new BadRequest('Choose at least one test idea.');
         return { text: planText(str(b.app ?? 'the application', 'app', { max: 300 }), ideas) };
+    });
+    // ---- Production monitors: page checks and scenario runs on a schedule against live environments, uptime and
+    // incidents, alerts after failures in a row. The team's definitions: .cs-studio/monitors.json; results on this
+    // computer. A background `cs-test-studio monitor` takes them over while it runs.
+    const monitorsDir = path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'monitors');
+    const monitorResults = new MonitorResults(monitorsDir);
+    const monitorSecret = (ref: string, env: string) => { const m = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(ref); return m ? process.env[m[1]] : (studioSecret(ref) ?? secretsAsEnv(opts.store, { project: projectId, env })[ref]); };
+    const syntheticScheduler = new MonitorScheduler({
+        repoRoot: opts.repoRoot, results: monitorResults,
+        run: monitorRunner({
+            root: opts.repoRoot,
+            loadPw: () => { try { return loadPlaywright(opts.repoRoot); } catch { return require('playwright'); } },
+            secretEnv: (d) => secretsAsEnv(opts.store, { project: projectId, env: d.env }),
+            reportDirs: () => runner.reportDirs,
+            proxy: () => { const n = personal().network; return n.proxyMode === 'manual' && n.proxyUrl ? { server: n.proxyUrl, bypass: n.bypass.join(',') } : undefined; },
+        }),
+        webhook: (d) => (d.alert ? monitorSecret(d.alert.secret, d.env) : undefined),
+        log: (t) => log('monitor.check', t),
+    });
+    const syntheticTimer = setInterval(() => { if (!backgroundMonitor(monitorsDir)) syntheticScheduler.tick(); }, Number(process.env.CS_STUDIO_MONITOR_TICK_MS) || 30_000);
+    syntheticTimer.unref();
+    app.addHook('onClose', async () => clearInterval(syntheticTimer));
+    const monitorView = (d: MonitorDef) => {
+        const checks = monitorResults.list(d.id, 7 * 86_400_000);
+        const last = checks[checks.length - 1];
+        return { ...d, busy: syntheticScheduler.isBusy(d.id), last: last ?? null, streak: failingStreak(checks), day: monitorStats(checks, 86_400_000), week: monitorStats(checks, 7 * 86_400_000), recent: checks.slice(-40).map((c) => ({ at: c.at, ok: c.ok, ms: c.ms })) };
+    };
+    app.get('/api/monitors', async () => ({ monitors: readMonitorDefs(opts.repoRoot).map(monitorView), background: backgroundMonitor(monitorsDir), file: MONITORS_FILE }));
+    app.put('/api/monitors', async (req) => {
+        const b = body(req);
+        let d: MonitorDef;
+        try { d = validMonitor(b, discover(opts.repoRoot).projects); } catch (e) { throw new BadRequest((e as Error).message); }
+        const list = readMonitorDefs(opts.repoRoot);
+        const exists = list.some((x) => x.id === d.id);
+        writeMonitorDefs(opts.repoRoot, exists ? list.map((x) => (x.id === d.id ? d : x)) : [...list, d]);
+        log('monitor.save', `${exists ? 'Changed' : 'Added'} the monitor ${d.name} (${d.kind}, every ${d.everyMinutes} min, ${d.project}/${d.env})`);
+        return monitorView(d);
+    });
+    app.delete('/api/monitors/:id', async (req) => {
+        const id = String((req.params as { id: string }).id);
+        const list = readMonitorDefs(opts.repoRoot);
+        const d = list.find((x) => x.id === id);
+        if (!d) throw new BadRequest('No such monitor.');
+        writeMonitorDefs(opts.repoRoot, list.filter((x) => x.id !== id));
+        try { monitorResults.remove(id); } catch { /* no results */ }
+        log('monitor.delete', `Deleted the monitor ${d.name}`);
+        return { ok: true };
+    });
+    app.post('/api/monitors/:id/run', async (req) => {
+        const d = readMonitorDefs(opts.repoRoot).find((x) => x.id === String((req.params as { id: string }).id));
+        if (!d) throw new BadRequest('No such monitor.');
+        try { return await syntheticScheduler.runNow(d); } catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    app.get('/api/monitors/:id', async (req) => {
+        const d = readMonitorDefs(opts.repoRoot).find((x) => x.id === String((req.params as { id: string }).id));
+        if (!d) throw new BadRequest('No such monitor.');
+        const days = Math.max(1, Math.min(30, Number((req.query as Record<string, unknown>).days) || 7));
+        const checks = monitorResults.list(d.id, days * 86_400_000);
+        return { ...monitorView(d), checks: checks.slice(-2000), month: monitorStats(monitorResults.list(d.id), 30 * 86_400_000) };
+    });
+    app.get('/api/monitors/:id/shot/:file', async (req, reply) => {
+        const p = req.params as { id: string; file: string };
+        if (!/^\d+\.png$/.test(p.file)) throw new BadRequest('No such screenshot.');
+        let f: string;
+        try { f = path.join(monitorResults.folder(p.id), p.file); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (!fs.existsSync(f)) throw new BadRequest('No such screenshot.');
+        return reply.type('image/png').send(fs.readFileSync(f));
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */

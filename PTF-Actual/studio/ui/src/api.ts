@@ -798,6 +798,16 @@ export interface AppScreenDef { pattern: string; urls: string[]; title: string; 
 export interface AppIdeaDef { screen: string; title: string; steps: string[]; risk: 'high' | 'medium' | 'low'; why: string }
 export interface AppMapDef { project: string; env: string; url: string; at: string; ms: number; pages: number; runsRead: number; screens: AppScreenDef[]; ideas: AppIdeaDef[]; errors: Array<{ url: string; error: string }> }
 
+export interface MonitorDefIn {
+    id?: string; name: string; kind: 'page' | 'scenarios'; project: string; env: string; everyMinutes: number; enabled: boolean;
+    page?: { url: string; expectStatus?: number; expectText?: string; maxMs?: number };
+    scenarios?: { tags?: string; features?: string[]; names?: string[] };
+    alert?: { kind: 'teams' | 'slack' | 'webhook'; secret: string; after?: number };
+}
+export interface MonitorCheckDef { at: string; ok: boolean; ms: number; error?: string; status?: number; vitals?: { ttfb?: number; fcp?: number; lcp?: number; cls?: number }; passed?: number; failed?: number; failures?: string[]; shot?: string; alert?: string }
+export interface MonitorStatsDef { checks: number; uptime: number | null; p50: number; p95: number; lcpP75?: number; incidents: Array<{ from: string; to?: string; checks: number; error: string }> }
+export type MonitorViewDef = MonitorDefIn & { id: string; busy: boolean; last: MonitorCheckDef | null; streak: number; day: MonitorStatsDef; week: MonitorStatsDef; recent: Array<{ at: string; ok: boolean; ms: number }> };
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1327,6 +1337,17 @@ export const api = {
     appMap: (project: string) => request<AppMapDef | null>('GET', '/api/explore/map' + q({ project })),
     appMapRun: (b: { project: string; env: string; url?: string; maxPages?: number; perPattern?: number; ignoreHttpsErrors?: boolean }) => request<AppMapDef>('POST', '/api/explore/map', b),
     appMapPlan: (app: string, ideas: AppIdeaDef[]) => request<{ text: string }>('POST', '/api/explore/plan', { app, ideas }),
+    monitors: () => request<{ monitors: MonitorViewDef[]; background: { pid: number; since: string } | null; file: string }>('GET', '/api/monitors'),
+    monitorSave: (m: MonitorDefIn) => request<MonitorViewDef>('PUT', '/api/monitors', m),
+    monitorDelete: (id: string) => request<{ ok: true }>('DELETE', `/api/monitors/${encodeURIComponent(id)}`),
+    monitorRun: (id: string) => request<MonitorCheckDef>('POST', `/api/monitors/${encodeURIComponent(id)}/run`),
+    monitor: (id: string, days = 7) => request<MonitorViewDef & { checks: MonitorCheckDef[]; month: MonitorStatsDef }>('GET', `/api/monitors/${encodeURIComponent(id)}` + q({ days })),
+    /** A failed check's screenshot as an object URL (the caller revokes it). */
+    monitorShot: async (id: string, file: string) => {
+        const res = await fetch(`/api/monitors/${encodeURIComponent(id)}/shot/${encodeURIComponent(file)}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) throw new ApiError(`Could not load the screenshot (${res.status})`, res.status);
+        return URL.createObjectURL(await res.blob());
+    },
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });
