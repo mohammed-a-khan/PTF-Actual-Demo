@@ -110,12 +110,22 @@ function resultRows(res: Record<string, unknown>): unknown[] {
     return rows;
 }
 
+/** A SQL Server batch run read only: in a transaction that is always rolled back. */
+const rolledBack = (sql: string) => `SET XACT_ABORT ON; BEGIN TRANSACTION;\n${sql}\n;\nIF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;`;
+/** The database's error shows the statement as typed, not the read-only transaction around it. */
+function asTyped(e: unknown, sql: string): unknown {
+    if (!(e instanceof Error)) return e;
+    const i = e.message.indexOf('\nSQL: SET XACT_ABORT ON; BEGIN TRANSACTION;');
+    if (i >= 0) e.message = `${e.message.slice(0, i)}\nSQL: ${sql.trim().slice(0, 200)}${sql.trim().length > 200 ? '...' : ''}`;
+    return e;
+}
+
 /** Run one statement for test data, read only where the query screen is (rolled back on SQL Server / Oracle). */
 async function dataStatement(alias: string, mode: 'read' | 'change', sql: string, params: unknown[], timeout: number): Promise<unknown[]> {
     const c = await connection(alias, mode);
     const wrap = mode === 'read' && c.type === 'sqlserver';
     try {
-        const res = await c.adapter.query(c.conn, wrap ? `SET XACT_ABORT ON; BEGIN TRANSACTION;\n${sql}\n;\nIF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;` : sql, params, { timeout });
+        const res = await c.adapter.query(c.conn, wrap ? rolledBack(sql) : sql, params, { timeout }).catch((e) => { throw wrap ? asTyped(e, sql) : e; });
         if (c.type === 'oracle') await c.adapter.query(c.conn, mode === 'read' ? 'ROLLBACK' : 'COMMIT').catch(() => { /* nothing open */ });
         return resultRows(res);
     } catch (e) {
@@ -227,15 +237,17 @@ async function run(r: Req): Promise<unknown> {
     const sqlServerReadOnly = mode === 'read' && c.type === 'sqlserver';
     // SQL Server scripts (SSMS, generated scripts) separate batches with GO lines: they run in turn;
     // read only (production), each batch runs in a transaction that is always rolled back.
-    const batches = (c.type === 'sqlserver' ? splitGo(original) : [original])
-        .map((b) => (sqlServerReadOnly ? `SET XACT_ABORT ON; BEGIN TRANSACTION;\n${b}\n;\nIF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;` : b));
+    const batches = c.type === 'sqlserver' ? splitGo(original) : [original];
     const t0 = Date.now();
     let res: Record<string, unknown> = {};
     try {
         const cfg = (await framework()).config;
         const params = Array.isArray(r.params) ? r.params.map((p) => convertParam(cfg.interpolate(String(p ?? '').trim(), new Map()))) : [];
         if (batches.length > 1 && params.length) throw new Error('A script with GO separators cannot take ? parameters.');
-        for (const b of batches) res = await c.adapter.query(c.conn, b, params, { timeout });
+        for (const b of batches) {
+            try { res = await c.adapter.query(c.conn, sqlServerReadOnly ? rolledBack(b) : b, params, { timeout }); }
+            catch (e) { throw sqlServerReadOnly ? asTyped(e, b) : e; }
+        }
         if (c.type === 'oracle') await c.adapter.query(c.conn, mode === 'read' ? 'ROLLBACK' : 'COMMIT').catch(() => { /* nothing open */ });
     } catch (e) {
         if (sqlServerReadOnly) await c.adapter.query(c.conn, 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION').catch(() => { /* gone */ });

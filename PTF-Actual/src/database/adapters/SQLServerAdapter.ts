@@ -458,21 +458,33 @@ export class CSSQLServerAdapter extends CSDatabaseAdapter {
       CSReporter.debug(`[queryDirect] Final SQL with params: ${finalSql}`);
     }
 
+    // msnodesqlv8 calls back once for each result and once for each error, with `more` set until
+    // the last call. Settling on the first call reported whichever message came first (or none):
+    // wait for the last one, keep the rows of the first result that has some, and on errors
+    // report them all, the database's own reason first.
     return new Promise((resolve, reject) => {
-      conn.query(finalSql, (err: any, rows: any[]) => {
-        if (err) {
-          reject(this.parseQueryError(err, finalSql));
-        } else {
-          const executionTime = Date.now() - startTime;
-          resolve({
-            rows: rows || [],
-            rowCount: rows?.length || 0,
-            affectedRows: rows?.length || 0,
-            fields: rows && rows.length > 0 ? Object.keys(rows[0]).map(name => ({ name, dataType: 'string' })) : [],
-            duration: executionTime,
-            command: sql ? (sql.trim().split(' ')[0] || 'QUERY').toUpperCase() : 'QUERY'
-          });
+      const errors: any[] = [];
+      let got: any[] | undefined;
+      let settled = false;
+      conn.query(finalSql, (err: any, rows: any[], more?: boolean) => {
+        if (settled) return;
+        if (err) errors.push(...(Array.isArray(err) ? err : [err]));
+        else if (Array.isArray(rows) && (got === undefined || (got.length === 0 && rows.length > 0))) got = rows;
+        if (more) return;
+        settled = true;
+        if (errors.length) {
+          reject(this.parseQueryError(errors, finalSql));
+          return;
         }
+        const out = got || [];
+        resolve({
+          rows: out,
+          rowCount: out.length,
+          affectedRows: out.length,
+          fields: out.length > 0 ? Object.keys(out[0]).map(name => ({ name, dataType: 'string' })) : [],
+          duration: Date.now() - startTime,
+          command: sql ? (sql.trim().split(' ')[0] || 'QUERY').toUpperCase() : 'QUERY'
+        });
       });
     });
   }
@@ -859,18 +871,38 @@ export class CSSQLServerAdapter extends CSDatabaseAdapter {
     return result.rows[0].count;
   }
 
+  /**
+   * Every error the server sent for a statement, the reason first. One failing statement can bring
+   * several: the mssql driver throws the LAST one (earlier ones in precedingErrors), msnodesqlv8
+   * gives them one by one. Follow-on messages (8180 "Statement(s) could not be prepared", 3621
+   * "The statement has been terminated") go after the real reason (e.g. 208 "Invalid object name").
+   */
+  private errorList(error: any): any[] {
+    const all: any[] = Array.isArray(error)
+      ? error.flatMap((e: any) => [...(Array.isArray(e?.precedingErrors) ? e.precedingErrors : []), e])
+      : [...(Array.isArray(error?.precedingErrors) ? error.precedingErrors : []), error];
+    const followOn = (e: any) => [8180, 3621].includes(Number(e?.number ?? e?.code));
+    const list = all.filter(e => e);
+    return [...list.filter(e => !followOn(e)), ...list.filter(followOn)];
+  }
+
   private parseQueryError(error: any, sql: string): Error {
-    const message = `SQL Server Error: ${error.message}\nSQL: ${sql.substring(0, 200)}${sql.length > 200 ? '...' : ''}`;
+    const errors = this.errorList(error);
+    const main = errors[0] ?? {};
+    const text = errors.map(e => String(e?.message ?? e)).filter((m, i, a) => m && a.indexOf(m) === i).join('\n') || 'Unknown error';
+    const message = `SQL Server Error: ${text}\nSQL: ${sql.substring(0, 200)}${sql.length > 200 ? '...' : ''}`;
     const enhancedError = new Error(message);
     
     Object.assign(enhancedError, {
-      code: error.code,
-      number: error.number,
-      state: error.state,
-      class: error.class,
-      lineNumber: error.lineNumber,
-      procedure: error.procName,
-      originalError: error,
+      code: main.code,
+      number: main.number ?? (typeof main.code === 'number' ? main.code : undefined),
+      state: main.state,
+      sqlstate: main.sqlstate,
+      class: main.class,
+      lineNumber: main.lineNumber,
+      procedure: main.procName,
+      ...(errors.length > 1 ? { errors } : {}),
+      originalError: Array.isArray(error) ? main : error,
       sql
     });
 
