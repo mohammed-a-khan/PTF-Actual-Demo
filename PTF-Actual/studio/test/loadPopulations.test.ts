@@ -66,19 +66,35 @@ test('the load changed during the run follows at once', async () => {
     assert.equal(e.loadFactor, 0.5);
 });
 
-test('WAN emulation: latency and bandwidth add to the response time; lost requests fail', async () => {
+test('WAN emulation: latency and bandwidth add to the response time; lost packets are sent again (slower), a packet lost again and again fails', async () => {
     const s = http.createServer((_q, r) => { r.end('x'.repeat(10_000)); });
     const port = await new Promise<number>((res) => s.listen(0, '127.0.0.1', () => res((s.address() as { port: number }).port)));
     try {
         const req = { ...newRequest('Page', 'page'), url: '/', checks: [] };
         const c = { baseUrl: `http://127.0.0.1:${port}`, auth: { type: 'none' as const } };
-        const run = (wan?: { latencyMs?: number; bandwidthKbps?: number; lossPercent?: number }) => new LoadEngine({ scenario: sc({ policy: { type: 'constant', users: 1, duration: 1 }, ...(wan ? { wan } : {}) }), collection: c, requests: [req], values: V, rows: [] }).run();
+        const run = (wan?: { latencyMs?: number; bandwidthKbps?: number; lossPercent?: number }, timeout?: number) => new LoadEngine({ scenario: sc({ policy: { type: 'constant', users: 1, duration: 1 }, ...(wan ? { wan } : {}), ...(timeout ? { timeout } : {}) }), collection: c, requests: [req], values: V, rows: [] }).run();
         const plain = await run();
         const slow = await run({ latencyMs: 100, bandwidthKbps: 800 });   // 10 000 bytes at 800 kbit/s: 100 ms more
         const avg = (r: Awaited<ReturnType<typeof run>>) => r.transactions.find((t) => t.name === 'Page')!.avg;
         assert.ok(avg(slow) >= avg(plain) + 190, `${avg(plain)} → ${avg(slow)}`);
-        const lossy = await run({ lossPercent: 100 });
+        // Some loss: requests are slower (resends), not failed.
+        const some = await run({ lossPercent: 30 });
+        assert.ok(avg(some) >= avg(plain) + 150, `30% loss adds resend time: ${avg(plain)} → ${avg(some)}`);
+        assert.ok(some.total.errors < some.total.count, 'lost packets are sent again: requests still get through');
+        // Every packet lost: given up after the resends (here the scenario's short time-out).
+        const lossy = await run({ lossPercent: 100 }, 300);
         assert.ok(lossy.total.errors > 0 && lossy.total.errors === lossy.total.count, 'every request lost');
-        assert.match(lossy.transactions[0].topErrors?.[0]?.message ?? JSON.stringify(lossy.transactions[0]), /WAN emulation: the request was lost/);
+        assert.match(lossy.transactions[0].topErrors?.[0]?.message ?? JSON.stringify(lossy.transactions[0]), /WAN emulation: the connection timed out/);
     } finally { s.close(); }
+});
+
+test('lost packets as TCP resends: 200 ms, doubled for each further loss of the same packet; given up after 6', () => {
+    const { lossDelay, packetsFor } = require('../src/load/wan') as typeof import('../src/load/wan');
+    assert.equal(packetsFor(0), 1); assert.equal(packetsFor(1460), 1); assert.equal(packetsFor(1461), 2);
+    assert.deepEqual(lossDelay(10_000, 0), { delayMs: 0, failed: false });
+    // A sequence of dice: packet 1 lost twice (200 + 400), the others not.
+    const dice = (xs: number[]) => { let i = 0; return () => (i < xs.length ? xs[i++] : 0.99); };
+    assert.deepEqual(lossDelay(100, 50, dice([0.1, 0.2])), { delayMs: 600, failed: false });
+    // Lost 6 times in a row: the connection fails after 200+400+800+1600+3200+6400 ms.
+    assert.deepEqual(lossDelay(100, 100), { delayMs: 12_600, failed: true });
 });

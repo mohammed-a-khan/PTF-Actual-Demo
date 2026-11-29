@@ -46,6 +46,28 @@ test('dropped iterations as a service level: met, missed, and not applicable out
     assert.deepEqual([closed[0].pass, closed[0].details], [false, ['dropped iterations: only an arrival-rate run has them']]);
 });
 
+test('arrival rate, a slow system: a due visit waits for a free user and its waiting counts in its time (no coordinated omission)', async () => {
+    const path: UserPath = {
+        async start() { return { async iteration(measure) { await measure('x', 'X', async () => { await new Promise((r) => setTimeout(r, 300)); return null; }); }, async close() { /* */ } }; },
+        async dispose() { /* */ },
+    };
+    const run = (timeout: number) => new LoadEngine({ scenario: sc({ policy: { type: 'arrival', rate: 10, users: 2, duration: 2 }, timeout }), collection: { baseUrl: '', auth: { type: 'none' } }, requests: [], values: { vars: {}, config: {}, env: {} }, rows: [], userPath: path }).run();
+    const r = await run(30_000);
+    const x = r.transactions.find((t) => t.name === 'X')!;
+    // The system answers in 300 ms, but visits came 5 times faster than 2 users serve them: they waited.
+    assert.ok(r.late && r.late.count > 0 && r.late.maxMs > 300, JSON.stringify(r.late));
+    assert.ok(x.max >= 300 + r.late.maxMs * 0.9, `the slowest time ${x.max} ms includes the longest wait ${r.late.maxMs} ms`);
+    assert.ok(x.p95 > 600, `p95 ${x.p95} ms counts from when visits were due, not 300 ms`);
+    // Every visit that came due ran or was not served (still waiting at the end).
+    assert.ok((r.dropped ?? 0) > 0);
+    assert.ok(Math.abs((r.dropped ?? 0) + r.iterations - (r.due ?? 0)) <= 2, `${r.dropped} + ${r.iterations} vs ${r.due}`);
+    // A visit that waits longer than the scenario's time-out is given up while the run goes on.
+    const short = await run(400);
+    assert.ok((short.dropped ?? 0) > 0, `${short.dropped} of ${short.due} not served`);
+    assert.ok(Math.abs((short.dropped ?? 0) + short.iterations - (short.due ?? 0)) <= 2, `${short.dropped} + ${short.iterations} vs ${short.due}`);
+    assert.ok(short.late!.maxMs < 400 + 100, `no visit waited much past the time-out (${short.late!.maxMs} ms)`);
+});
+
 test('where the time goes: DNS, connect, wait and download per transaction; kept-alive connections reconnect no more; merged by weight', async () => {
     const s = http.createServer((q, r) => {
         setTimeout(() => { r.writeHead(200, { 'Content-Type': 'text/plain' }); r.write('x'.repeat(2000)); setTimeout(() => r.end('y'), q.url === '/slow' ? 60 : 20); }, q.url === '/slow' ? 80 : 30);

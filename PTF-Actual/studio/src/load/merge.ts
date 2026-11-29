@@ -109,7 +109,7 @@ export function mergeRuns(parts: LoadRunDetail[]): LoadRunDetail {
     const stopReason: RunResult['stopReason'] = results.some((r) => r.stopReason === 'alert') ? 'alert' : results.some((r) => r.stopReason === 'error-rate') ? 'error-rate' : results.some((r) => r.stopReason === 'stopped') ? 'stopped' : results.some((r) => r.stopReason === 'data-used') ? 'data-used' : 'completed';
     const popNames = results[0].populations ?? [];
     const result: RunResult = {
-        state: 'finished', elapsed, users: 0, requests: total.count, errors, iterations: results.reduce((n, r) => n + r.iterations, 0), ...(dropped !== undefined ? { dropped } : {}), ...(due !== undefined ? { due } : {}), ...(overload ? { overload } : {}),
+        state: 'finished', elapsed, users: 0, requests: total.count, errors, iterations: results.reduce((n, r) => n + r.iterations, 0), ...(dropped !== undefined ? { dropped, late: (() => { const ls = results.map((x) => x.late).filter((x): x is NonNullable<typeof x> => !!x); const count = ls.reduce((n, x) => n + x.count, 0); return { count, avgMs: count ? Math.round((ls.reduce((n, x) => n + x.avgMs * x.count, 0) / count) * 10) / 10 : 0, maxMs: Math.max(0, ...ls.map((x) => x.maxMs)) }; })() } : {}), ...(due !== undefined ? { due } : {}), ...(overload ? { overload } : {}),
         timeline, transactions, txTimeline, populations: popNames.map((p) => ({ ...p, users: 0 })), monitors, alerts, intervals, total,
         startedAt: results.map((r) => r.startedAt).sort()[0], endedAt: results.map((r) => r.endedAt).sort().at(-1)!,
         stopReason, slas, passed: stopReason !== 'error-rate' && stopReason !== 'alert' && slas.every((s) => s.pass),

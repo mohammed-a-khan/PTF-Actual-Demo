@@ -20,9 +20,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Outcome, UserPath, UserSession } from './engine';
+import type { WanProfile } from './scenario';
+import { lossDelay } from './wan';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Page = any; type Browser = any;
+type Page = any; type Browser = any; type BrowserContext = any;
 
 export type ConditionType = 'elementExists' | 'elementNotExists' | 'elementVisible' | 'elementHidden' | 'urlContains' | 'elementHasText';
 export interface RecordedActionCondition { type: ConditionType; selector?: string; value?: string; timeout?: number }
@@ -284,7 +286,30 @@ function withRow(a: RecordedAction, row: Record<string, string>): RecordedAction
 }
 
 /** Browser users: up to 25 users share one browser process (each with its own context). CS_BROWSER_EXECUTABLE points Chromium at an installed browser. */
-export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: string; vitals?: boolean }): UserPath {
+/**
+ * Network emulation for a browser user. Chromium: latency and bandwidth by the browser itself (DevTools network
+ * conditions: every request of the page, cache and connections as usual), lost packets as resends (each request
+ * waits as TCP would, see wan.ts). Firefox and WebKit have no such emulation: refused (said), never ignored.
+ */
+async function emulateWan(context: BrowserContext, page: Page, wan: WanProfile, browser: string) {
+    if (browser !== 'chromium') throw new Error(`Network emulation works with Chromium browser users only (this path uses ${browser}): remove it, or record the path with Chromium.`);
+    if (wan.latencyMs || wan.bandwidthKbps) {
+        const cdp = await context.newCDPSession(page);
+        const bytesPerSecond = wan.bandwidthKbps ? (wan.bandwidthKbps * 1000) / 8 : -1;
+        await cdp.send('Network.enable');
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: wan.latencyMs ?? 0, downloadThroughput: bytesPerSecond, uploadThroughput: bytesPerSecond });
+    }
+    if (wan.lossPercent) {
+        const loss = wan.lossPercent;
+        await page.route('**/*', async (route: any) => {
+            const l = lossDelay(Buffer.byteLength(route.request().postData() ?? '') + 500, loss);
+            if (l.delayMs) await new Promise((r) => setTimeout(r, l.delayMs));
+            if (l.failed) await route.abort('timedout'); else await route.fallback();
+        });
+    }
+}
+
+export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: string; vitals?: boolean; /** Network emulation of these users (Chromium: in the browser). */ wan?: WanProfile }): UserPath {
     const pw = loadPlaywright(o.projectRoot);
     const per = o.usersPerBrowser ?? 25;
     const browsers: Array<{ browser: Promise<Browser>; users: number }> = [];
@@ -297,6 +322,8 @@ export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; h
     const appHost = (() => { try { return new URL(def.startUrl).hostname; } catch { return ''; } })();
     return {
         async start(index): Promise<UserSession> {
+            // Network emulation needs Chromium: said before a browser starts (never ignored).
+            if (o.wan && def.browser !== 'chromium') throw new Error(`Network emulation works with Chromium browser users only (this path uses ${def.browser}): remove it, or record the path with Chromium.`);
             const slot = browserFor();
             const browser = await slot.browser;
             const context = await browser.newContext({ ignoreHTTPSErrors: false, ...(o.proxy ? { proxy: { server: o.proxy } } : {}) });
@@ -312,6 +339,7 @@ export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; h
                 if (typeof v.cls === 'number') report(`cwv:cls:${where}`, `Web vitals › CLS ×1000 › ${where}`, Math.round(v.cls * 1000));
             };
             const page = await context.newPage();
+            if (o.wan) await emulateWan(context, page, o.wan, def.browser);
             let signedIn = def.signIn.length === 0;
             // A failed step keeps the page it happened on (for the error details).
             const onPage = (fn: () => Promise<void>) => async (): Promise<Outcome> => {

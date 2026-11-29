@@ -80,7 +80,9 @@ function PopulationRow({ p, index, onChange, onRemove, collections, browserPaths
     );
 }
 
-/** Network emulation of a kind of user: a slower, farther network (mobile, another continent) that loses requests. */
+/** Network emulation of a kind of user: a slower, farther network (mobile, another continent) that loses packets. */
+/** How network emulation is done (said where it is set). */
+const WAN_HELP = 'A slower, farther network (mobile, another continent) for every user of the main path. API users: the load engine adds the latency to each round trip, the time the bytes take at that bandwidth, and resends for lost packets (around each request, not in the computer\'s network stack). Browser users (Chromium only): the browser itself applies the latency and bandwidth to every request of the page; lost packets as resends.';
 function WanEditor({ value, onChange }: { value?: LoadWanDef; onChange: (w: LoadWanDef | undefined) => void }) {
     const set = (x: Partial<LoadWanDef>) => { const n = Object.fromEntries(Object.entries({ ...(value ?? {}), ...x }).filter(([, v]) => v !== undefined && v !== null && v !== 0)); onChange(Object.keys(n).length ? n : undefined); };
     const preset = (w: LoadWanDef | undefined) => () => onChange(w);
@@ -89,7 +91,7 @@ function WanEditor({ value, onChange }: { value?: LoadWanDef; onChange: (w: Load
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>Network</Typography.Text>
             <NumField size="small" min={0} max={600000} optional value={value?.latencyMs} placeholder="0" addonBefore="+" addonAfter="ms" onChange={(v) => set({ latencyMs: v })} width={150} label="Added latency" />
             <NumField size="small" min={0} max={10000000} optional value={value?.bandwidthKbps} placeholder="no limit" addonAfter="kbit/s" onChange={(v) => set({ bandwidthKbps: v })} width={170} label="Bandwidth" />
-            <NumField size="small" min={0} max={100} decimals={2} optional value={value?.lossPercent} placeholder="0" addonAfter="% lost" onChange={(v) => set({ lossPercent: v })} width={140} label="Requests lost" />
+            <Tooltip title="Lost packets are sent again, as TCP does: requests get slower (200 ms for a loss, doubled for each further loss of the same packet); only a packet lost 6 times in a row fails the request."><span><NumField size="small" min={0} max={100} decimals={2} optional value={value?.lossPercent} placeholder="0" addonAfter="% lost" onChange={(v) => set({ lossPercent: v })} width={140} label="Packets lost" /></span></Tooltip>
             <Button size="small" type="link" onClick={preset({ latencyMs: 150, bandwidthKbps: 1600, lossPercent: 1 })}>3G</Button>
             <Button size="small" type="link" onClick={preset({ latencyMs: 50, bandwidthKbps: 12000 })}>4G</Button>
             <Button size="small" type="link" onClick={preset({ latencyMs: 120 })}>Other continent</Button>
@@ -275,10 +277,10 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
                     <Col xs={12} md={8}><Form.Item label="Iterations per user" tooltip="Each user does this many iterations, then stops; the run ends when all are done (the duration is then the longest it may take)"><NumField min={1} max={1000000} optional value={sc.iterationsPerUser} placeholder="until the end" onChange={(v) => set({ iterationsPerUser: v })} label="Iterations per user" width={150} /></Form.Item></Col>
                 </Row>
             </Form>
-            {!sc.browserPath && <div>
-                <SectionTitle help="A slower, farther network (mobile, another continent) that loses requests, for every user of the main path.">Network emulation</SectionTitle>
+            <div>
+                <SectionTitle help={WAN_HELP}>Network emulation</SectionTitle>
                 <WanEditor value={sc.wan} onChange={(wan) => set({ wan })} />
-            </div>}
+            </div>
             <div><GeneratorsEditor sc={sc} set={set} /></div>
             <div><ApmEditor sc={sc} set={set} /></div>
         </Space>
@@ -1029,7 +1031,9 @@ function RunView({ id, runs, onChanged }: { id: string; runs: LoadRunInfoDef[]; 
                     <Kpi label="95% under" value={<>{ms(s.total.p95)}{bt && <Delta a={s.total.p95} b={bt.p95} kind="time" unit=" ms" />}</>} />
                     <Kpi label="99% under" value={ms(s.total.p99)} />
                     <Kpi label="Iterations" value={s.iterations.toLocaleString()} />
-                    {s.dropped !== undefined && <Kpi label="Dropped" value={s.dropped.toLocaleString()} tone={s.dropped > 0 ? 'bad' : 'good'} />}
+                    {s.dropped !== undefined && <Tooltip title="Visits that were due but never served: they waited for a free user longer than the scenario's time-out, or until the end"><span><Kpi label="Not served" value={s.dropped.toLocaleString()} tone={s.dropped > 0 ? 'bad' : 'good'} /></span></Tooltip>}
+                    {s.late && <Tooltip title={`Visits that started late because every user was busy${s.late.count ? ` (on average ${Math.round(s.late.avgMs)} ms, at most ${Math.round(s.late.maxMs)} ms)` : ''}. Their waiting is counted in their response times: times are from when each visit was due.`}><span><Kpi label="Started late" value={s.late.count.toLocaleString()} tone={s.late.count > 0 ? 'bad' : 'good'} /></span></Tooltip>}
+                    {s.approximate && <Tooltip title={s.approximate}><span><Tag bordered={false} color="default" style={{ marginInline: 0 }}>live: approximate</Tag></span></Tooltip>}
                 </div>}
                 {pops.length > 1 && <div className="pop-row" aria-label="User paths">
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>User paths:</Typography.Text>

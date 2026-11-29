@@ -8,8 +8,11 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
  *  - A per-second timeline (users, requests, errors, response time) for the live chart.
  */
 const RATIO = Math.log(1.01);
-const bucketOf = (ms: number) => (ms <= 1 ? 0 : Math.ceil(Math.log(ms) / RATIO));
-const valueOf = (b: number) => (b === 0 ? 1 : Math.exp(b * RATIO));
+/** The smallest time told apart: a microsecond (faster answers count as one). */
+const FLOOR_MS = 0.001;
+// Buckets 1% wide from a microsecond up (under a millisecond too: bucket 0 is exactly 1 ms, as in results saved before).
+const bucketOf = (ms: number) => Math.ceil(Math.log(Math.max(ms, FLOOR_MS)) / RATIO);
+const valueOf = (b: number) => Math.exp(b * RATIO);
 
 export class Histogram {
     private counts = new Map<number, number>();

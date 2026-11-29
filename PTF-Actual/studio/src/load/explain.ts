@@ -89,7 +89,13 @@ export function explainRun(r: RunResult, d: Pick<LoadScenario, 'name' | 'policy'
     m.push({ key: 'max', label: 'Slowest request', value: sec(t.max), meaning: `The single slowest request took ${sec(t.max)}. One outlier is normal; many near it are not.`, rating: 'info', basis: 'for information' });
     if (r.dropped !== undefined && r.due) {
         const dp = (100 * r.dropped) / r.due;
-        m.push({ key: 'dropped', label: 'Arrivals not served', value: pct(dp), meaning: dp ? `${r.dropped} of ${r.due} planned user visits could not even start because every simulated user was busy: the system could not keep up with the arrival rate.` : 'Every planned user visit started on time.', rating: dp === 0 ? 'good' : dp < 1 ? 'acceptable' : dp < 5 ? 'poor' : 'critical', basis: 'the planned arrival rate' });
+        m.push({ key: 'dropped', label: 'Arrivals not served', value: pct(dp), meaning: dp ? `${r.dropped} of ${r.due} planned user visits were never served: every simulated user stayed busy longer than the scenario's time-out (or until the end), so the system could not keep up with the arrival rate.` : 'Every planned user visit was served.', rating: dp === 0 ? 'good' : dp < 1 ? 'acceptable' : dp < 5 ? 'poor' : 'critical', basis: 'the planned arrival rate' });
+    }
+    if (r.late && r.due) {
+        const lp = (100 * r.late.count) / r.due;
+        m.push({ key: 'late', label: 'Visits that waited for a free user', value: pct(lp),
+            meaning: r.late.count ? `${r.late.count} of ${r.due} planned user visits started late because every simulated user was busy (on average ${sec(r.late.avgMs)}, at most ${sec(r.late.maxMs)}). That waiting is counted in their response times: the times above are from when each visit was due, as a real visitor would have waited.` : 'Every planned user visit started when it was due: response times are from when each visit was due.',
+            rating: lp === 0 ? 'good' : lp < 5 ? 'acceptable' : 'poor', basis: 'visits that waited, of those due' });
     }
     // Browser users: Google's Core Web Vitals thresholds.
     const vitals: Array<[RegExp, string, number, number, (v: number) => string, string]> = [

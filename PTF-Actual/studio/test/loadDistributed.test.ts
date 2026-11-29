@@ -32,6 +32,35 @@ test('generator definitions: address, zone, token only as a reference', () => {
     const m = mergeLive([{ name: 'eu', s: s(3, 4, 100) }, { name: 'us', s: s(4, 6, 300) }])!;
     assert.deepEqual([m.users, m.total.count, m.total.errorRate, m.total.p95, m.total.throughput, m.elapsed, m.timeline[0].users], [10, 20, 10, 300, 10, 4, 10]);
     assert.deepEqual(m.monitors.map((x) => x.name), ['CPU (eu)', 'CPU (us)']);
+    assert.match(m.approximate ?? '', /highest generator's until the run ends/, 'an older generator sends no histograms: said');
+});
+
+test('live numbers of several generators: percentiles merged exactly from their histograms', () => {
+    const { Histogram } = require('../src/load/metrics') as typeof import('../src/load/metrics');
+    // eu answers 100 requests in 10 ms, us 100 in 1000 ms: the true median is between, not the highest generator's.
+    const part = (ms: number) => { const h = new Histogram(); for (let i = 0; i < 100; i++) h.add(ms); return h; };
+    const snap = (ms: number) => ({ state: 'running', elapsed: 2, users: 1, requests: 100, errors: 0, iterations: 100, timeline: [], txTimeline: {}, populations: [], monitors: [], alerts: [],
+        transactions: [{ id: 'a', name: 'A', count: 100, errors: 0, errorRate: 0, avg: ms, min: ms, max: ms, p50: ms, p90: ms, p95: ms, p99: ms, throughput: 50, topErrors: [] }],
+        histograms: { total: part(ms).dump(), tx: { a: part(ms).dump() } },
+        total: { count: 100, errors: 0, errorRate: 0, avg: ms, p50: ms, p90: ms, p95: ms, p99: ms, max: ms, throughput: 50 } }) as unknown as Snapshot;
+    const m = mergeLive([{ name: 'eu', s: snap(10) }, { name: 'us', s: snap(1000) }])!;
+    assert.ok(Math.abs(m.total.p50 - 10) <= 0.2, `the merged median is the faster half's: ${m.total.p50}`);
+    assert.ok(Math.abs(m.total.p95 - 1000) <= 10, `p95 ${m.total.p95}`);
+    assert.ok(Math.abs(m.transactions[0].p50 - 10) <= 0.2, `per request too: ${m.transactions[0].p50}`);
+    assert.match(m.approximate ?? '', /totals and per-request percentiles are exact/);
+    assert.equal((m as { histograms?: unknown }).histograms, undefined, 'histograms are not passed on to the screen');
+});
+
+test('response times under a millisecond are told apart (1% buckets down to a microsecond); results saved before read the same', () => {
+    const { Histogram } = require('../src/load/metrics') as typeof import('../src/load/metrics');
+    const h = new Histogram();
+    for (const ms of [0.1, 0.1, 0.2, 0.2, 0.5, 0.8, 2, 5]) h.add(ms);
+    assert.ok(Math.abs(h.percentile(25) - 0.1) <= 0.002, `p25 ${h.percentile(25)}`);
+    assert.ok(Math.abs(h.percentile(50) - 0.2) <= 0.003, `p50 ${h.percentile(50)}`);
+    assert.ok(h.percentile(50) < 1, 'not "1 ms" for everything faster');
+    // A dump made before (every time under 1 ms in bucket 0) still reads as 1 ms.
+    const old = Histogram.load({ b: [[0, 3], [70, 1]], count: 4, sum: 4, min: 0.2, max: 2.1 });
+    assert.ok(Math.abs(old.percentile(50) - 1) < 0.01, `old bucket 0 = 1 ms: ${old.percentile(50)}`);
 });
 
 test('two generators run one test; live numbers added up; health and zones; merged result', { timeout: 60_000 }, async () => {

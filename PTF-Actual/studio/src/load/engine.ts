@@ -11,6 +11,7 @@
  *    request starts and the ones in flight may finish (up to their timeout).
  *  - Timing: performance.now() around the whole exchange (connect, send, wait, read the body).
  */
+import { lossDelay } from './wan';
 import { performance } from 'perf_hooks';
 import type { Connection } from '../core/network';
 import type { ApiCollection, ApiRequest } from '../api/model';
@@ -117,16 +118,20 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                     if (!w.error) return null;
                     return { error: mask.text(w.error), sample: { user: index, request: { ...request, method: 'WS', url: mask.text(redactUrl(wsUrl(p.url))) }, response: { status: w.connected ? 101 : 0, statusText: w.connected ? 'WebSocket' : 'Not connected', timeMs: w.timeMs, headers: {}, body: cut(mask.text(w.log.map((l) => `${l.dir === 'out' ? '→' : l.dir === 'in' ? '←' : '·'} ${l.t} ms  ${l.text}`).join('\n'))) } } };
                 }
-                // WAN emulation: a lost request, the round trip, the time the body takes over the limited bandwidth.
+                // WAN emulation (in the load engine, around the exchange): the round trip, the time the body takes over the
+                // limited bandwidth, and lost packets sent again (as TCP does: slower, an error only when one is lost again and again).
                 const wan = input.wan;
-                if (wan?.lossPercent && Math.random() * 100 < wan.lossPercent) { await wait(Math.min(input.timeout, 3000)); return { error: 'WAN emulation: the request was lost', sample: { user: index, request } }; }
+                const sentBytes = p.body === undefined ? 0 : typeof p.body === 'string' ? Buffer.byteLength(p.body) : p.body.length;
+                const LOST = 'WAN emulation: the connection timed out (a packet was lost again and again)';
+                if (wan?.lossPercent) { const l = lossDelay(sentBytes + 500, wan.lossPercent); await wait(Math.min(l.delayMs, input.timeout)); if (l.failed) return { error: LOST, sample: { user: index, request } }; }
                 if (wan?.latencyMs) await wait(wan.latencyMs);
-                if (wan?.bandwidthKbps && p.body) await wait(((typeof p.body === 'string' ? Buffer.byteLength(p.body) : p.body.length) * 8) / wan.bandwidthKbps);
+                if (wan?.bandwidthKbps && sentBytes) await wait((sentBytes * 8) / wan.bandwidthKbps);
                 let res;
                 // The scenario's timeout is the limit of the load test: a request's own longer timeout does not lift it.
                 try { res = await sendWith(p, r.settings ? { ...r.settings, retries: 0, ...(r.settings.timeoutMs !== undefined ? { timeoutMs: Math.min(r.settings.timeoutMs, input.timeout) } : {}) } : undefined, input.connection, input.timeout, jar, pool); }
                 catch (e) { return { error: (e as Error).message.split('\n')[0], sample: { user: index, request } }; }
                 if (wan?.bandwidthKbps) await wait((res.size * 8) / wan.bandwidthKbps);
+                if (wan?.lossPercent) { const l = lossDelay(res.size + 300, wan.lossPercent); await wait(Math.min(l.delayMs, input.timeout)); if (l.failed) return { error: LOST, sample: { user: index, request } }; }
                 if (res.timings) timed(res.timings);
                 // A page: its scripts, styles and images too, through this user's cache (the page's time includes them).
                 let resourceError: string | null = null;
@@ -136,6 +141,7 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                         const x = await sendWith({ method: 'GET', url: u, headers: h, missing: [] }, { ...(r.settings?.http2 ? { http2: true } : {}), ...(r.settings?.insecure ? { insecure: true } : {}) }, input.connection, input.timeout, jar, pool);
                         if (wan?.latencyMs) await wait(wan.latencyMs);
                         if (wan?.bandwidthKbps) await wait((x.size * 8) / wan.bandwidthKbps);
+                        if (wan?.lossPercent) await wait(Math.min(lossDelay(x.size + 300, wan.lossPercent).delayMs, input.timeout));
                         return { status: x.status, headers: x.headers, size: x.size };
                     });
                     resourcesLoaded.requested += lr.requested; resourcesLoaded.fromCache += lr.fromCache; resourcesLoaded.notModified += lr.notModified;
@@ -259,12 +265,22 @@ export interface Snapshot {
     requests: number;
     errors: number;
     iterations: number;
-    /** Arrival rate: iterations due when every user (up to the most allowed) was busy. */
+    /** Arrival rate: iterations not served: waited longer than the scenario's time-out for a free user, or still waiting at the end. */
     dropped?: number;
+    /**
+     * Arrival rate: iterations that started after they were due (every user was busy: they waited for one). Their
+     * waiting is counted in their first request's time, so response times count from when each was due (no
+     * coordinated omission).
+     */
+    late?: { count: number; avgMs: number; maxMs: number };
     /** Arrival rate: iterations that came due (started or dropped). */
     due?: number;
     /** The load generator itself was the bottleneck (CPU, event-loop delay): its numbers are not the system's. */
     overload?: string;
+    /** A part of a distributed run: its response-time histograms, so the controller's live numbers are merged exactly. */
+    histograms?: { total: import('./metrics').HistogramDump; tx: Record<string, import('./metrics').HistogramDump> };
+    /** What in the live numbers is not exact, said where they are shown (a distributed run's per-second response times). */
+    approximate?: string;
     /** The last seconds of the timeline (the whole timeline at the end). */
     timeline: Second[];
     transactions: TransactionStats[];
@@ -318,8 +334,12 @@ export class LoadEngine {
     private readonly runId = `run-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`;
     /** Arrival rate: iterations due (fractions add up), users waiting for one, iterations dropped. */
     private due = 0;
-    private idle: Array<(go: boolean) => void> = [];
+    /** Users waiting for an iteration: given the time it was due (ms, this.now()), or false when the run stops. */
+    private idle: Array<(due: number | false) => void> = [];
     private dropped = 0;
+    /** Iterations due while every user was busy: the times they were due, oldest first (served by the next free user). */
+    private backlog: number[] = [];
+    private late = { count: 0, totalMs: 0, maxMs: 0 };
     /** Arrival rate: iterations that came due (started or dropped). */
     private arrived = 0;
 
@@ -341,7 +361,7 @@ export class LoadEngine {
         this.shared = new PathShared(() => this.active, () => this.stopping);
         const sleep = (ms: number, stopped: () => boolean) => this.sleep(ms, { get stop() { return stopped(); } });
         const build = (x: Pick<PopulationInput, 'collection' | 'requests' | 'values' | 'secrets' | 'browser' | 'userPath' | 'logic' | 'wan'>): UserPath => x.userPath
-            ?? (x.browser ? browserUserPath(x.browser.def, { projectRoot: x.browser.projectRoot, headless: x.browser.headless, timeout: scenario.timeout, row: (i) => this.rowFor(i),
+            ?? (x.browser ? browserUserPath(x.browser.def, { projectRoot: x.browser.projectRoot, headless: x.browser.headless, timeout: scenario.timeout, row: (i) => this.rowFor(i), ...(x.wan ? { wan: x.wan } : {}),
                 proxy: (() => { const l = this.input.connection?.proxyLabel(x.browser!.def.startUrl); return l ? l.split(' ')[0] : undefined; })() })
                 : apiUserPath({ ...x, connection: this.input.connection, timeout: scenario.timeout, row: (i) => this.rowFor(i), readFile, projectRoot: this.input.projectRoot, environment: this.input.environment, shared: this.shared, sleep,
                     ...(scenario.apm ? { apm: { tagging: scenario.apm, scenario: scenario.name, run: this.runId } } : {}) }));
@@ -430,13 +450,18 @@ export class LoadEngine {
             const rate = rateAt(policy, t) * share * this.factor;
             this.due += rate * Math.max(0, t - last);
             last = t;
+            // An iteration waiting longer than the scenario's time-out: that user gave up (not served).
+            const giveUp = this.now() - this.input.scenario.timeout;
+            while (this.backlog.length && this.backlog[0] < giveUp) { this.backlog.shift(); this.dropped++; }
             while (this.due >= 1 && !this.stopping) {
                 this.due -= 1;
                 this.arrived++;
+                const at = this.now();
                 const w = this.idle.shift();
-                if (w) w(true);
-                else if (this.vus.size < most) this.startVu(true);
-                else this.dropped++;
+                if (w) w(at);
+                else if (this.vus.size < most) this.startVu(at);
+                // Every user busy: it waits for the next free one (its waiting is counted), never silently left out.
+                else this.backlog.push(at);
             }
             const wait = rate > 0 ? Math.min(50, ((1 - this.due) / rate) * 1000) : 50;
             await new Promise<void>((resolve) => {
@@ -471,6 +496,9 @@ export class LoadEngine {
         this.shared?.releaseAll();
         for (const w of this.wake) w();
         for (const w of this.idle.splice(0)) w(false);
+        // Iterations still waiting for a free user when the run stops were not served.
+        this.dropped += this.backlog.length;
+        this.backlog = [];
     }
 
     private sleep(ms: number, vu: { stop: boolean }) {
@@ -516,7 +544,8 @@ export class LoadEngine {
     get loadFactor() { return this.factor; }
 
     /** arrival: the user starts with an iteration to do, then waits for the next one due. */
-    private startVu(arrival = false, pop?: number) {
+    /** arrival: the time the iteration this user starts for was due (an arrival-rate run), or false. */
+    private startVu(arrival: number | false = false, pop?: number) {
         // Users are numbered across the parts of a distributed run (one data row per user stays unique).
         const index = this.input.part ? this.nextVu++ * this.input.part.of + this.input.part.index : this.nextVu++;
         const vu = { stop: false, pop: pop ?? this.nextPop() };
@@ -526,19 +555,25 @@ export class LoadEngine {
         void this.userLoop(index, vu, arrival).finally(() => { this.active--; this.vus.delete(index); });
     }
 
-    /** arrival: wait until an iteration is due for this user (false: the run stops). */
-    private nextIteration(): Promise<boolean> {
+    /** arrival: wait until an iteration is due for this user: the time it was due (an older one waiting first), or false when the run stops. */
+    private nextIteration(): Promise<number | false> {
         if (this.stopping) return Promise.resolve(false);
+        const waiting = this.backlog.shift();
+        if (waiting !== undefined) return Promise.resolve(waiting);
         return new Promise((resolve) => this.idle.push(resolve));
     }
 
-    private async userLoop(index: number, vu: { stop: boolean; pop: number }, arrival = false) {
+    private async userLoop(index: number, vu: { stop: boolean; pop: number }, arrival: number | false = false) {
         const { scenario } = this.input;
         const pop = this.pops[vu.pop];
         const label = (name: string) => (this.pops.length > 1 ? `${pop.name} › ${name}` : name);
         const think = () => scenario.thinkTime.min + Math.random() * (scenario.thinkTime.max - scenario.thinkTime.min);
+        // Arrival rate: how long the iteration waited for this user after it was due, added to its first request's time
+        // (the time a real visitor would have waited), so response times count from when it was due.
+        let waited = 0;
         const measure: Measure = async (id, name, fn) => {
-            const t1 = this.now();
+            const t1 = this.now() - waited;
+            waited = 0;
             let out: Outcome;
             let timings: Timings | undefined;
             this.inflight++;
@@ -558,7 +593,7 @@ export class LoadEngine {
         catch (e) {
             this.metrics.record(`${pop.prefix}_start`, label('Start a user'), 0, (e as Error).message.split('\n')[0], this.now(), this.active, { user: index });
             // Arrival rate: the iteration this user was started for did not happen.
-            if (arrival) this.dropped++;
+            if (arrival !== false) this.dropped++;
             return;
         }
         let done = 0;
@@ -566,9 +601,15 @@ export class LoadEngine {
             let first = true;
             while (!vu.stop) {
                 // Arrival rate: an iteration when one is due (the first one is why the user started), no pacing.
-                if (arrival && !first && !(await this.nextIteration())) break;
+                let dueAt: number | false = arrival;
+                if (arrival !== false && !first) { dueAt = await this.nextIteration(); if (dueAt === false) break; }
                 first = false;
                 if (vu.stop) break;
+                if (dueAt !== false) {
+                    waited = Math.max(0, this.now() - dueAt);
+                    // Late beyond the scheduler's own step (a few ms): counted and shown.
+                    if (waited > 10) { this.late.count++; this.late.totalMs += waited; this.late.maxMs = Math.max(this.late.maxMs, waited); }
+                }
                 // Each row once: when all are taken, the test ends (iterations in progress finish).
                 if (this.dataUsedUp()) { this.stop('data-used'); break; }
                 const started = this.now();
@@ -597,8 +638,9 @@ export class LoadEngine {
             elapsed: Math.round(elapsed * 10) / 10,
             users: this.active,
             requests: a.count, errors: this.metrics.errors, iterations: this.metrics.iterations,
-            ...(this.input.scenario.policy.type === 'arrival' ? { dropped: this.dropped, due: this.arrived } : {}),
+            ...(this.input.scenario.policy.type === 'arrival' ? { dropped: this.dropped, due: this.arrived, late: { count: this.late.count, avgMs: this.late.count ? r1(this.late.totalMs / this.late.count) : 0, maxMs: r1(this.late.maxMs) } } : {}),
             ...(this.monitors?.overload() ? { overload: this.monitors.overload()! } : {}),
+            ...(this.input.part && !full ? { histograms: this.metrics.histograms() } : {}),
             timeline: full ? this.metrics.timeline : this.metrics.timeline.slice(-120),
             transactions: this.metrics.transactions(secs),
             txTimeline: this.metrics.txTimeline(full ? undefined : 120),

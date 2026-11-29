@@ -14,10 +14,15 @@ import { mergeRuns } from './merge';
 
 export type { GeneratorDef, GeneratorHealth } from './generators';
 import type { GeneratorDef, GeneratorHealth } from './generators';
+import { Histogram } from './metrics';
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-/** The generators' live numbers added up (response-time percentiles: the highest generator's, until the exact merge at the end). */
+/**
+ * The generators' live numbers added up. Response-time percentiles: merged exactly from their histograms when every
+ * generator sends them (an older one does not: then the highest generator's, said in `approximate`); the per-second
+ * chart's p95 is the highest generator's (said too). The final result is merged exactly at the end (merge.ts).
+ */
 export function mergeLive(parts: Array<{ name: string; s: Snapshot }>): Snapshot | undefined {
     if (!parts.length) return undefined;
     const ss = parts.map((p) => p.s);
@@ -43,16 +48,34 @@ export function mergeLive(parts: Array<{ name: string; s: Snapshot }>): Snapshot
     }
     const count = ss.reduce((n, s) => n + s.total.count, 0), errors = ss.reduce((n, s) => n + s.total.errors, 0);
     const stopping = ss.some((s) => s.state === 'stopping');
+    // Every generator sent its histograms: percentiles exact (added up), as in the final result.
+    const exact = ss.every((s) => s.histograms);
+    const pct = (h: Histogram) => ({ p50: r1(h.percentile(50)), p90: r1(h.percentile(90)), p95: r1(h.percentile(95)), p99: r1(h.percentile(99)) });
+    let totalPct: { p50: number; p90: number; p95: number; p99: number } | undefined;
+    if (exact) {
+        const all = new Histogram();
+        for (const s of ss) all.merge(Histogram.load(s.histograms!.total));
+        totalPct = pct(all);
+        for (const t of transactions) {
+            const h = new Histogram();
+            for (const s of ss) if (s.histograms!.tx[t.id]) h.merge(Histogram.load(s.histograms!.tx[t.id]));
+            if (h.count) Object.assign(t, pct(h));
+        }
+    }
+    const approximate = exact
+        ? 'Live view of several load generators: the per-second response-time chart shows the highest generator\'s p95 each second (totals and per-request percentiles are exact).'
+        : 'Live view of several load generators: response-time percentiles are the highest generator\'s until the run ends (the final results are merged exactly).';
     return {
+        approximate,
         state: stopping ? 'stopping' : 'running', elapsed: Math.max(...ss.map((s) => s.elapsed)), users: ss.reduce((n, s) => n + s.users, 0),
         requests: ss.reduce((n, s) => n + s.requests, 0), errors: ss.reduce((n, s) => n + s.errors, 0), iterations: ss.reduce((n, s) => n + s.iterations, 0),
-        ...(ss.some((s) => s.dropped !== undefined) ? { dropped: ss.reduce((n, s) => n + (s.dropped ?? 0), 0), due: ss.reduce((n, s) => n + (s.due ?? 0), 0) } : {}),
+        ...(ss.some((s) => s.dropped !== undefined) ? { dropped: ss.reduce((n, s) => n + (s.dropped ?? 0), 0), due: ss.reduce((n, s) => n + (s.due ?? 0), 0), late: (() => { const ls = ss.map((x) => x.late).filter((x): x is NonNullable<typeof x> => !!x); const count = ls.reduce((n, x) => n + x.count, 0); return { count, avgMs: count ? Math.round((ls.reduce((n, x) => n + x.avgMs * x.count, 0) / count) * 10) / 10 : 0, maxMs: Math.max(0, ...ls.map((x) => x.maxMs)) }; })() } : {}),
         ...(ss.some((s) => s.overload) ? { overload: parts.filter((p) => p.s.overload).map((p) => `${p.name}: ${p.s.overload}`).join(' ') } : {}),
         timeline, transactions, txTimeline, populations: ss[0].populations,
         monitors: parts.flatMap((p) => p.s.monitors.map((m) => ({ ...m, name: `${m.name} (${p.name})` }))),
         alerts: parts.flatMap((p) => p.s.alerts.map((a) => ({ ...a, message: `${p.name}: ${a.message}` }))).sort((a, b) => a.t - b.t),
         total: { count, errors, errorRate: count ? (100 * errors) / count : 0, avg: count ? r1(ss.reduce((n, s) => n + s.total.avg * s.total.count, 0) / count) : 0,
-            p50: Math.max(...ss.map((s) => s.total.p50)), p90: Math.max(...ss.map((s) => s.total.p90)), p95: Math.max(...ss.map((s) => s.total.p95)), p99: Math.max(...ss.map((s) => s.total.p99)), max: Math.max(...ss.map((s) => s.total.max)),
+            ...(totalPct ?? { p50: Math.max(...ss.map((s) => s.total.p50)), p90: Math.max(...ss.map((s) => s.total.p90)), p95: Math.max(...ss.map((s) => s.total.p95)), p99: Math.max(...ss.map((s) => s.total.p99)) }), max: Math.max(...ss.map((s) => s.total.max)),
             throughput: ss.reduce((n, s) => n + s.total.throughput, 0) },
     };
 }
