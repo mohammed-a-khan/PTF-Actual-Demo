@@ -71,7 +71,7 @@ async function editLine(git: GitService, f: RawFinding, edit: (lineText: string)
     await git.stage([f.file]);
 }
 
-export async function moveToStore(git: GitService, store: SecretStore, ref: FindingRef, target: { name: string; project?: string; env?: string }): Promise<{ replacedWith: string }> {
+export async function moveToStore(git: GitService, store: SecretStore, ref: FindingRef, target: { name: string; project?: string; config?: string; env?: string }): Promise<{ replacedWith: string }> {
     SecretStore.validate(target);
     const f = await findRaw(git, ref);
     let replacedWith = '';
@@ -125,6 +125,18 @@ export function envOfFile(file: string): string | undefined {
     return /^config\/[^/]+\/environments\/([A-Za-z0-9_.-]+)\.(?:env|ya?ml|json|properties)$/.exec(file.replace(/\\/g, '/'))?.[1];
 }
 
+/** The framework project a configuration file belongs to (config/<project>/…), none for config/common or config/global.env. */
+export function configOfFile(file: string): string | undefined {
+    const p = /^config\/([A-Za-z0-9][A-Za-z0-9_.-]*)\//.exec(file.replace(/\\/g, '/'))?.[1];
+    return p && p !== 'common' ? p : undefined;
+}
+
+/** Where a value referenced from a configuration file applies: its framework project and environment (none: every one). */
+export function scopeOfConfigFile(file: string): { config?: string; env?: string } {
+    const config = configOfFile(file), env = envOfFile(file);
+    return { ...(config ? { config } : {}), ...(env ? { env } : {}) };
+}
+
 /** A secret name from a suggestion: capitals, digits and _ (as the store takes them). */
 export function secretName(s: string | undefined): string {
     const n = (s ?? '').toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, '_$1').slice(0, 60);
@@ -171,15 +183,17 @@ export async function planStore(git: GitService, store: SecretStore, refs: Findi
         const { value, decrypted } = storedValue(f.value, decode);
         const group = groupOf(value);
         const env = envOfFile(f.file);
+        const config = project ? configOfFile(f.file) : undefined;
         const base = secretName(f.suggestedName);
         // The same name and place for another value in this batch: NAME_2, NAME_3…
         let name = base;
-        for (let n = 2; taken.has(`${name}|${env ?? ''}`) && taken.get(`${name}|${env ?? ''}`) !== group; n++) name = `${base}_${n}`;
-        taken.set(`${name}|${env ?? ''}`, group);
+        const at = (n: string) => `${n}|${config ?? ''}|${env ?? ''}`;
+        for (let n = 2; taken.has(at(name)) && taken.get(at(name)) !== group; n++) name = `${base}_${n}`;
+        taken.set(at(name), group);
         let had: string | undefined;
-        try { had = store.exists ? store.resolve(name, { project, env }) : undefined; } catch { had = undefined; }
+        try { had = store.exists ? store.resolve(name, { project, config, env }) : undefined; } catch { had = undefined; }
         // resolve() falls back to the project-wide secret: only an exact match of scope counts as "exists".
-        const exact = store.exists && store.list({ project }).some((m) => m.name === name && (m.env ?? '') === (env ?? '') && (m.project ?? '') === (project ?? ''));
+        const exact = store.exists && store.list({ project }).some((m) => m.name === name && (m.env ?? '') === (env ?? '') && (m.project ?? '') === (project ?? '') && (m.config ?? '') === (config ?? ''));
         return { ref: refs[i], name, ...(env ? { env } : {}), group, exists: !exact || had === undefined ? 'none' : had === value ? 'same' : 'different', decrypted } as StorePlanItem;
     });
 }
@@ -217,20 +231,22 @@ async function editMany(git: GitService, edits: Array<{ f: RawFinding; edit: (li
 /** Move many findings to the store (names and environments as chosen). */
 export async function moveManyToStore(git: GitService, store: SecretStore, items: Array<{ ref: FindingRef; name: string; env?: string }>, o: { project?: string; overwrite?: boolean; decode?: (v: string) => string | null }): Promise<{ moved: number; secrets: number; files: string[] }> {
     const found = await findAll(git, items.map((x) => x.ref));
-    const targets = new Map<string, { key: { name: string; project?: string; env?: string }; value: string; where: string[] }>();
+    const targets = new Map<string, { key: { name: string; project?: string; config?: string; env?: string }; value: string; where: string[] }>();
     const clash: string[] = [];
     found.forEach((f, i) => {
-        const key = { name: items[i].name, project: o.project, env: items[i].env || undefined };
+        // A value in config/<project>/… is kept for that project only (two projects may use one name for different values).
+        const config = o.project ? configOfFile(f.file) : undefined;
+        const key = { name: items[i].name, project: o.project, ...(config ? { config } : {}), env: items[i].env || undefined };
         SecretStore.validate(key);
         const { value } = storedValue(f.value, o.decode);
-        const k = `${key.name}|${key.env ?? ''}`;
+        const k = `${key.name}|${config ?? ''}|${key.env ?? ''}`;
         const had = targets.get(k);
         if (had && had.value !== value) clash.push(`${key.name}${key.env ? ` (${key.env})` : ''}: ${had.where[0]} and ${f.file}:${f.line} have different values`);
         else targets.set(k, { key, value, where: [...(had?.where ?? []), `${f.file}:${f.line}`] });
     });
     if (clash.length) throw new UserError(`One name for different values: ${clash.slice(0, 4).join('; ')}${clash.length > 4 ? '; …' : ''}. Give them different names.`);
     if (!o.overwrite && store.exists) {
-        const differ = [...targets.values()].filter((t) => store.list({ project: o.project }).some((m) => m.name === t.key.name && (m.env ?? '') === (t.key.env ?? '') && (m.project ?? '') === (t.key.project ?? '')) && store.resolve(t.key.name, t.key) !== t.value);
+        const differ = [...targets.values()].filter((t) => store.list({ project: o.project }).some((m) => m.name === t.key.name && (m.env ?? '') === (t.key.env ?? '') && (m.project ?? '') === (t.key.project ?? '') && (m.config ?? '') === (t.key.config ?? '')) && store.resolve(t.key.name, t.key) !== t.value);
         if (differ.length) throw new UserError(`Already in the secret store with another value: ${differ.map((t) => `${t.key.name}${t.key.env ? ` (${t.key.env})` : ''}`).join(', ')}. Rename them, or choose to replace the stored values.`);
     }
     const files = await editMany(git, found.map((f, i) => ({ f, edit: (lineText: string) => { const r = replacementFor(f.file, items[i].name, lineText, f.column, f.value); return lineText.slice(0, r.start) + r.text + lineText.slice(r.end); } })));

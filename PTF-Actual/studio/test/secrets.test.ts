@@ -8,7 +8,7 @@ import { SecretStore, secretsAsEnv } from '../src/secrets/store';
 import { studioHome } from '../src/core/paths';
 import { GitService } from '../src/git/service';
 import { runGit } from '../src/git/run';
-import { allowlistFinding, ignoreFile, moveToStore, removeValue, replacementFor } from '../src/scanner/fixes';
+import { allowlistFinding, ignoreFile, moveToStore, removeValue, replacementFor, scopeOfConfigFile } from '../src/scanner/fixes';
 
 let tmp: string;
 before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-studio-sec-')); });
@@ -67,6 +67,39 @@ test('most specific scope wins; list never exposes values', () => {
     assert.deepEqual(secretsAsEnv(store, { project: 'orders', env: 'qa' }), { DB_PASSWORD: 'orders-qa' });
     assert.ok(store.delete({ name: 'DB_PASSWORD', project: 'orders', env: 'qa' }));
     assert.equal(store.resolve('DB_PASSWORD', { project: 'orders', env: 'qa' }), 'orders');
+});
+
+test('one framework project of a repository: its own values, by environment; the others do not get them', () => {
+    const { home, store } = newStore('config-scope');
+    store.set({ name: 'APP_PASSWORD', project: 'repo' }, 'repo-wide');
+    store.set({ name: 'APP_PASSWORD', project: 'repo', env: 'qa' }, 'repo-qa');
+    store.set({ name: 'APP_PASSWORD', project: 'repo', config: 'shop' }, 'shop');
+    store.set({ name: 'APP_PASSWORD', project: 'repo', config: 'shop', env: 'qa' }, 'shop-qa');
+    store.set({ name: 'HR_TOKEN', project: 'repo', config: 'hr', env: 'qa' }, 'hr-qa');
+    // repo+project+env → repo+project → repo+env → repo → all+env → all
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', config: 'shop', env: 'qa' }), 'shop-qa');
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', config: 'shop', env: 'uat' }), 'shop');
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', config: 'hr', env: 'qa' }), 'repo-qa');
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', config: 'hr', env: 'uat' }), 'repo-wide');
+    // Without a project in the context (an older caller), project-only secrets are not used.
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', env: 'qa' }), 'repo-qa');
+    assert.deepEqual(secretsAsEnv(store, { project: 'repo', config: 'shop', env: 'qa' }), { APP_PASSWORD: 'shop-qa' });
+    assert.deepEqual(secretsAsEnv(store, { project: 'repo', config: 'hr', env: 'qa' }), { APP_PASSWORD: 'repo-qa', HR_TOKEN: 'hr-qa' });
+    // The same name, place and environment: one secret, replaced; another project: another secret.
+    store.set({ name: 'APP_PASSWORD', project: 'repo', config: 'shop', env: 'qa' }, 'shop-qa-2');
+    assert.equal(store.list().filter((m) => m.name === 'APP_PASSWORD').length, 4);
+    assert.deepEqual(store.list().filter((m) => m.config).map((m) => [m.name, m.config, m.env ?? '']), [['APP_PASSWORD', 'shop', ''], ['APP_PASSWORD', 'shop', 'qa'], ['HR_TOKEN', 'hr', 'qa']]);
+    assert.ok(store.delete({ name: 'APP_PASSWORD', project: 'repo', config: 'shop', env: 'qa' }));
+    assert.equal(store.resolve('APP_PASSWORD', { project: 'repo', config: 'shop', env: 'qa' }), 'shop');
+    assert.throws(() => store.set({ name: 'X_KEY', config: 'shop' }, 'v'), /needs the repository/);
+    // Kept on disk with its project; read again by a new process.
+    const again = new SecretStore(home, new KeyFileProtector(path.join(home, 'keys', 'secrets.key')));
+    assert.equal(again.resolve('HR_TOKEN', { project: 'repo', config: 'hr', env: 'qa' }), 'hr-qa');
+    // Where a value referenced from a configuration file applies.
+    assert.deepEqual(scopeOfConfigFile('config/shop/environments/qa.env'), { config: 'shop', env: 'qa' });
+    assert.deepEqual(scopeOfConfigFile('config/shop/common/common.env'), { config: 'shop' });
+    assert.deepEqual(scopeOfConfigFile('config/common/environments/uat.env'), { env: 'uat' });
+    assert.deepEqual(scopeOfConfigFile('config/global.env'), {});
 });
 
 test('names are validated', () => {
@@ -167,7 +200,7 @@ test('fixes for many findings at once: names and environments worked out, equal 
     const smtp = at('config/shop/common/common.env', 'SMTP_PASSWORD'), token = at('config/shop/environments/qa.env', 'API_TOKEN');
     const admin = at('config/shop/common/common.env', 'ADMIN_PASSWORD'), service = at('config/shop/common/common.env', 'SERVICE_PASSWORD');
     assert.ok(qaDb && uatDb && smtp && token && admin && service, JSON.stringify(r.findings.map((f) => [f.file, f.suggestedName])));
-    store.set({ name: 'SMTP_PASSWORD', project: 'p' }, 'another-value');
+    store.set({ name: 'SMTP_PASSWORD', project: 'p', config: 'shop' }, 'another-value');
     const plan = await planStore(git, store, [qaDb, uatDb, smtp, token], 'p');
     assert.deepEqual(plan.map((x) => [x.name, x.env ?? '', x.exists]), [['DB_PASSWORD', 'qa', 'none'], ['DB_PASSWORD', 'uat', 'none'], ['SMTP_PASSWORD', '', 'different'], ['API_TOKEN', 'qa', 'none']],
         'each environment file gets its environment; a name in the store with another value is said');
@@ -180,9 +213,11 @@ test('fixes for many findings at once: names and environments worked out, equal 
     const done = await moveManyToStore(git, store, plan.map((x) => ({ ref: x.ref, name: x.name, env: x.env })), { project: 'p', overwrite: true });
     assert.deepEqual([done.moved, done.secrets, done.files.sort()], [4, 4, ['config/shop/common/common.env', 'config/shop/environments/qa.env', 'config/shop/environments/uat.env']]);
     assert.equal(fs.readFileSync(path.join(dir, 'config/shop/environments/qa.env'), 'utf8'), 'DB_PASSWORD={env:DB_PASSWORD}\nAPI_TOKEN={env:API_TOKEN}\n', 'two findings in one file: both done');
-    assert.equal(store.resolve('DB_PASSWORD', { project: 'p', env: 'uat' }), 'U4!zr7Lm-y');
-    assert.equal(store.resolve('DB_PASSWORD', { project: 'p', env: 'qa' }), 'Q4!zr7Lm-x');
-    assert.equal(store.resolve('SMTP_PASSWORD', { project: 'p' }), 'Q4!zr7Lm-x');
+    // Values from config/shop/… are kept for the shop project only.
+    assert.equal(store.resolve('DB_PASSWORD', { project: 'p', config: 'shop', env: 'uat' }), 'U4!zr7Lm-y');
+    assert.equal(store.resolve('DB_PASSWORD', { project: 'p', config: 'shop', env: 'qa' }), 'Q4!zr7Lm-x');
+    assert.equal(store.resolve('SMTP_PASSWORD', { project: 'p', config: 'shop' }), 'Q4!zr7Lm-x');
+    assert.equal(store.resolve('DB_PASSWORD', { project: 'p', config: 'hr', env: 'qa' }), undefined, 'another project does not get them');
     // The other two: one blanked, one marked not a secret; then nothing is left.
     await removeMany(git, [admin]);
     await allowlistMany(git, [service], 'a fake used by the local mock', 'T');

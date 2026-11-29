@@ -68,6 +68,6 @@ export const datagitApi = {
     envSecret: (b: { file: string; key: string; secretName: string; value: string; env?: string; was?: string | null; force?: boolean }) =>
         call<{ reference: string }>('POST', '/api/env/secret', b),
     /** expect: "new" (Add) or "existing" (Replace), what the list showed; otherwise refused (409). Absent: saved as asked. */
-    setSecret: (name: string, value: string, env: string | undefined, scope: 'all-projects' | undefined, expect?: 'new' | 'existing') =>
-        call<SecretMeta>('PUT', '/api/secrets', { name, value, env, scope, expect }),
+    setSecret: (name: string, value: string, env: string | undefined, scope: 'all-projects' | undefined, expect?: 'new' | 'existing', config?: string) =>
+        call<SecretMeta>('PUT', '/api/secrets', { name, value, env, scope, expect, ...(config ? { config } : {}) }),
 };

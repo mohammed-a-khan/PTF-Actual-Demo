@@ -147,8 +147,8 @@ export interface MissionDef {
     result?: { kind: string; at: string; detail?: string };
 }
 export interface ReviewCommentDef { file: string; line?: number; severity: 'blocker' | 'major' | 'minor' | 'nit'; category?: string; message: string; suggestion?: string; posted?: { thread: number; at: string; by: string } }
-export interface SecretUseDef { file: string; line?: number; key?: string; where: string; env?: string }
-export interface SecretUsageDef { secrets: Array<{ name: string; project?: string; env?: string; updatedAt: string; ageDays: number; rotate: boolean; uses: SecretUseDef[] }>; missing: Array<{ name: string; uses: SecretUseDef[] }>; rotateDays: number }
+export interface SecretUseDef { file: string; line?: number; key?: string; where: string; env?: string; project?: string }
+export interface SecretUsageDef { secrets: Array<{ name: string; project?: string; config?: string; env?: string; updatedAt: string; ageDays: number; rotate: boolean; uses: SecretUseDef[] }>; missing: Array<{ name: string; uses: SecretUseDef[] }>; rotateDays: number }
 export type KnowledgeKind = 'repo' | 'folder' | 'ado-wiki' | 'ado-workitems' | 'history' | 'url';
 export interface KnowledgeSourceDef { id: string; name: string; kind: KnowledgeKind; enabled?: boolean; path?: string; include?: string[]; query?: string; wiki?: string; urls?: string[]; project?: string }
 export interface KnowledgeStatusDef extends KnowledgeSourceDef { docs: number; chunks: number; builtAt: string | null; errors: string[] }
@@ -208,7 +208,7 @@ export type GateResult =
     | { status: 'blocked'; findings: Finding[]; digest: string; overrideAllowed: boolean; overrideRefusal: string | null }
     | { status: 'rejected'; message: string };
 export type MergeResult = { status: 'ok' | 'conflicts' | 'rejected'; message?: string; conflicts?: string[] };
-export interface SecretMeta { name: string; project?: string; env?: string; createdAt: string; updatedAt: string; length: number }
+export interface SecretMeta { name: string; project?: string; /** The framework project (config/<config>) it is for; none: every project of the repository. */ config?: string; env?: string; createdAt: string; updatedAt: string; length: number }
 export interface Definition { source: string; label: string; line?: number; raw: string }
 export interface EffectiveEntry { key: string; value: string; sensitive: boolean; from: Definition; overrides: Definition[]; runtimePlaceholders: boolean }
 export interface Problem { code: string; severity: 'error' | 'warning' | 'info'; key?: string; source?: string; line?: number; message: string }
@@ -898,7 +898,7 @@ export const api = {
         request<{ moved?: number; secrets?: number; files?: string[] }>('POST', '/api/scan/fix-many', { ...b, items: b.items.map((x) => ({ ...x, finding: { fingerprint: x.finding.fingerprint, file: x.finding.file, line: x.finding.line } })) }),
     secrets: () => request<SecretMeta[]>('GET', '/api/secrets'),
     setSecret: (name: string, value: string, env?: string, scope?: 'all-projects') => request<SecretMeta>('PUT', '/api/secrets', { name, value, env, scope }),
-    deleteSecret: (name: string, env?: string, scope?: 'all-projects') => request<{ removed: boolean }>('DELETE', '/api/secrets' + q({ name, env, scope })),
+    deleteSecret: (name: string, env?: string, scope?: 'all-projects', config?: string) => request<{ removed: boolean }>('DELETE', '/api/secrets' + q({ name, env, scope, config })),
     envDiscover: () => request<Discover>('GET', '/api/env'),
     envResolve: (project: string, env: string) => request<ResolveResult>('GET', '/api/env/resolve' + q({ project, env })),
     envCompare: (project: string, a: string, b: string) =>

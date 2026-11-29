@@ -139,7 +139,7 @@ export function requirements(repoRoot: string, store: SecretStore, storeProject:
     const rows = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({
         name: r.name,
         usedBy: r.usedBy,
-        local: store.resolve(r.name, { project: storeProject, env }) !== undefined,
+        local: store.resolve(r.name, { project: storeProject, config: project, env }) !== undefined,
     }));
     const variableGroup = groupNameFor(readPipelineSettings(repoRoot).variableGroup, project, env);
     return { project, env, variableGroup, rows, yaml: pipelineYaml(variableGroup, rows.map((r) => r.name)) };
@@ -192,7 +192,7 @@ export function adoSettingsFor(repoRoot: string, store: SecretStore, storeProjec
     const patName = personal.adoPatSecret;
     // The secret store first; then the environment (a pipeline passes the token as a secret variable, as it does for the framework).
     let stored: string | undefined;
-    try { stored = store.resolve(patName, { project: storeProject, env }) ?? undefined; } catch { stored = undefined; }
+    try { stored = store.resolve(patName, { project: storeProject, config: project, env }) ?? undefined; } catch { stored = undefined; }
     const pat = stored || (processEnv[patName] ?? '').trim();
     if (!pat) {
         const patEntry = get('ADO_PAT');
@@ -222,7 +222,7 @@ export async function syncToAdo(req: Requirements, names: string[], store: Secre
     const values: Record<string, string> = {};
     for (const r of req.rows) {
         if (!wanted.has(r.name)) continue;
-        const v = store.resolve(r.name, { project: storeProject, env: req.env });
+        const v = store.resolve(r.name, { project: storeProject, config: req.project, env: req.env });
         if (v === undefined) throw new UserError(`${r.name} is not in your secret store for ${req.env}, so there is nothing to send.`);
         values[r.name] = v;
     }

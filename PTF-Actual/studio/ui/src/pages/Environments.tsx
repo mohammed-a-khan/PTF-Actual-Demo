@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, App, Badge, Button, Drawer, Dropdown, Empty, Form, Input, List, Modal, Popover, Radio, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Badge, Button, Collapse, Drawer, Dropdown, Empty, Form, Input, List, Modal, Popover, Radio, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { DiffOutlined, DownOutlined, EditOutlined, SearchOutlined, LockOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api, EffectiveEntry, Problem, ResolveResult } from '../api';
 import { errText, filesChanged, useStudio } from '../state';
@@ -9,10 +9,41 @@ import { datagitApi } from '../datagit-api';
 
 const SEV_COLOR = { error: 'red', warning: 'gold', info: 'default' } as const;
 
+/**
+ * Where a setting applies, from the file it is in (the framework's layers, most specific first):
+ *   config/<project>/environments/<env>.env   this project, this environment
+ *   config/<project>/common/…                 this project, every environment
+ *   config/common/environments/<env>.env      every project, this environment
+ *   config/global.env, config/common/…        every project, every environment
+ *   environment variables, secret store, command line: this computer / this run
+ */
+export type ScopeKey = 'env' | 'project' | 'shared-env' | 'shared' | 'run';
+export const SCOPE_ORDER: ScopeKey[] = ['env', 'project', 'shared-env', 'shared', 'run'];
+export function scopeOfSource(source: string, project: string, env: string): ScopeKey {
+    const s = source.replace(/\\/g, '/');
+    if (!s.startsWith('config/')) return 'run';
+    if (s === `config/${project}/environments/${env}.env` || s.startsWith(`config/${project}/environments/`)) return 'env';
+    if (s.startsWith(`config/${project}/`)) return 'project';
+    if (s.startsWith('config/common/environments/')) return 'shared-env';
+    return 'shared';
+}
+export const scopeLabel = (k: ScopeKey, project: string, env: string) => ({
+    env: `${project} · ${env} only`, project: `${project} · every environment`, 'shared-env': `Every project · ${env} only`, shared: 'Every project · every environment', run: 'This computer / this run',
+}[k]);
+/** The file a new setting goes in for each place it can apply. */
+export const scopeFile = (k: Exclude<ScopeKey, 'run'>, project: string, env: string) => ({
+    env: `config/${project}/environments/${env}.env`, project: `config/${project}/common/common.env`, 'shared-env': `config/common/environments/${env}.env`, shared: 'config/global.env',
+}[k]);
+
 /** File the user most likely wants to change for a key: where it currently wins, else the environment file. */
 function defaultTarget(e: EffectiveEntry | null, project: string, env: string) {
-    if (e && e.from.source.startsWith('config/')) return e.from.source;
-    return `config/${project}/environments/${env}.env`;
+    const f = e ? definedIn(e) : null;
+    return f ?? `config/${project}/environments/${env}.env`;
+}
+/** The configuration file that defines a setting: where it wins, or the file under a value given at run time (the secret store, an environment variable). */
+export function definedIn(e: EffectiveEntry): string | null {
+    if (e.from.source.startsWith('config/')) return e.from.source;
+    return e.overrides.find((o) => o.source.startsWith('config/'))?.source ?? null;
 }
 
 /** Why the server would refuse this setting name (the framework's rule), or null. */
@@ -28,26 +59,34 @@ export function settingNameProblem(raw: string): string | null {
 }
 const secretNameProblem = (n: string): string | null => (!n ? null : /^[A-Z][A-Z0-9_]{0,63}$/.test(n) ? null : 'Capital letters, digits and _, starting with a letter (at most 64).');
 
-function EditModal({ project, env, entry, keyName, existing = [], onClose, onSaved }: { project: string; env: string; entry: EffectiveEntry | null; keyName?: string; existing?: EffectiveEntry[]; onClose: () => void; onSaved: () => void }) {
+function EditModal({ project, env, entry, keyName, existing = [], target, onClose, onSaved }: { project: string; env: string; entry: EffectiveEntry | null; keyName?: string; existing?: EffectiveEntry[]; /** Where a new setting goes (the section it was added from). */ target?: string; onClose: () => void; onSaved: () => void }) {
     const { message, modal } = App.useApp();
     const [key, setKey] = React.useState(entry?.key ?? keyName ?? '');
     const sensitiveGuess = /(PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_PAT|CREDENTIALS?)(_?\d+)?$/i.test(key);
     const [mode, setMode] = React.useState<'value' | 'secret'>(sensitiveGuess ? 'secret' : 'value');
-    const [file, setFile] = React.useState(defaultTarget(entry, project, env));
+    const [file, setFile] = React.useState(entry ? defaultTarget(entry, project, env) : target ?? defaultTarget(null, project, env));
     const [value, setValue] = React.useState(entry && !entry.sensitive ? (entry.from.raw ?? '') : '');
     // Reuse the name the file already refers to ({env:NAME}); otherwise suggest one from the key.
     const existingRef = entry ? /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(entry.from.raw)?.[1] : undefined;
-    const [secretName, setSecretName] = React.useState(existingRef ?? (key ? key.toUpperCase().replace(/[^A-Z0-9_]/g, '_') : ''));
+    const nameFromKey = (k: string) => k.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const [secretName, setSecretName] = React.useState(existingRef ?? (key ? nameFromKey(key) : ''));
+    // A new setting: the secret name follows the setting name until the person types their own.
+    const [nameTyped, setNameTyped] = React.useState(!!existingRef);
+    React.useEffect(() => { if (!nameTyped) setSecretName(key ? nameFromKey(key) : ''); }, [key, nameTyped]);
     const [busy, setBusy] = React.useState(false);
     // "Keep editing" after a refusal: the next Save goes over what the file holds now.
     const [force, setForce] = React.useState(false);
     React.useEffect(() => { if (sensitiveGuess) setMode('secret'); }, [sensitiveGuess]);
 
+    // Where it applies, said as project and environment (the file under it): most specific first.
     const files = React.useMemo(() => {
-        const s = new Set<string>([`config/${project}/environments/${env}.env`, `config/${project}/common/common.env`, 'config/global.env']);
+        const s = new Set<string>((['env', 'project', 'shared-env', 'shared'] as const).map((k) => scopeFile(k, project, env)));
+        if (target) s.add(target);
         if (entry) { if (entry.from.source.startsWith('config/')) s.add(entry.from.source); entry.overrides.forEach((o) => o.source.startsWith('config/') && s.add(o.source)); }
-        return [...s].map((f) => ({ value: f, label: f }));
-    }, [entry, project, env]);
+        return [...s].sort((a, b) => SCOPE_ORDER.indexOf(scopeOfSource(a, project, env)) - SCOPE_ORDER.indexOf(scopeOfSource(b, project, env)))
+            .map((f) => ({ value: f, label: <Space size={6}><span>{scopeLabel(scopeOfSource(f, project, env), project, env)}</span><Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>{f}</Typography.Text></Space>, search: `${scopeLabel(scopeOfSource(f, project, env), project, env)} ${f}` }));
+    }, [entry, project, env, target]);
+    const fileScope = scopeOfSource(file, project, env);
 
     const keyProblem = entry ? null : settingNameProblem(key);
     const nameProblem = mode === 'secret' ? secretNameProblem(secretName) : null;
@@ -114,8 +153,8 @@ function EditModal({ project, env, entry, keyName, existing = [], onClose, onSav
             okButtonProps={{ disabled: !canSave }} width={620}>
             <Form layout="vertical">
                 {!entry && <Form.Item label="Setting name" htmlFor="cs-environments-setting-name" validateStatus={keyProblem ? 'error' : undefined} help={keyProblem ?? 'Latin letters, digits, _ . and -, for example BASE_URL'}><Input id="cs-environments-setting-name" value={key} onChange={(e) => setKey(e.target.value)} onPressEnter={() => void save()} placeholder="BASE_URL" /></Form.Item>}
-                <Form.Item label="Save in file" htmlFor="cs-environments-file" help="Files lower in the list are overridden by files above them for this environment.">
-                    <Select id="cs-environments-file" value={file} onChange={setFile} options={files} showSearch />
+                <Form.Item label="Applies to" htmlFor="cs-environments-file" help="A setting for one project or one environment wins over a wider one (the list goes from narrowest to widest).">
+                    <Select id="cs-environments-file" value={file} onChange={setFile} options={files} showSearch optionFilterProp="search" />
                 </Form.Item>
                 <Form.Item label="What kind of value?">
                     <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -127,11 +166,11 @@ function EditModal({ project, env, entry, keyName, existing = [], onClose, onSav
                     <Form.Item label="Value" htmlFor="cs-environments-value"><Input id="cs-environments-value" value={value} onChange={(e) => setValue(e.target.value)} className="mono" /></Form.Item>
                 ) : (
                     <>
-                        <Form.Item label="Secret value" htmlFor="cs-environments-secret-value" help="Encrypted on this computer. It is never written to the file.">
+                        <Form.Item label="Secret value" htmlFor="cs-environments-secret-value" help={`Encrypted on this computer, kept for ${fileScope === 'env' ? `${project} in ${env}` : fileScope === 'project' ? `${project} in every environment` : fileScope === 'shared-env' ? `every project in ${env}` : 'every project and environment'}. It is never written to the file.`}>
                             <Input.Password id="cs-environments-secret-value" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" />
                         </Form.Item>
                         <Form.Item label="Secret name" htmlFor="cs-environments-secret-name" validateStatus={nameProblem ? 'error' : undefined} help={nameProblem ?? <>The file will contain <Typography.Text code>{`${key || 'KEY'}={env:${secretName || 'NAME'}}`}</Typography.Text>. In ADO pipelines the same name comes from the environment&apos;s secret variables.</>}>
-                            <Input id="cs-environments-secret-name" value={secretName} onChange={(e) => setSecretName(e.target.value.toUpperCase())} className="mono" />
+                            <Input id="cs-environments-secret-name" value={secretName} onChange={(e) => { setNameTyped(true); setSecretName(e.target.value.toUpperCase()); }} className="mono" />
                         </Form.Item>
                     </>
                 )}
@@ -172,8 +211,9 @@ export function Environments() {
     const [data, setData] = React.useState<ResolveResult | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [filter, setFilter] = React.useState('');
-    const [onlyProject, setOnlyProject] = React.useState(true);
-    const [editing, setEditing] = React.useState<{ entry: EffectiveEntry | null; key?: string } | null>(null);
+    // Sections the person closed (the wide "every project" one starts closed: it holds the framework's defaults).
+    const [closed, setClosed] = React.useState<string[]>(['shared', 'run']);
+    const [editing, setEditing] = React.useState<{ entry: EffectiveEntry | null; key?: string; target?: string } | null>(null);
     const [compare, setCompare] = React.useState<string | null>(null);
     const [diffRows, setDiffRows] = React.useState<Array<{ key: string; a?: string; b?: string; aFrom?: string; bFrom?: string }>>([]);
     const [creating, setCreating] = React.useState(false);
@@ -203,11 +243,11 @@ export function Environments() {
         return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>No framework configuration found.<br />Projects live in <Typography.Text code>config/&lt;project&gt;/</Typography.Text> with environments in <Typography.Text code>config/&lt;project&gt;/environments/&lt;env&gt;.env</Typography.Text>.</>} />;
     }
 
-    const projectPrefix = `config/${project}/`;
     const q = filter.trim().toLowerCase();
-    const rows = (data?.entries ?? []).filter((e) =>
-        (!q || e.key.toLowerCase().includes(q) || e.value.toLowerCase().includes(q))
-        && (!onlyProject || e.from.source.startsWith(projectPrefix) || !e.from.source.startsWith('config/')));
+    const rows = (data?.entries ?? []).filter((e) => !q || e.key.toLowerCase().includes(q) || e.value.toLowerCase().includes(q));
+    // Each setting under where it applies (the file whose value wins): this environment, this project, every project, this run.
+    const sections = SCOPE_ORDER.map((k) => ({ key: k, rows: rows.filter((e) => scopeOfSource(definedIn(e) ?? e.from.source, project, env) === k) }))
+        .filter((g) => g.rows.length || g.key === 'env' || g.key === 'project');
     const problems = data?.problems.filter((p) => p.severity !== 'info') ?? [];
 
     const envNameOk = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(newEnv.name) && !envs.includes(newEnv.name);
@@ -246,18 +286,23 @@ export function Environments() {
             <Tabs size="small" className="dg-tabs" activeKey={tab} onChange={(k) => setTab(k as EnvTab)} items={[
                 {
                     key: 'settings', label: `Settings${data ? ` (${rows.length})` : ''}`, children: <>
-            <Table<EffectiveEntry> className="surface" size="small" rowKey="key" loading={loading} dataSource={rows} pagination={{ pageSize: 100, hideOnSinglePage: true, showSizeChanger: false }}
-                title={() => (
-                    <Space wrap>
-                        <Input allowClear prefix={<SearchOutlined />} placeholder="Find a setting or value" aria-label="Find a setting or value" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: 280 }} />
-                        <Radio.Group size="small" value={onlyProject} onChange={(e) => setOnlyProject(e.target.value)}>
-                            <Radio.Button value={true}>Set by {project}</Radio.Button>
-                            <Radio.Button value={false}>All {data?.entries.length ?? 0} settings</Radio.Button>
-                        </Radio.Group>
-                    </Space>
-                )}
+            <Space wrap style={{ marginBottom: 8 }}>
+                <Input allowClear prefix={<SearchOutlined />} placeholder="Find a setting or value" aria-label="Find a setting or value" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: 280 }} />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{project} / {env}: what a run sees, grouped by where each value is set.</Typography.Text>
+            </Space>
+            {loading && !data ? <Spin /> : <Collapse size="small" className="env-scopes"
+                activeKey={q ? sections.filter((g) => g.rows.length).map((g) => g.key) : sections.map((g) => g.key).filter((k) => !closed.includes(k))}
+                onChange={(keys) => { if (!q) { const open = Array.isArray(keys) ? keys : [keys]; setClosed(sections.map((g) => g.key).filter((k) => !open.includes(k))); } }}
+                items={sections.map((g) => ({
+                    key: g.key,
+                    label: <Space size={6} wrap><strong>{scopeLabel(g.key, project, env)}</strong><Tag bordered={false}>{g.rows.length}</Tag>
+                        {g.key !== 'run' && <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>{g.key === 'shared' ? 'config/global.env, config/common' : scopeFile(g.key, project, env)}</Typography.Text>}</Space>,
+                    extra: g.key !== 'run' ? <Tooltip title={`Add a setting for ${scopeLabel(g.key, project, env).toLowerCase()}`}><Button size="small" type="text" icon={<PlusOutlined />} aria-label={`Add a setting for ${scopeLabel(g.key, project, env)}`}
+                        onClick={(ev) => { ev.stopPropagation(); setEditing({ entry: null, target: scopeFile(g.key as Exclude<ScopeKey, 'run'>, project, env) }); }} /></Tooltip> : undefined,
+                    children: g.rows.length === 0 ? <Typography.Text type="secondary">{q ? 'No setting matches here.' : 'Nothing set here.'}</Typography.Text> :
+            <Table<EffectiveEntry> className="surface" size="small" rowKey="key" dataSource={g.rows} pagination={{ pageSize: 100, hideOnSinglePage: true, showSizeChanger: false }}
                 columns={[
-                    { title: 'Setting', dataIndex: 'key', width: 240, render: (k: string, e) => <Space><Typography.Text className="mono" strong>{k}</Typography.Text>{e.sensitive && <Tooltip title="Secret: value hidden"><LockOutlined /></Tooltip>}</Space> },
+                    { title: 'Setting', dataIndex: 'key', width: 240, render: (k: string, e) => <Space><Typography.Text className="mono" strong>{k}</Typography.Text>{e.sensitive && <Tooltip title="Secret: value hidden"><LockOutlined /></Tooltip>}{!e.from.source.startsWith('config/') && definedIn(e) && <Tooltip title={`Set in ${definedIn(e)}; the value comes from ${e.from.source.replace(/[()]/g, '')} when tests run.`}><Tag bordered={false}>{e.from.source === '(secret store)' ? 'value from secret store' : `value from ${e.from.source.replace(/[()]/g, '')}`}</Tag></Tooltip>}</Space> },
                     { title: 'Value', dataIndex: 'value', ellipsis: true, render: (v: string, e) => (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
                             <Typography.Text className="mono" type={e.sensitive ? 'secondary' : undefined} ellipsis={{ tooltip: v }} style={{ minWidth: 0 }}>{v || <Typography.Text type="secondary">(empty)</Typography.Text>}</Typography.Text>
@@ -270,7 +315,8 @@ export function Environments() {
                             {e.overrides.length > 0 && <Tag style={{ marginLeft: 6 }}>overrides {e.overrides.length}</Tag>}
                         </Popover>) },
                     { title: '', width: 48, render: (_: unknown, e) => <Tooltip title="Change"><Button aria-label="Change" size="small" type="text" icon={<EditOutlined />} onClick={() => setEditing({ entry: e })} /></Tooltip> },
-                ]} />
+                ]} />,
+                }))} />}
 
                     </>,
                 },
@@ -296,7 +342,7 @@ export function Environments() {
                 },
             ]} />
 
-            {editing && <EditModal project={project} env={env} entry={editing.entry} keyName={editing.key} existing={data?.entries ?? []} onClose={() => setEditing(null)}
+            {editing && <EditModal project={project} env={env} entry={editing.entry} keyName={editing.key} target={editing.target} existing={data?.entries ?? []} onClose={() => setEditing(null)}
                 onSaved={() => { setEditing(null); void load(); void refreshStudio(); }} />}
 
             <Drawer open={!!compare} onClose={() => setCompare(null)} width={820} title={

@@ -4,9 +4,11 @@
  * already resolves);
  * the value is only decrypted when a run needs it.
  *
- * Scoping: a secret belongs to "all projects" or to one project, and optionally to one
- * environment (dev / qa / uat / ...). Lookup picks the most specific match:
- *   project+env → project → all+env → all
+ * Scoping: a secret belongs to "all projects" or to one repository, within it optionally to one
+ * framework project (config/<project>, e.g. shoplab), and optionally to one environment
+ * (dev / qa / uat / ...). Lookup picks the most specific match:
+ *   repo+project+env → repo+project → repo+env → repo → all+env → all
+ * (Secrets saved before the framework-project level existed have none: they apply to every project.)
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -23,8 +25,10 @@ const MAX_VALUE_BYTES = 64 * 1024;
 
 export interface SecretKey {
     name: string;
-    /** Project id, or undefined for "all projects". */
+    /** Repository id, or undefined for "all projects". */
     project?: string;
+    /** Framework project in the repository (config/<config>), or undefined for every one. Only with a repository. */
+    config?: string;
     /** Environment name, or undefined for "every environment". */
     env?: string;
 }
@@ -53,7 +57,7 @@ interface StoreFile {
  */
 export const STUDIO_SCOPE = '@studio';
 
-const same = (a: SecretKey, b: SecretKey) => a.name === b.name && (a.project ?? '') === (b.project ?? '') && (a.env ?? '') === (b.env ?? '');
+const same = (a: SecretKey, b: SecretKey) => a.name === b.name && (a.project ?? '') === (b.project ?? '') && (a.config ?? '') === (b.config ?? '') && (a.env ?? '') === (b.env ?? '');
 
 export class SecretStore {
     private readonly file: string;
@@ -92,6 +96,8 @@ export class SecretStore {
         if (RESERVED_NAME.test(key.name)) throw new UserError(`${key.name} is a name the operating system or Node.js uses; secrets are given to test runs as environment variables, so pick another name (e.g. QA_${key.name}).`);
         if (key.env !== undefined && !ENV_NAME_RE.test(key.env)) throw new UserError(`"${key.env}" is not a valid environment name.`);
         if (key.project !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key.project)) throw new UserError(`"${key.project}" is not a valid project id.`);
+        if (key.config !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key.config)) throw new UserError(`"${key.config}" is not a valid project name.`);
+        if (key.config !== undefined && key.project === undefined) throw new UserError('A secret for one project of a repository needs the repository too.');
     }
 
     /** Store one of the Studio's own secrets (see STUDIO_SCOPE). */
@@ -126,7 +132,7 @@ export class SecretStore {
             existing.updatedAt = now;
             existing.length = value.length;
         } else {
-            data.secrets.push({ name: key.name, project: key.project, env: key.env, createdAt: now, updatedAt: now, length: value.length, sealed });
+            data.secrets.push({ name: key.name, project: key.project, ...(key.config ? { config: key.config } : {}), env: key.env, createdAt: now, updatedAt: now, length: value.length, sealed });
         }
         this.save(data);
         return this.meta(data.secrets.find((s) => same(s, key))!);
@@ -148,15 +154,19 @@ export class SecretStore {
             .filter((s) => s.project !== STUDIO_SCOPE)
             .filter((s) => filter.project === undefined || s.project === undefined || s.project === filter.project)
             .map((s) => this.meta(s))
-            .sort((a, b) => a.name.localeCompare(b.name) || (a.project ?? '').localeCompare(b.project ?? '') || (a.env ?? '').localeCompare(b.env ?? ''));
+            .sort((a, b) => a.name.localeCompare(b.name) || (a.project ?? '').localeCompare(b.project ?? '') || (a.config ?? '').localeCompare(b.config ?? '') || (a.env ?? '').localeCompare(b.env ?? ''));
     }
 
     /** Most specific value for a name in a project/environment context. */
-    resolve(name: string, ctx: { project?: string; env?: string } = {}): string | undefined {
+    resolve(name: string, ctx: { project?: string; config?: string; env?: string } = {}): string | undefined {
         const secrets = this.load().secrets.filter((s) => s.name === name);
+        // A secret for one framework project is only for that project; without one in the context it is not used.
+        const forConfig = (s: StoredSecret) => !!ctx.config && s.config === ctx.config;
         const order: Array<(s: StoredSecret) => boolean> = [
-            (s) => !!ctx.project && s.project === ctx.project && !!ctx.env && s.env === ctx.env,
-            (s) => !!ctx.project && s.project === ctx.project && s.env === undefined,
+            (s) => !!ctx.project && s.project === ctx.project && forConfig(s) && !!ctx.env && s.env === ctx.env,
+            (s) => !!ctx.project && s.project === ctx.project && forConfig(s) && s.env === undefined,
+            (s) => !!ctx.project && s.project === ctx.project && !s.config && !!ctx.env && s.env === ctx.env,
+            (s) => !!ctx.project && s.project === ctx.project && !s.config && s.env === undefined,
             (s) => s.project === undefined && !!ctx.env && s.env === ctx.env,
             (s) => s.project === undefined && s.env === undefined,
         ];
@@ -172,7 +182,7 @@ export class SecretStore {
         if (!this.exists) return [];
         const all = this.load().secrets;
         const values = this.open(all.map((s) => s.sealed));
-        return all.map((s, i) => ({ name: s.env ? `${s.name} (${s.env})` : s.name, value: values[i] }));
+        return all.map((s, i) => ({ name: [s.config, s.env].filter(Boolean).length ? `${s.name} (${[s.config, s.env].filter(Boolean).join(' / ')})` : s.name, value: values[i] }));
     }
 
     /** Decrypt (cached); several missing values are decrypted in one batch when the protector supports it. */
@@ -186,7 +196,7 @@ export class SecretStore {
     }
 
     private meta(s: StoredSecret): SecretMeta {
-        return { name: s.name, project: s.project, env: s.env, createdAt: s.createdAt, updatedAt: s.updatedAt, length: s.length };
+        return { name: s.name, project: s.project, ...(s.config ? { config: s.config } : {}), env: s.env, createdAt: s.createdAt, updatedAt: s.updatedAt, length: s.length };
     }
 }
 
@@ -195,7 +205,7 @@ export class SecretStore {
  * resolves `{env:NAME}` in configuration values and step text (CSConfigurationManager.interpolate),
  * so config can say `DB_PASSWORD={env:QA_DB_PASSWORD}` and the value is only ever in memory.
  */
-export function secretsAsEnv(store: SecretStore, ctx: { project?: string; env?: string }): Record<string, string> {
+export function secretsAsEnv(store: SecretStore, ctx: { project?: string; config?: string; env?: string }): Record<string, string> {
     const out: Record<string, string> = {};
     for (const name of new Set(store.list({ project: ctx.project }).map((m) => m.name))) {
         const v = store.resolve(name, ctx);

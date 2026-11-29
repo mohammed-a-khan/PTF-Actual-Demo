@@ -156,8 +156,8 @@ export function removeKey(repoRoot: string, file: string, key: string): number {
 }
 
 /** Save a secret value in the store and point the config key at it. */
-export function storeSecret(repoRoot: string, store: SecretStore, args: { file: string; key: string; secretName: string; value: string; project?: string; env?: string }): number {
-    store.set({ name: args.secretName, project: args.project, env: args.env }, args.value);
+export function storeSecret(repoRoot: string, store: SecretStore, args: { file: string; key: string; secretName: string; value: string; project?: string; config?: string; env?: string }): number {
+    store.set({ name: args.secretName, project: args.project, ...(args.config ? { config: args.config } : {}), env: args.env }, args.value);
     return setValue(repoRoot, args.file, args.key, `{env:${args.secretName}}`);
 }
 

@@ -25,7 +25,7 @@ import { DiffOptions, GitService, INDEX_LOCK_MESSAGE, Override, STALE_HUNK_MESSA
 import { GitError } from '../git/run';
 import { UserError } from '../core/errors';
 import { SecretStore } from '../secrets/store';
-import { allowlistFinding, allowlistMany, FindingRef, ignoreFile, moveManyToStore, moveToStore, planStore, removeMany, removeValue, unstageFile, unstageMany } from '../scanner/fixes';
+import { allowlistFinding, allowlistMany, FindingRef, ignoreFile, moveManyToStore, moveToStore, planStore, removeMany, removeValue, scopeOfConfigFile, unstageFile, unstageMany } from '../scanner/fixes';
 import { secretsAsEnv } from '../secrets/store';
 import { DEFAULT_SETTINGS, SettingsStore } from '../core/settings';
 import { ROTATE_DAYS, secretUsage } from '../secrets/usage';
@@ -409,7 +409,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     };
     /** Effective config as a test run started from the Studio would see it. */
     const resolveFor = (project: string, environment: string) => {
-        const secretEnv = secretsAsEnv(opts.store, { project: projectId, env: environment });
+        const secretEnv = secretsAsEnv(opts.store, { project: projectId, config: project, env: environment });
         const first = resolveConfig({ repoRoot: opts.repoRoot, project, environment, secretEnv });
         // OS environment variables override files in the framework; include those that do.
         const fileKeys = new Set(first.entries.map((e) => e.key));
@@ -869,7 +869,9 @@ export function createServer(opts: ServerOptions): StudioServer {
                 const name = str(b.name, 'name', { max: 64 });
                 const scope = b.scope === 'all-projects' ? undefined : projectId;
                 const env = str(b.env, 'env', { optional: true, max: 32 }) || undefined;
-                return moveToStore(git, opts.store, ref, { name, project: scope, env });
+                // A value in config/<project>/… is kept for that project only.
+                const config = scope ? scopeOfConfigFile(ref.file).config : undefined;
+                return moveToStore(git, opts.store, ref, { name, project: scope, ...(config ? { config } : {}), env });
             }
             case 'remove': await removeValue(git, findingRef(b.finding)); return { ok: true };
             case 'unstage': await unstageFile(git, str(b.file, 'file', { max: 4096 })); return { ok: true };
@@ -924,28 +926,37 @@ export function createServer(opts: ServerOptions): StudioServer {
     });
 
     // ---- Secrets (write-only values)
+    /** The framework project a secret is for (config/<project>), or none (every project of this repository). */
+    const secretConfigParam = (v: unknown): string | undefined => {
+        const c = typeof v === 'string' ? v.trim() : '';
+        if (!c) return undefined;
+        if (!discover(opts.repoRoot).projects.includes(c)) throw new BadRequest(`There is no project "${c.slice(0, 60)}" under config/.`);
+        return c;
+    };
     app.get('/api/secrets', async () => {
         const list = opts.store.list({ project: projectId });
         // The length shown is in characters as a person counts them (an emoji is one), not UTF-16 units.
         // knownSecrets() decrypts all in one batch (cached), so each resolve() below is a lookup.
         try {
             opts.store.knownSecrets();
-            return list.map((m) => { const v = opts.store.resolve(m.name, { project: m.project, env: m.env }); return v === undefined ? m : { ...m, length: Array.from(v).length }; });
+            return list.map((m) => { const v = opts.store.resolve(m.name, { project: m.project, config: m.config, env: m.env }); return v === undefined ? m : { ...m, length: Array.from(v).length }; });
         } catch { return list; }
     });
     // Where each secret is used (configuration, features, API collections, load scenarios, tool servers) and its age.
     app.get('/api/secrets/usage', async () => ({ ...secretUsage(opts.repoRoot, opts.store.exists ? opts.store.list({ project: projectId }) : []), rotateDays: ROTATE_DAYS }));
     app.put('/api/secrets', async (req) => {
         const b = body(req);
+        const config = b.scope === 'all-projects' ? undefined : secretConfigParam(b.config);
         const key = {
             name: str(b.name, 'name', { max: 64 }),
             project: b.scope === 'all-projects' ? undefined : projectId,
+            ...(config ? { config } : {}),
             env: str(b.env, 'env', { optional: true, max: 32 }) || undefined,
         };
         // expect: what the screen saw. "new" (Add) over a secret added since in another tab, or "existing" (Replace) of
         // one deleted since, is refused (409) so it is asked about, never replaced or brought back silently.
         if (b.expect === 'new' || b.expect === 'existing') {
-            const there = opts.store.exists && opts.store.list().some((x) => x.name === key.name && (x.project ?? '') === (key.project ?? '') && (x.env ?? '') === (key.env ?? ''));
+            const there = opts.store.exists && opts.store.list().some((x) => x.name === key.name && (x.project ?? '') === (key.project ?? '') && (x.config ?? '') === (config ?? '') && (x.env ?? '') === (key.env ?? ''));
             const where = key.env ? ` for ${key.env}` : '';
             if (b.expect === 'new' && there) throw new StaleSaveError(`${key.name}${where} was added in another tab or by someone else since this list was shown.`);
             if (b.expect === 'existing' && !there) throw new StaleSaveError(`${key.name}${where} was deleted in another tab or by someone else since this list was shown.`);
@@ -959,7 +970,8 @@ export function createServer(opts: ServerOptions): StudioServer {
     });
     app.delete('/api/secrets', async (req) => {
         const q = req.query as Record<string, string>;
-        const removed = opts.store.delete({ name: str(q.name, 'name', { max: 64 }), project: q.scope === 'all-projects' ? undefined : projectId, env: q.env || undefined });
+        const dconfig = q.scope === 'all-projects' ? undefined : secretConfigParam(q.config);
+        const removed = opts.store.delete({ name: str(q.name, 'name', { max: 64 }), project: q.scope === 'all-projects' ? undefined : projectId, ...(dconfig ? { config: dconfig } : {}), env: q.env || undefined });
         if (removed) log('secret.delete', `Deleted secret ${q.name}`, { name: q.name, env: q.env || null });
         return { removed };
     });
@@ -1007,12 +1019,17 @@ export function createServer(opts: ServerOptions): StudioServer {
         const file = str(b.file, 'file', { max: 1024 });
         const key = envKey(b.key);
         const secretName = str(b.secretName, 'secretName', { max: 64 });
-        const env = str(b.env, 'env', { optional: true, max: 32 }) || undefined;
+        // Where the value applies follows the file it is referenced from: config/<project>/environments/<env>.env is that
+        // project in that environment, config/<project>/common is that project in every environment, config/common/
+        // environments/<env>.env every project in that environment, config/global.env every project and environment.
+        const scope = scopeOfConfigFile(file);
         checkUnchanged(opts.repoRoot, file, key, b.was, b.force);
         const line = storeSecret(opts.repoRoot, opts.store, {
             file, key, secretName, value: str(b.value, 'value', { max: 65_536 }),
-            project: b.scope === 'all-projects' ? undefined : projectId, env,
+            project: b.scope === 'all-projects' ? undefined : projectId,
+            ...(b.scope === 'all-projects' || !scope.config ? {} : { config: scope.config }), env: scope.env,
         });
+        const env = scope.env;
         log('env.secret', `Stored ${key} as secret ${secretName} and referenced it in ${file}`, { file, key, secretName, env: env ?? null });
         return { file, key, line, reference: `{env:${secretName}}` };
     });
@@ -2310,7 +2327,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
         const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
         if (prot && b.confirmed !== true) return reply.code(409).send({ error: `${prot}. Run the tests against it anyway?`, code: 'run-protected', reason: prot });
-        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, env: rr.env }) : {};
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         try {
             const cfg = resolveFor(rr.project, rr.env);
             runner.reportDirs = ['REPORTS_BASE_DIR', 'REPORT_PATH', 'TEST_RESULTS_DIR'].map((k) => cfg.entries.find((e) => e.key === k)?.value ?? '').filter((v) => v && !v.includes('{'));
@@ -2421,7 +2438,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
         const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
         if (prot && b.confirmed !== true) return reply.code(409).send({ error: `${prot}. Run the tests against it anyway?`, code: 'run-protected', reason: prot });
-        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, env: rr.env }) : {};
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         try {
             const cfg = resolveFor(rr.project, rr.env);
             runner.reportDirs = ['REPORTS_BASE_DIR', 'REPORT_PATH', 'TEST_RESULTS_DIR'].map((k) => cfg.entries.find((e) => e.key === k)?.value ?? '').filter((v) => v && !v.includes('{'));
@@ -3773,7 +3790,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             browser: str(b.browser, 'browser', { optional: true, max: 20 }) || undefined,
             workers: b.workers === undefined || b.workers === null ? undefined : Number(b.workers),
         };
-        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, env: rr.env }) : {};
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         const mergeRef = await runGit(['rev-parse', '--verify', '-q', `refs/cs-studio/pr/${id}/merge`], { cwd: opts.repoRoot, allowFailure: true });
         const based = mergeRef.stdout.trim() === co.commit ? 'merge' as const : 'source' as const;
         const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), {
@@ -4062,7 +4079,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         return v;
     };
     const apiValues = async (project: string, env: string, c: ApiCollection) => {
-        const secretEnv = secretsAsEnv(opts.store, { project: projectId, env });
+        const secretEnv = secretsAsEnv(opts.store, { project: projectId, config: project, env });
         const r = await withVault(valuesFor(opts.repoRoot, project, env, c, secretEnv), c, vaultFor(project, env, secretEnv));
         if (apiTokens.size) r.values.tokens = Object.fromEntries(apiTokens);
         return r;
@@ -4453,7 +4470,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { c = validCollection(b.collection); } catch (e) { throw new BadRequest((e as Error).message); }
         const saved = Object.fromEntries(Object.entries((b.saved && typeof b.saved === 'object' ? b.saved : {}) as Record<string, unknown>).filter(([k, v]) => typeof v === 'string' && /^[\w.-]{1,100}$/.test(k))) as Record<string, string>;
         const { values, secrets } = await apiValues(project, env, c);
-        const secretNames = Object.keys(secretsAsEnv(opts.store, { project: projectId, env }));
+        const secretNames = Object.keys(secretsAsEnv(opts.store, { project: projectId, config: project, env }));
         const entries = variableScopes(c, values, saved, apiGlobals.get(c.name) ?? {}, secretNames);
         const mask = (t: string) => maskSecrets(t, secrets);
         return { env, entries: entries.map((e) => ({ ...e, value: e.value === undefined ? undefined : e.secret ? '••••••' : mask(e.value), shadowed: e.shadowed.map((x) => ({ ...x, value: e.secret ? '••••••' : mask(x.value) })) })) };
@@ -5355,7 +5372,7 @@ export function createServer(opts: ServerOptions): StudioServer {
 
     // ---- Database: the project's connections (DB_<ALIAS>_*), queried through the project's own framework
     // and drivers in a separate process per project + environment (src/db/worker.ts).
-    const dbSecretEnv = (project: string, environment: string) => secretsAsEnv(opts.store, { project: projectId, env: environment });
+    const dbSecretEnv = (project: string, environment: string) => secretsAsEnv(opts.store, { project: projectId, config: project, env: environment });
     const dbSessions = new DbSessions({ repoRoot: opts.repoRoot, env: (project, environment) => { void project; return dbSecretEnv(project, environment); } });
     app.addHook('onClose', async () => { dbSessions.stopAll(); });
     /** Test data rows (API runs, load tests) from any source, in the project's process. */
@@ -7006,7 +7023,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             }
         }
         const secretsSaved: string[] = [];
-        for (const x of p.secrets) { opts.store.set({ name: x.name, project: projectId, env }, x.value); secretsSaved.push(x.name); }
+        for (const x of p.secrets) { opts.store.set({ name: x.name, project: projectId, config: project, env }, x.value); secretsSaved.push(x.name); }
         log('recorder.save', `Saved the recording ${String(b.name)}: ${applied.written.map((f) => `${f.path} (${f.change})`).join(', ')}`, { feature: p.files[0]?.path ?? null, env, ...(applied.recoveryDir ? { recoveryDir: relPath(applied.recoveryDir) } : {}) });
         // The recording remembers the name and the feature it was saved as (opened again, saving updates them, not a copy).
         if (recId) { try { recorder.update(recId, { name: str(b.name, 'name', { max: 80 }).trim(), savedAs: p.files.find((f) => f.kind === 'feature')?.path ?? '' }); } catch { /* a pasted script has no recording */ } }
@@ -7436,7 +7453,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
         const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
         if (prot) return { id: '', state: 'error', message: `Missions do not run tests against a protected environment (${prot}). Choose another environment.` };
-        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, env: rr.env }) : {};
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         let run: RunInfo;
         try { run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), workdir ? { workdir } : {}); }
         catch (e) { return { id: '', state: 'error', message: (e as Error).message }; }

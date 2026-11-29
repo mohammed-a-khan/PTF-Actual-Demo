@@ -11,8 +11,8 @@ import { discover } from '../env/layers';
 import type { SecretMeta } from './store';
 
 export const ROTATE_DAYS = 90;
-export interface SecretUse { file: string; line?: number; key?: string; where: 'config' | 'feature' | 'api' | 'load' | 'tool-server' | 'data'; env?: string }
-export interface SecretUsage { name: string; project?: string; env?: string; updatedAt: string; ageDays: number; rotate: boolean; uses: SecretUse[] }
+export interface SecretUse { file: string; line?: number; key?: string; where: 'config' | 'feature' | 'api' | 'load' | 'tool-server' | 'data'; env?: string; /** The framework project whose configuration reads it. */ project?: string }
+export interface SecretUsage { name: string; project?: string; config?: string; env?: string; updatedAt: string; ageDays: number; rotate: boolean; uses: SecretUse[] }
 
 const SKIP = new Set(['node_modules', '.git', 'dist', 'reports', 'test-results']);
 function files(root: string, test: (name: string) => boolean, max = 2000): string[] {
@@ -35,10 +35,10 @@ function files(root: string, test: (name: string) => boolean, max = 2000): strin
 /** Every reference to a name in the repository. */
 export function secretReferences(repoRoot: string): Map<string, SecretUse[]> {
     const refs = new Map<string, SecretUse[]>();
-    const add = (name: string, u: SecretUse) => { const l = refs.get(name) ?? []; if (!l.some((x) => x.file === u.file && x.line === u.line && x.env === u.env)) l.push(u); refs.set(name, l); };
+    const add = (name: string, u: SecretUse) => { const l = refs.get(name) ?? []; if (!l.some((x) => x.file === u.file && x.line === u.line && x.env === u.env && x.project === u.project)) l.push(u); refs.set(name, l); };
     const { projects, environments } = discover(repoRoot);
     for (const p of projects) for (const env of environments[p] ?? []) {
-        try { for (const r of configReferences(repoRoot, p, env)) for (const u of r.usedBy) add(r.name, { file: u.file, ...(u.line ? { line: u.line } : {}), ...(u.key ? { key: u.key } : {}), where: 'config', env }); } catch { /* a broken configuration */ }
+        try { for (const r of configReferences(repoRoot, p, env)) for (const u of r.usedBy) add(r.name, { file: u.file, ...(u.line ? { line: u.line } : {}), ...(u.key ? { key: u.key } : {}), where: 'config', env, project: p }); } catch { /* a broken configuration */ }
     }
     for (const r of featureReferences(repoRoot)) for (const u of r.usedBy) add(r.name, { file: u.file, ...(u.line ? { line: u.line } : {}), where: 'feature' });
     const scan = (abs: string, where: SecretUse['where'], re: RegExp) => {
@@ -63,9 +63,10 @@ export function secretReferences(repoRoot: string): Map<string, SecretUse[]> {
 export function secretUsage(repoRoot: string, secrets: SecretMeta[], now = Date.now()): { secrets: SecretUsage[]; missing: Array<{ name: string; uses: SecretUse[] }> } {
     const refs = secretReferences(repoRoot);
     const out = secrets.map((s) => {
-        const uses = (refs.get(s.name) ?? []).filter((u) => !s.env || !u.env || u.env === s.env);
+        // A secret for one environment or one project counts the uses there (feature files and collections are read by every project).
+        const uses = (refs.get(s.name) ?? []).filter((u) => (!s.env || !u.env || u.env === s.env) && (!s.config || !u.project || u.project === s.config));
         const ageDays = Math.floor((now - Date.parse(s.updatedAt)) / 86_400_000);
-        return { name: s.name, ...(s.project ? { project: s.project } : {}), ...(s.env ? { env: s.env } : {}), updatedAt: s.updatedAt, ageDays, rotate: ageDays >= ROTATE_DAYS, uses };
+        return { name: s.name, ...(s.project ? { project: s.project } : {}), ...(s.config ? { config: s.config } : {}), ...(s.env ? { env: s.env } : {}), updatedAt: s.updatedAt, ageDays, rotate: ageDays >= ROTATE_DAYS, uses };
     });
     // Names the repository reads that no secret has (config values that are not secrets are left out: only {env:} uses count).
     const stored = new Set(secrets.map((s) => s.name));
