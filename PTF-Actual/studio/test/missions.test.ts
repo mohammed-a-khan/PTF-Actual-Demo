@@ -658,3 +658,20 @@ test('the proof also runs what the changes reach: a scenario they break fails th
         } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
 });
+
+test('a check of what the changes reach that gives no results is said so, never read as "nothing broke"', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            impacted: () => ['test/shop/features/login.feature'],
+            runTests: async (req) => req.features?.includes('test/shop/features/login.feature') ? { id: 'reach', state: 'failed', message: 'The framework did not start' } : { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
+        await until(() => m.state === 'succeeded');
+        assert.match(m.reason!, /Done and verified, but the other features its changes reach could not be checked/);
+        assert.match(m.verifications[0].unchecked!, /could not be checked: the run ended failed \(The framework did not start\)/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

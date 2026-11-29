@@ -6735,7 +6735,12 @@ export function createServer(opts: ServerOptions): StudioServer {
             root: copyDir, projects: [project], testCaseIds: [],
             changes: changes.map((c) => ({ path: c.path, changeType: c.status.startsWith('A') ? 'add' : c.status.startsWith('D') ? 'delete' : 'edit' })),
             oldText: (f) => { try { return fs.readFileSync(safePath(opts.repoRoot, f), 'utf8'); } catch { return null; } },
-        }).features.filter((f) => ['direct', 'code', 'steps', 'data'].includes(f.level) && (!f.project || f.project === project)).map((f) => f.path),
+        }).features
+            // Only this project's features (one whose project is unknown counts when it is in the project's folder): another
+            // project's features cannot run under this project's settings.
+            .filter((f) => ['direct', 'steps', 'data', 'code'].includes(f.level) && (f.project === project || (!f.project && f.path.startsWith(`test/${project}/`))))
+            .sort((a, b) => ['direct', 'steps', 'data', 'code'].indexOf(a.level) - ['direct', 'steps', 'data', 'code'].indexOf(b.level))
+            .map((f) => f.path),
         // Written code is checked against the framework's standards before its tests run (what the Recorder applies).
         standards: (files, project, env) => {
             const plan: ChangePlan = { title: 'Mission', warnings: [], files: files.map((f) => ({ path: f.path, kind: kindOfPath(f.path) as FileKind, text: f.text })) };

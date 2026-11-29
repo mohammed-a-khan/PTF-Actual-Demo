@@ -352,6 +352,8 @@ export interface Verification { at: string; attempt: number; passed: boolean; wh
     reportOnly?: boolean; runs: Array<{ id: string; state: string; passed?: number; failed?: number; /** The run of the other features the changes reach. */ regression?: boolean }>; failures: Array<{ name: string; error?: string }>;
     /** What the reviewer should know (e.g. scenarios that failed before the mission too). */
     notes?: string[];
+    /** The other features the changes reach could not be run: why (the mission is not called verified without saying so). */
+    unchecked?: string;
     /** The framework's standards on the changed files: what did not block (notes for the review). */
     standards?: StandardsFinding[] }
 export interface StandardsFinding { level: 'error' | 'warning' | 'info'; rule: string; file?: string; line?: number; message: string }
@@ -1058,7 +1060,7 @@ export class MissionEngine {
         this.note(m, v.passed ? (plan.kind === 'tests' ? `Verified: ${v.runs.length} run(s) passed.` : 'Report accepted (nothing was run to verify it).') : `Verification failed: ${v.failures.map((f) => `${f.name}${f.error ? ` — ${short(f.error.replace(/\s+/g, ' '), 200)}` : ''}`).join('; ')}`, 'verify');
         // Accepted on its report alone: said so (nothing was run, and a mission that only reads changed nothing).
         if (v.passed && v.reportOnly) return this.finish(m, m.report!.outcome === 'partial' ? 'partial' : 'succeeded', `${m.report!.outcome === 'partial' ? 'Partly done' : 'Done'}: reported${m.copy ? '' : ' (the mission only reads: nothing was changed)'}; no test run verifies it.`);
-        if (v.passed) return this.finish(m, m.report!.outcome === 'partial' ? 'partial' : 'succeeded', m.report!.outcome === 'partial' ? 'Partly done; what was done is verified.' : 'Done and verified.');
+        if (v.passed) return this.finish(m, m.report!.outcome === 'partial' ? 'partial' : 'succeeded', `${m.report!.outcome === 'partial' ? 'Partly done; what was done is verified' : 'Done and verified'}${v.unchecked ? ', but the other features its changes reach could not be checked (see the verification notes)' : ''}.`);
         if (m.used.attempts >= m.budget.attempts) return this.finish(m, 'failed', `The work did not pass verification after ${m.used.attempts} attempt(s).`);
         // No model calls left to fix it with.
         if (live.spent) return this.finish(m, 'over-budget', `Over budget: the work did not pass verification, and all ${m.budget.modelCalls} model calls of the budget are used (${m.used.modelCalls}).`);
@@ -1085,6 +1087,12 @@ export class MissionEngine {
         const r = await this.d.runTests({ project, env, features, headless: true }, m.copy.rel);
         v.runs.push({ id: r.id, state: r.state, passed: r.summary?.passed, failed: r.summary?.failed, regression: true });
         const failed = (r.summary?.scenarios ?? []).filter((x) => x.status === 'failed');
+        // A run that gave no scenario results proves nothing either way: said so, never read as "nothing broke".
+        if (!failed.length && (r.state !== 'passed' || !r.summary || r.summary.total === 0)) {
+            v.unchecked = `The ${features.length} other feature(s) its changes reach could not be checked: the run ended ${r.state}${r.message ? ` (${short(r.message.replace(/\s+/g, ' '), 300)})` : ''} with no scenario results. Run them yourself before relying on the changes.`;
+            v.notes = [...(v.notes ?? []), v.unchecked];
+            return;
+        }
         if (!failed.length) return;
         const before = await this.d.runTests({ project, env, features, scenarios: failed.map((x) => x.name), headless: true }, undefined);
         const failedBefore = new Set((before.summary?.scenarios ?? []).filter((x) => x.status === 'failed').map((x) => x.name));
