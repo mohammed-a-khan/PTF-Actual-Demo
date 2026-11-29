@@ -6303,6 +6303,17 @@ export function createServer(opts: ServerOptions): StudioServer {
     };
     const agents = new AgentHost({
         repoRoot: opts.repoRoot, home: agentHome, browser: studioBrowser,
+        // Reading the application's code: the Studio's Azure DevOps sign-in, only for its organization's own host.
+        gitAuth: async (url) => {
+            const t = adoTarget({});
+            const st = adoSettingsFor(opts.repoRoot, opts.store, projectId, t.project, t.env, process.env, personal());
+            const host = new URL(st.orgUrl).hostname;
+            let target: URL;
+            try { target = new URL(url); } catch { return undefined; }
+            if (target.protocol !== 'https:' || target.hostname.toLowerCase() !== host.toLowerCase()) return undefined;
+            const header = st.bearer ? `Bearer ${await st.bearer()}` : st.pat ? `Basic ${Buffer.from(`:${st.pat}`).toString('base64')}` : undefined;
+            return header ? { header, host } : undefined;
+        },
         // On a build agent the model key or Copilot token comes from the pipeline's secret variables (environment).
         secret: (name) => (opts.store.exists ? opts.store.getStudio(name) : undefined) ?? ([PROVIDER_KEY_SECRET, COPILOT_TOKEN_SECRET].includes(name) && process.env[name] && !/^\$\(.+\)$/.test(process.env[name]!.trim()) ? process.env[name] : undefined),
         // The screens' own API, in-process: the same checks (production read only, validation, activity log).

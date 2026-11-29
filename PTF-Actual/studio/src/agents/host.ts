@@ -283,6 +283,8 @@ export interface HostDeps {
      * session, so it never holds the session up for the runtime's own (long) start timeout.
      */
     probeToolServer?: (name: string, timeoutMs: number) => Promise<{ ok: boolean; error?: string }>;
+    /** The Studio's Azure DevOps sign-in for an application repository of its organization (see ToolDeps.gitAuth). */
+    gitAuth?: ToolDeps['gitAuth'];
 }
 
 /** The runtime's built-in tools that run commands (bash on Linux and macOS, PowerShell on Windows). */
@@ -832,7 +834,7 @@ export class AgentHost {
                 repoRoot: this.d.repoRoot, browser: this.d.browser, context: () => this.context,
                 call: async (m, u, b) => { this.beforeCall(s, m, u, b); const r = await this.d.call(m, u, b, { session: s.id, title: s.title }); if (r.status >= 200 && r.status < 300) this.changedBy(s, m, u, b, r.body); return r; },
                 approve: async (title, detail, kind) => (st().approvals.studio === 'auto' && kind === 'studio') ? true : (await this.ask(s, title, detail, kind)) !== 'reject',
-                changesNeedApproval: () => st().approvals.studio !== 'auto', appsDir: path.join(this.d.home, 'apps', path.basename(this.d.repoRoot)),
+                changesNeedApproval: () => st().approvals.studio !== 'auto', appsDir: path.join(this.d.home, 'apps', path.basename(this.d.repoRoot)), ...(this.d.gitAuth ? { gitAuth: this.d.gitAuth } : {}),
                 blockedAreas: policy.blockedAreas, allowedHosts: policy.allowedHosts,
             }), policy, this.d.mask ?? ((t: string) => t), (tool, text, args) => inspectExternal(tool, text, args, { policy, wrap: false, onFound: (src, f) => this.tainted(s, src, f) }));
             this.mcpTools.set(id, tools);
@@ -890,7 +892,12 @@ How to work:
 - ${INJECTION_RULE}
 - Look things up before you assume them: knowledge_search finds the team's documents, test code, application code, work items, wiki pages and what earlier runs and missions learned; knowledge_read reads a result in full. Cite what you used as [K:<id>].
 - Do what a person does in the Studio through studio_catalog / studio_call (code files, test runs, API requests and collections, load scenarios and runs, databases, recorder, test data, environments, Azure DevOps work items, pull requests, pipelines, Git). Changes are approved by the person.
-- Application under test: get its code with app_code_checkout and read the area under test (app_code_search, app_code_read): routes, pages, fields, validation, API endpoints.
+- Getting data for your analysis (reading needs no approval; find each call's arguments with studio_catalog({ area })):
+  · Database (area db): GET /api/db/connections (the project's databases per environment), GET /api/db/objects (tables, views, procedures), GET /api/db/columns (a table's columns and types), GET /api/db/ddl (its CREATE script), POST /api/db/query with a SELECT for rows (limit them; production stays read only), GET /api/db/rows for MongoDB and Redis.
+  · API (area apiws): GET /api/apiws/collections and /api/apiws/collection (the saved requests), POST /api/apiws/send with a request to see its real response (GET, HEAD and OPTIONS run at once; a request that changes data is approved first).
+  · Tests and results (areas runs, quality, triage): runs, a run's failures and evidence, failure history and causes.
+  · Azure DevOps (area ado): work items, pull requests (details, diff, review context), pipelines, test plans and cases.
+- Application under test: GET /api/workspaces/ado-repos lists the organization's repositories with their clone URLs; get one with app_code_checkout (the Studio's Azure DevOps sign-in is used) and read the area under test (app_code_search, app_code_read): routes, pages, fields, validation, API endpoints.
 - Manual run: open the application in the Studio browser (browser_open with the environment's BASE_URL), read each screen (browser_snapshot, browser_scrape, browser_screenshot), act like a tester (browser_act, with role + name, label or placeholder) and check results (browser_check). The person watches in the Studio.
 - Turn the manual run into the test with browser_save_as_test: it applies the framework's standards (feature with a Scenario Outline reading JSON test data with runFlag, page objects extending CSBasePage with @CSPage / @CSGetElement, step definitions with @StepDefinitions / @Page / @CSBDDStepDef that reuse existing steps, BASE_URL-relative addresses, passwords as ENCRYPTED: or Studio secrets). Preview first, name pages with breaks, then save.
 - Then run it with tests_run (the framework CLI) and fix failures (locators, waits, data, steps) until it passes; run it again to confirm.
@@ -920,7 +927,7 @@ How to work:
                 if (s.taint?.length) return (await this.ask(s, `${title} (after possible prompt injection)`, detail, kind)) !== 'reject';
                 return (st.approvals.studio === 'auto' && kind === 'studio') ? true : (await this.ask(s, title, detail, kind)) !== 'reject';
             },
-            changesNeedApproval: () => !!s.taint?.length || this.effective().settings.approvals.studio !== 'auto', appsDir: path.join(this.d.home, 'apps', path.basename(this.d.repoRoot)),
+            changesNeedApproval: () => !!s.taint?.length || this.effective().settings.approvals.studio !== 'auto', appsDir: path.join(this.d.home, 'apps', path.basename(this.d.repoRoot)), ...(this.d.gitAuth ? { gitAuth: this.d.gitAuth } : {}),
             blockedAreas: policy.blockedAreas, allowedHosts: policy.allowedHosts,
         });
         const own = [...(this.d.knowledge?.(m0?.knowledgeSources ?? s.knowledgeSources) ?? []), ...(m0?.tools ?? [])];

@@ -41,6 +41,11 @@ export interface ToolDeps {
     refuse?: (method: string, url: string) => string | null;
     /** No one can approve (an unattended mission). */
     unattended?: () => boolean;
+    /**
+     * The Studio's Azure DevOps sign-in for a clone URL of its organization (an Authorization header and the host it
+     * may go to), so private application repositories can be read; undefined for any other host.
+     */
+    gitAuth?: (url: string) => Promise<{ header: string; host: string } | undefined>;
 }
 
 /** Whether a host matches a policy pattern (*.contoso.com, localhost, 10.1.2.3); any host when none. */
@@ -63,7 +68,7 @@ const ELEMENT = {
 };
 
 /** Studio calls that change nothing (previews), allowed without approval. */
-const SAFE_POSTS = new Set(['/api/lang/plan', '/api/recorder/preview', '/api/data/preview', '/api/lang/diagnostics', '/api/lang/completions', '/api/lang/completion-details', '/api/lang/signature', '/api/lang/hover', '/api/lang/definition', '/api/lang/references', '/api/lang/format', '/api/lang/steps/plan', '/api/lang/warmup']);
+const SAFE_POSTS = new Set(['/api/db/compare/tables', '/api/db/compare/table', '/api/ado/workitems/query', '/api/apiws/graphql/schema', '/api/triage/match', '/api/lang/plan', '/api/recorder/preview', '/api/data/preview', '/api/lang/diagnostics', '/api/lang/completions', '/api/lang/completion-details', '/api/lang/signature', '/api/lang/hover', '/api/lang/definition', '/api/lang/references', '/api/lang/format', '/api/lang/steps/plan', '/api/lang/warmup']);
 /** Never through agents. */
 const BLOCKED = [/^\/api\/agents\b/, /^\/api\/mcp\b/, /^\/api\/missions\b/, /^\/api\/evals\b/, /^\/api\/agent-builder\b/, /^\/api\/inbox\b/];
 
@@ -73,14 +78,24 @@ export function isReadOnlyCall(method: string, url: string, body: unknown): bool
     if (method === 'POST' && SAFE_POSTS.has(p)) return true;
     // A save flag false means a preview (recorder, API feature, DB feature).
     if (method === 'POST' && body && typeof body === 'object' && (body as { save?: unknown }).save === false) return true;
+    // Sending an API request that only reads (GET, HEAD, OPTIONS) to see its response; one that changes data is approved first.
+    if (method === 'POST' && p === '/api/apiws/send' && body && typeof body === 'object') {
+        const m = String(((body as { request?: { method?: unknown } }).request ?? {}).method ?? '').toUpperCase();
+        return ['GET', 'HEAD', 'OPTIONS'].includes(m);
+    }
     return false;
 }
 
-const run = (cmd: string, args: string[], cwd: string, timeout = 300_000) => new Promise<{ ok: boolean; out: string }>((resolve) => {
-    execFile(cmd, args, { cwd, timeout, maxBuffer: 20 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => resolve({ ok: !err, out: `${stdout}${stderr}`.slice(-6000) }));
+const run = (cmd: string, args: string[], cwd: string, timeout = 300_000, extraEnv: Record<string, string> = {}) => new Promise<{ ok: boolean; out: string }>((resolve) => {
+    execFile(cmd, args, { cwd, timeout, maxBuffer: 20 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv } }, (err, stdout, stderr) => resolve({ ok: !err, out: `${stdout}${stderr}`.slice(-6000) }));
 });
 
 const textOf = (v: unknown, max = 60_000) => { const s = typeof v === 'string' ? v : JSON.stringify(v, null, 1); return s.length > max ? `${s.slice(0, max)}\n… (cut at ${max} characters; ask for less, e.g. a narrower path or query)` : s; };
+
+/** Git's settings for one command that send the sign-in header only to that host (nothing is written to any config). */
+export function gitAuthEnv(auth?: { header: string; host: string }): Record<string, string> {
+    return auth ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `http.https://${auth.host}/.extraheader`, GIT_CONFIG_VALUE_0: `Authorization: ${auth.header}` } : {};
+}
 
 export function studioTools(d: ToolDeps): ToolDef[] {
     const appPath = (repo: string, rel = '') => {
@@ -263,19 +278,22 @@ export function studioTools(d: ToolDeps): ToolDef[] {
                 const dir = appPath(folder);
                 if (!(await d.approve(`Get the application code`, `${url}${branch ? ` (${branch})` : ''} into ${dir}`, 'code'))) return 'The person did not approve getting the code.';
                 fs.mkdirSync(d.appsDir, { recursive: true });
+                // The Studio's Azure DevOps sign-in, for this one command and only to its organization's host: nothing stays in the checkout.
+                const auth = await d.gitAuth?.(url).catch(() => undefined);
+                const env = gitAuthEnv(auth);
                 if (fs.existsSync(path.join(dir, '.git'))) {
                     // Another branch than the checkout has: fetch it and switch (a read-only copy: nothing to keep).
                     if (branch) {
                         if (!/^[\w./-]{1,200}$/.test(branch) || branch.startsWith('-')) throw new Error('Invalid branch name.');
-                        const f = await run('git', ['fetch', '--depth', '1', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], dir);
+                        const f = await run('git', ['fetch', '--depth', '1', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], dir, 300_000, env);
                         if (!f.ok) throw new Error(`git fetch of ${branch} failed: ${f.out}`);
                         const c = await run('git', ['checkout', '-q', '-B', branch, `origin/${branch}`], dir);
                         return { folder, branch, updated: c.ok, output: c.out };
                     }
-                    const r = await run('git', ['pull', '--ff-only', '--depth', '1'], dir);
+                    const r = await run('git', ['pull', '--ff-only', '--depth', '1'], dir, 300_000, env);
                     return { folder, updated: r.ok, output: r.out };
                 }
-                const r = await run('git', ['clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), url, dir], d.appsDir);
+                const r = await run('git', ['clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), '--', url, dir], d.appsDir, 300_000, env);
                 if (!r.ok) throw new Error(`git clone failed: ${r.out}`);
                 return { folder, cloned: true };
             },

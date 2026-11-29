@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { locatorCode } from '../src/agents/browser';
-import { isReadOnlyCall, studioTools, ToolDeps } from '../src/agents/tools';
+import { gitAuthEnv, isReadOnlyCall, studioTools, ToolDeps } from '../src/agents/tools';
 import { AgentHost, DEFAULT_AGENT_SETTINGS } from '../src/agents/host';
 import { convertScript } from '../src/recorder/convert';
 import * as ts from 'typescript';
@@ -37,6 +37,22 @@ test('isReadOnlyCall: reads and previews run at once; changes need approval', ()
     assert.equal(isReadOnlyCall('POST', '/api/apiws/feature', { save: true }), false);
     assert.equal(isReadOnlyCall('PUT', '/api/file', {}), false);
     assert.equal(isReadOnlyCall('DELETE', '/api/load/scenario?file=x', undefined), false);
+    // Data for analysis: an API request that only reads runs at once (one that changes data is approved), comparisons and queries that only read.
+    assert.equal(isReadOnlyCall('POST', '/api/apiws/send', { request: { method: 'get' } }), true);
+    assert.equal(isReadOnlyCall('POST', '/api/apiws/send', { request: { method: 'POST' } }), false);
+    assert.equal(isReadOnlyCall('POST', '/api/apiws/send', { request: { method: 'DELETE' } }), false);
+    assert.equal(isReadOnlyCall('POST', '/api/apiws/send', {}), false);
+    for (const p of ['/api/db/compare/tables', '/api/db/compare/table', '/api/ado/workitems/query', '/api/apiws/graphql/schema']) assert.equal(isReadOnlyCall('POST', p, {}), true, p);
+});
+
+test('application code: the Studio\'s Azure DevOps sign-in is asked for the clone URL and goes only to its host', async () => {
+    assert.deepEqual(gitAuthEnv(undefined), {});
+    assert.deepEqual(gitAuthEnv({ header: 'Basic abc', host: 'dev.azure.com' }), { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://dev.azure.com/.extraheader', GIT_CONFIG_VALUE_0: 'Authorization: Basic abc' });
+    const asked: string[] = [];
+    const { tools } = deps({ gitAuth: async (u) => { asked.push(u); return undefined; } });
+    // An address nothing answers: the clone fails, after the sign-in was asked for this URL.
+    await assert.rejects(() => tools.app_code_checkout.handler({ url: 'https://127.0.0.1:9/org/_git/app' }), /git clone failed/);
+    assert.deepEqual(asked, ['https://127.0.0.1:9/org/_git/app']);
 });
 
 function deps(over: Partial<ToolDeps> = {}) {
