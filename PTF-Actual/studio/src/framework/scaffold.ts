@@ -57,6 +57,28 @@ const header = (title: string, lines: string[]) => [
     '',
 ];
 
+/** What a test repository keeps out of Git: installed packages, run output, local and secret files. */
+export const GITIGNORE = [
+    '# Installed packages (npm install brings them back)',
+    'node_modules/',
+    '',
+    '# Run output: reports, results, traces, videos',
+    'reports/',
+    'test-results/',
+    'playwright-report/',
+    'allure-results/',
+    '.flaky-test-data/',
+    'dist/',
+    '*.log',
+    '',
+    '# Local files: never shared',
+    '.env.local',
+    '*.local.env',
+    '.DS_Store',
+    'Thumbs.db',
+    '',
+].join('\n');
+
 export function scaffoldProject(repoRoot: string, input: NewProject): Scaffolded {
     const fw = frameworkPackage(repoRoot);
     if (!fw?.dir) throw new UserError('The CS Playwright Test Framework is not installed in this repository (npm install).');
@@ -75,6 +97,13 @@ export function scaffoldProject(repoRoot: string, input: NewProject): Scaffolded
         const tpl = path.join(fw.dir, 'templates', 'config', 'global.env');
         if (fs.existsSync(tpl)) { files.push({ path: 'config/global.env', kind: 'config', text: fs.readFileSync(tpl, 'utf8') }); globalEnv = 'written'; }
         else { globalEnv = 'unavailable'; notes.push(`This framework version does not ship its defaults (templates/config/global.env): config/global.env is not written; the framework uses its built-in defaults.`); }
+    }
+
+    // A new repository (an empty folder, git init, npm install): without a .gitignore the installed packages and
+    // every run's reports would be offered for the first commit.
+    if (!fs.existsSync(path.join(repoRoot, '.gitignore'))) {
+        files.push({ path: '.gitignore', kind: 'other', text: GITIGNORE });
+        notes.push('A .gitignore is added (the repository has none): installed packages, reports and local files stay out of Git.');
     }
 
     // The framework encrypts passwords (CSEncryptionUtil), as `npx cs-playwright-mcp encrypt` does.

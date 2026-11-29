@@ -240,7 +240,13 @@ export function Environments() {
     }, [compare, project, env, message]);
 
     if (projects.length === 0) {
-        return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>No framework configuration found.<br />Projects live in <Typography.Text code>config/&lt;project&gt;/</Typography.Text> with environments in <Typography.Text code>config/&lt;project&gt;/environments/&lt;env&gt;.env</Typography.Text>.</>} />;
+        // A new repository: the first project is made here (its settings, environments and test folders).
+        return <>
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>No project yet.<br /><Typography.Text type="secondary">A project has its settings in <Typography.Text code>config/&lt;project&gt;/</Typography.Text>, one file per environment, and its tests in <Typography.Text code>test/&lt;project&gt;/</Typography.Text>.</Typography.Text></>}>
+                <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewProject(true)}>Create the first project</Button>
+            </Empty>
+            <NewProjectWizard open={newProject} onClose={() => setNewProject(false)} onCreated={async (slug, first) => { await refreshStudio(); setProject(slug); setEnv(first); }} />
+        </>;
     }
 
     const q = filter.trim().toLowerCase();

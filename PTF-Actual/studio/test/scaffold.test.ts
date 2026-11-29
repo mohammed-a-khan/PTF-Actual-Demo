@@ -30,22 +30,22 @@ test('new project: laid out as the team\'s projects (defaults in global.env, pro
         const s = scaffoldProject(repo, { slug: 'claims-portal', displayName: 'Claims Portal', dbType: 'oracle',
             environments: [{ name: 'dev', baseUrl: 'https://claims-dev.example.test', loginUrl: 'https://claims-dev.example.test/sso' }, { name: 'sit', baseUrl: 'https://claims-sit.example.test' }],
             credentials: { username: 'qa.user', password: 'Claims-Pass-1!' } });
-        assert.deepEqual(s.plan.files.map((f) => f.path), ['config/global.env', 'config/claims-portal/common/common.env', 'config/claims-portal/common/claims-portal-db-queries.env', 'config/claims-portal/environments/dev.env', 'config/claims-portal/environments/sit.env']);
+        assert.deepEqual(s.plan.files.map((f) => f.path), ['config/global.env', '.gitignore', 'config/claims-portal/common/common.env', 'config/claims-portal/common/claims-portal-db-queries.env', 'config/claims-portal/environments/dev.env', 'config/claims-portal/environments/sit.env']);
         assert.equal(s.globalEnv, 'written');
         assert.equal(s.plan.files[0].text, '# FRAMEWORK DEFAULTS\nBROWSER=chrome\n', 'the framework\'s own defaults, as shipped');
         assert.equal(s.alias, 'CLAIMS_PORTAL');
-        const common = s.plan.files[1].text;
+        const common = s.plan.files[2].text;
         for (const line of ['PROJECT=claims-portal', 'PROJECT_NAME=Claims Portal', 'FEATURE_PATH=test/claims-portal/features/',
             'STEP_DEFINITIONS_PATH=test/claims-portal/steps;test/common/steps;node_modules/@mdakhan.mak/cs-playwright-test-framework/dist/steps',
             'DB_ENABLED=true', 'DATABASE_CONNECTIONS=CLAIMS_PORTAL', 'DB_CLAIMS_PORTAL_TYPE=oracle', 'DB_CLAIMS_PORTAL_POOL_MAX=10']) assert.ok(common.split('\n').includes(line), line);
         assert.doesNotMatch(common, /^(BROWSER|HEADLESS|TIMEOUT|BASE_URL)=/m, 'defaults stay in global.env');
-        assert.match(s.plan.files[2].text, /DB_QUERY_<NAME>=<SQL with \? for each parameter>/);
-        assert.doesNotMatch(s.plan.files[2].text, /^DB_QUERY_/m, 'no invented queries');
-        const dev = s.plan.files[3].text.split('\n');
+        assert.match(s.plan.files[3].text, /DB_QUERY_<NAME>=<SQL with \? for each parameter>/);
+        assert.doesNotMatch(s.plan.files[3].text, /^DB_QUERY_/m, 'no invented queries');
+        const dev = s.plan.files[4].text.split('\n');
         for (const line of ['ENVIRONMENT=dev', 'BASE_URL=https://claims-dev.example.test', 'LOGIN_URL=https://claims-dev.example.test/sso', 'DB_CLAIMS_PORTAL_HOST=', 'DB_CLAIMS_PORTAL_PORT=1521', 'DB_CLAIMS_PORTAL_PASSWORD=', 'CLAIMS_PORTAL_USERNAME=qa.user']) assert.ok(dev.includes(line), line);
         assert.ok(dev.some((l) => /^CLAIMS_PORTAL_PASSWORD=ENCRYPTED:\S+$/.test(l)));
         assert.ok(!s.plan.files.some((f) => f.text.includes('Claims-Pass-1!')), 'never in plain text');
-        assert.ok(!s.plan.files[4].text.includes('LOGIN_URL='), 'only what was given');
+        assert.ok(!s.plan.files[5].text.includes('LOGIN_URL='), 'only what was given');
         assert.deepEqual(s.dirs, ['test/claims-portal/features', 'test/claims-portal/pages', 'test/claims-portal/steps', 'test/claims-portal/data', 'test/claims-portal/helpers']);
         assert.ok(!fs.existsSync(path.join(repo, 'config', 'claims-portal')), 'nothing written');
     } finally { fs.rmSync(repo, { recursive: true, force: true }); }
@@ -56,9 +56,14 @@ test('new project: the repository\'s own global.env is kept; without a database 
     try {
         const s = scaffoldProject(repo, { slug: 'web', dbType: 'none', environments: [{ name: 'uat', baseUrl: 'https://web-uat.example.test' }] });
         assert.equal(s.globalEnv, 'kept');
-        assert.deepEqual(s.plan.files.map((f) => f.path), ['config/web/common/common.env', 'config/web/environments/uat.env']);
-        assert.doesNotMatch(s.plan.files[0].text, /DB_/);
-        assert.match(s.plan.files[1].text, /^WEB_PASSWORD=$/m);
+        assert.deepEqual(s.plan.files.map((f) => f.path), ['.gitignore', 'config/web/common/common.env', 'config/web/environments/uat.env']);
+        // A new repository gets a .gitignore (installed packages and run output stay out of Git); one it has is never touched.
+        assert.match(s.plan.files[0].text, /^node_modules\/$/m);
+        assert.match(s.plan.files[0].text, /^reports\/$/m);
+        assert.doesNotMatch(s.plan.files[1].text, /DB_/);
+        assert.match(s.plan.files[2].text, /^WEB_PASSWORD=$/m);
+        fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nmy-own/\n');
+        assert.deepEqual(scaffoldProject(repo, { slug: 'web2', dbType: 'none', environments: [{ name: 'uat', baseUrl: 'https://web-uat.example.test' }] }).plan.files.map((f) => f.path), ['config/web2/common/common.env', 'config/web2/environments/uat.env']);
     } finally { fs.rmSync(repo, { recursive: true, force: true }); }
     const old = fakeRepo('@mdakhan.mak', { template: false });
     try {
