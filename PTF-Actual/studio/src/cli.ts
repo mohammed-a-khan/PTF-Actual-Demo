@@ -505,6 +505,43 @@ export async function main(argv: string[]): Promise<number> {
         return failed ? 1 : 0;
     }
 
+    if (cmd === 'contract-verify') {
+        // A Pact file verified against the provider (a pipeline step before a release of the provider).
+        const file = sub;
+        const base = arg(argv, '--base-url');
+        if (!file || !base) { process.stderr.write('Usage: cs-test-studio contract-verify <contract.pact.json> --base-url <provider address> [--auth-env NAME] [--junit <file>]\n'); return 2; }
+        const c = await import('./contract/contract');
+        const p = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+        const authEnv = arg(argv, '--auth-env');
+        const auth = authEnv ? process.env[authEnv] : undefined;
+        const r = await c.verifyPact(p, base, async (x) => {
+            const t0 = Date.now();
+            const res = await fetch(x.url, { method: x.method, headers: { ...x.headers, ...(auth ? { Authorization: auth } : {}) }, ...(x.body !== undefined ? { body: x.body } : {}) });
+            const headers: Record<string, string> = {}; res.headers.forEach((v, k) => { headers[k] = v; });
+            return { status: res.status, headers, body: await res.text(), ms: Date.now() - t0 };
+        });
+        for (const x of r.results) process.stdout.write(`${x.ok ? 'PASS' : 'FAIL'}  ${x.description} (${x.request})${x.ok ? '' : `\n      ${x.problems.join('\n      ')}`}\n`);
+        const junitFile = arg(argv, '--junit');
+        if (junitFile) {
+            const esc = (s: string) => s.replace(/[<>&"']/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[ch]!);
+            fs.writeFileSync(junitFile, `<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="Contract ${esc(p.consumer?.name ?? '')} → ${esc(p.provider?.name ?? '')}" tests="${r.results.length}" failures="${r.results.filter((x) => !x.ok).length}">\n${r.results.map((x) => `  <testcase classname="contract" name="${esc(`${x.description} (${x.request})`)}">${x.ok ? '' : `<failure message="${esc(x.problems[0] ?? 'failed')}">${esc(x.problems.join('\n'))}</failure>`}</testcase>`).join('\n')}\n</testsuite>\n`);
+        }
+        process.stdout.write(`${r.results.filter((x) => x.ok).length} of ${r.results.length} interactions match. ${r.passed ? 'PASSED' : 'FAILED'}\n`);
+        return r.passed ? 0 : 1;
+    }
+
+    if (cmd === 'openapi-diff') {
+        // Two versions of an OpenAPI: the changes, and exit 1 when one breaks consumers (--allow-breaking: report only).
+        const [oldF, newF] = [sub, rest.find((x) => !x.startsWith('--'))];
+        if (!oldF || !newF) { process.stderr.write('Usage: cs-test-studio openapi-diff <old spec> <new spec> [--allow-breaking]\n'); return 2; }
+        const c = await import('./contract/contract');
+        const changes = c.diffSpecs(fs.readFileSync(oldF, 'utf8'), fs.readFileSync(newF, 'utf8'));
+        for (const x of changes) process.stdout.write(`${x.kind === 'breaking' ? 'BREAKING' : 'change  '}  ${x.where}: ${x.what}\n`);
+        const breaking = changes.filter((x) => x.kind === 'breaking').length;
+        process.stdout.write(`${changes.length} change(s), ${breaking} breaking.\n`);
+        return breaking && !argv.includes('--allow-breaking') ? 1 : 0;
+    }
+
     if (cmd === 'monitor') {
         // The production monitors without the Studio open (on a server, as a service): the same definitions
         // (.cs-studio/monitors.json) and results as the Studio's. Alert addresses and test secrets come from the
@@ -675,6 +712,8 @@ export async function main(argv: string[]): Promise<number> {
         '  cs-test-studio run <test/<project>/api/<name>.collection.json> [--env <env>] [--iterations <n>] [--data <file>] [--folder <name>] [--var name=value] [--bail] [--junit <file>] [--json <file>] [--html <file>] [--repo <dir>]',
         '  cs-test-studio load <test/<project>/load/<name>.load.json> [--env <env>] [--part <n>/<parts>] [--start-at <time>] [--junit <file>] [--json <file>] [--html <file>] [--pdf <file>] [--docx <file>] [--xlsx <file>] [--team <folder>] [--repo <dir>]',
         '  cs-test-studio security-scan (--url <address> [--max-pages 20] [--probe-cors] [--zap <api> [--zap-key-env NAME] [--active]] | --traces <folder> | --har <file>) [--fail-on high|medium|low|info|none] [--html|--sarif|--junit|--md <file>] [--repo <dir>]   (passive security checks; exit 1 when the gate fails)',
+        '  cs-test-studio contract-verify <contract.pact.json> --base-url <provider> [--auth-env NAME] [--junit <file>]   (exit 1 when an interaction does not match)',
+        '  cs-test-studio openapi-diff <old spec> <new spec> [--allow-breaking]   (exit 1 on a change that breaks consumers)',
         '  cs-test-studio monitor [--once [--all]] [--repo <dir>]   (the production monitors of .cs-studio/monitors.json without the Studio; --once: the due ones once, exit 1 on a failure)',
         '  cs-test-studio results-server [--dir <folder>] [--port 4730] [--host 0.0.0.0] [--tls-cert <file> --tls-key <file>]   (the team\'s load results; tokens: CS_RESULTS_WRITE_TOKENS, CS_RESULTS_READ_TOKENS)',
         '  cs-test-studio load-scheduler [--repo <dir>] [--team <folder>]   (the scheduled load tests while the Studio is closed: at log-in or as a service)',

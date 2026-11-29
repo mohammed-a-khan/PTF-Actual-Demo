@@ -3561,6 +3561,60 @@ export const CALLS: CatalogCall[] = [
   "result": "{ tests: Array<{ name: string; feature: string; files: string[] }>; coverages: number }"
  },
  {
+  "name": "contracts",
+  "area": "contracts",
+  "method": "GET",
+  "path": "/api/contracts",
+  "args": "project: string",
+  "query": "{ project }",
+  "result": "{ contracts: Array<{ file: string; consumer?: string; provider?: string; interactions?: number; error?: string }>; specs: string[]; runs: Array<{ id: string; name: string; env: string; startedAt: string; requests: number }> }"
+ },
+ {
+  "name": "contractFile",
+  "area": "contracts",
+  "method": "GET",
+  "path": "/api/contracts/file",
+  "args": "path: string",
+  "query": "{ path }",
+  "result": "PactDef"
+ },
+ {
+  "name": "contractFromRun",
+  "area": "contracts",
+  "method": "POST",
+  "path": "/api/contracts/from-run",
+  "args": "b: { run: string; consumer: string; provider: string; baseUrl?: string; file?: string; save?: boolean; overwrite?: boolean }",
+  "body": "b",
+  "result": "{ file: string; pact: PactDef; warnings: string[]; exists: boolean }"
+ },
+ {
+  "name": "contractVerify",
+  "area": "contracts",
+  "method": "POST",
+  "path": "/api/contracts/verify",
+  "args": "file: string, baseUrl: string, authSecret?: string",
+  "body": "{ file, baseUrl, ...(authSecret ? { authSecret } : {}) }",
+  "result": "{ passed: boolean; results: Array<{ description: string; request: string; ok: boolean; problems: string[]; status?: number; ms?: number }> }"
+ },
+ {
+  "name": "contractCheckSpec",
+  "area": "contracts",
+  "method": "POST",
+  "path": "/api/contracts/check-spec",
+  "args": "file: string, spec: string",
+  "body": "{ file, spec }",
+  "result": "{ results: Array<{ description: string; request: string; problems: string[] }> }"
+ },
+ {
+  "name": "specDiff",
+  "area": "contracts",
+  "method": "POST",
+  "path": "/api/contracts/spec-diff",
+  "args": "b: { old: string; oldRef?: string; new?: string; newRef?: string }",
+  "body": "b",
+  "result": "{ changes: Array<{ kind: 'breaking' | 'change'; where: string; what: string }>; breaking: number }"
+ },
+ {
   "name": "visualApprove",
   "area": "visual",
   "method": "POST",
@@ -4260,6 +4314,7 @@ export const TYPES: Record<string, string> = {
  "AppCovRowDef": "export interface AppCovRowDef { id: string; project: string; env: string; at: string; app: string; total: AppCovTotalDef; files: number; scenarios: number; errors: string[] }",
  "AppCovFileDef": "export interface AppCovFileDef { file: string; known: number; ran: number; percent: number; scenarios: string[] }",
  "AppCovDef": "export interface AppCovDef { id: string; project: string; env: string; run?: string; at: string; app: string; scenarios: Array<{ name: string; feature: string; status: string; files: Record<string, number[]>; lines: number }>; files: AppCovFileDef[]; outside: number; total: AppCovTotalDef; errors?: string[]; hasSources: boolean }",
+ "PactDef": "export interface PactDef { consumer: { name: string }; provider: { name: string }; interactions: Array<{ description: string; request: { method: string; path: string; query?: string; headers?: Record<string, string>; body?: unknown }; response: { status: number; headers?: Record<string, string>; body?: unknown; matchingRules?: { body?: Record<string, unknown> } } }>; metadata: Record<string, unknown> }",
  "BugEvidenceFileDef": "export interface BugEvidenceFileDef { kind: string; file: string; name: string; size: number }",
  "BugFactsDef": "export interface BugFactsDef {\n    tag: string; signature: string; category: string; sample: string; failures: number; runs: number; firstSeen: string; lastSeen: string;\n    scenarios: Array<{ name: string; feature: string; file?: string; line?: number; testCases: number[]; stories: number[] }>;\n    latest?: { run: string; at: string; scenario: string; steps: Array<{ text: string; status: string; error?: string }>; failedStep?: { name: string; error?: string }; files: BugEvidenceFileDef[] };\n    env: { name: string; baseUrl?: string }; system: Record<string, string>;\n    existing?: { id: number; title: string; state: string; url: string };\n}",
  "BugDraftDef": "export interface BugDraftDef {\n    title: string; summary: string; severity: '1 - Critical' | '2 - High' | '3 - Medium' | '4 - Low'; priority: 1 | 2 | 3 | 4;\n    preconditions: string[]; steps: Array<{ text: string; failed?: boolean }>; expected: string; actual: string;\n    attach: Array<BugEvidenceFileDef & { pick: boolean }>; links: { testCases: number[]; stories: number[] }; tags: string[];\n    analysis?: string; severityReason?: string; wording: 'rules' | 'copilot'; notes: string[];\n}",

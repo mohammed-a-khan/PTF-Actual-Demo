@@ -24,6 +24,30 @@ export interface ReleaseInput {
     bugs?: OpenBug[] | { error: string };
     quarantined?: number;
     settings?: ReleaseSettings;
+    /** More signals: security checks, production monitors, application coverage (see signalChecks). */
+    extra?: ReleaseCheck[];
+}
+
+/** The Studio's other signals as release checks (each only when it has data). */
+export function signalChecks(s: {
+    security?: { target: string; at: string; failed: boolean; failOn: string; counts: Record<string, number> } | null;
+    monitors?: Array<{ name: string; enabled: boolean; ok: boolean | null; error?: string; uptime24?: number | null }>;
+    coverage?: { at: string; percent: number; known: number; untestedFiles: number } | null;
+}): ReleaseCheck[] {
+    const out: ReleaseCheck[] = [];
+    if (s.security) out.push({
+        key: 'security', name: 'Security checks', level: s.security.failed ? 'fail' : (s.security.counts.medium ?? 0) + (s.security.counts.low ?? 0) ? 'warn' : 'pass',
+        detail: `${s.security.failed ? `Failed the gate (${s.security.failOn} or worse)` : 'Passed the gate'} on ${s.security.target}: ${['high', 'medium', 'low'].map((k) => `${s.security!.counts[k] ?? 0} ${k}`).join(', ')}.`,
+    });
+    const mons = (s.monitors ?? []).filter((m) => m.enabled && m.ok !== null);
+    if (mons.length) {
+        const down = mons.filter((m) => m.ok === false);
+        out.push({ key: 'monitors', name: 'Monitors up', level: down.length ? 'fail' : 'pass', detail: down.length ? `${n(down.length, 'monitor')} down now.` : `All ${n(mons.length, 'monitor')} up.`,
+            items: mons.map((m) => ({ title: m.name, note: `${m.ok ? 'up' : `down: ${m.error ?? ''}`}${m.uptime24 !== undefined && m.uptime24 !== null ? `, ${m.uptime24}% in 24 h` : ''}` })) });
+    }
+    if (s.coverage) out.push({ key: 'app-coverage', name: 'Application code run by tests', level: s.coverage.percent < 50 ? 'warn' : 'pass',
+        detail: `${s.coverage.percent}% of ${s.coverage.known} lines${s.coverage.untestedFiles ? `; ${n(s.coverage.untestedFiles, 'file')} no test runs` : ''}.` });
+    return out;
 }
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
@@ -95,6 +119,9 @@ export function releaseReadiness(input: ReleaseInput): { verdict: ReleaseVerdict
 
     // 4. Quarantine
     if (input.quarantined) checks.push({ key: 'quarantine', name: 'No quarantined scenarios', level: 'warn', detail: `${n(input.quarantined, 'scenario')} quarantined: left out of the gate.` });
+
+    // 5. The other signals (security, monitors, application coverage)
+    checks.push(...(input.extra ?? []));
 
     const verdict: ReleaseVerdict = checks.some((x) => x.level === 'fail') ? 'no-go' : checks.some((x) => x.level !== 'pass') ? 'risks' : 'go';
     const ICON: Record<CheckLevel, string> = { pass: '✅', warn: '⚠️', fail: '❌', unknown: '❔' };

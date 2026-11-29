@@ -67,3 +67,21 @@ test('Blocking severities can be changed', () => {
     const r = releaseReadiness({ scope: 's', gate: gateOk, coverage: cov({ 11: 'Passed', 12: 'Passed' }), bugs: [{ id: 8, title: 'x', state: 'New', severity: '3 - Medium', url: '' }], settings: { blockingSeverities: ['3 - Medium'] } });
     assert.equal(r.verdict, 'no-go');
 });
+
+test('the other signals as release checks: security, monitors, application coverage', () => {
+    const { signalChecks, releaseReadiness } = require('../src/quality/release') as typeof import('../src/quality/release');
+    const extra = signalChecks({
+        security: { target: 'https://shop.test/', at: '2026-01-01', failed: true, failOn: 'high', counts: { high: 1, medium: 2, low: 0, info: 0 } },
+        monitors: [{ name: 'Home', enabled: true, ok: true, uptime24: 100 }, { name: 'Checkout', enabled: true, ok: false, error: 'HTTP 503', uptime24: 92.5 }, { name: 'Off', enabled: false, ok: null }],
+        coverage: { at: '2026-01-01', percent: 41.2, known: 500, untestedFiles: 3 },
+    });
+    assert.deepEqual(extra.map((c) => [c.key, c.level]), [['security', 'fail'], ['monitors', 'fail'], ['app-coverage', 'warn']]);
+    assert.match(extra[1].detail, /1 monitor down now/);
+    assert.equal(extra[1].items!.find((i) => i.title === 'Checkout')!.note, 'down: HTTP 503, 92.5% in 24 h');
+    assert.match(extra[2].detail, /41.2% of 500 lines; 3 files no test runs/);
+    const r = releaseReadiness({ scope: 's', extra });
+    assert.equal(r.verdict, 'no-go');
+    assert.match(r.markdown, /❌ \*\*Monitors up\*\*/);
+    assert.deepEqual(signalChecks({ monitors: [] }), [], 'no data: no check');
+    assert.equal(signalChecks({ security: { target: 'x', at: '', failed: false, failOn: 'high', counts: { high: 0, medium: 0, low: 0 } } })[0].level, 'pass');
+});

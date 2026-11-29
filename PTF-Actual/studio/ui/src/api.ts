@@ -814,6 +814,8 @@ export interface AppCovRowDef { id: string; project: string; env: string; at: st
 export interface AppCovFileDef { file: string; known: number; ran: number; percent: number; scenarios: string[] }
 export interface AppCovDef { id: string; project: string; env: string; run?: string; at: string; app: string; scenarios: Array<{ name: string; feature: string; status: string; files: Record<string, number[]>; lines: number }>; files: AppCovFileDef[]; outside: number; total: AppCovTotalDef; errors?: string[]; hasSources: boolean }
 
+export interface PactDef { consumer: { name: string }; provider: { name: string }; interactions: Array<{ description: string; request: { method: string; path: string; query?: string; headers?: Record<string, string>; body?: unknown }; response: { status: number; headers?: Record<string, string>; body?: unknown; matchingRules?: { body?: Record<string, unknown> } } }>; metadata: Record<string, unknown> }
+
 export const api = {
     health: () => request<{ ok: boolean; repoRoot: string; projectId: string }>('GET', '/api/health'),
     status: () => request<RepoStatus>('GET', '/api/git/status'),
@@ -1362,6 +1364,12 @@ export const api = {
     appCovFile: (id: string, file: string) => request<AppCovFileDef & { source: string | null; byLine: Record<number, string[]>; lines: number[]; knownLines: number[] }>('GET', `/api/appcoverage/${encodeURIComponent(id)}/file` + q({ path: file })),
     appCovDelete: (id: string) => request<{ ok: true }>('DELETE', `/api/appcoverage/${encodeURIComponent(id)}`),
     appCovTests: (files: string[], project?: string) => request<{ tests: Array<{ name: string; feature: string; files: string[] }>; coverages: number }>('POST', '/api/appcoverage/tests', { files, ...(project ? { project } : {}) }),
+    contracts: (project: string) => request<{ contracts: Array<{ file: string; consumer?: string; provider?: string; interactions?: number; error?: string }>; specs: string[]; runs: Array<{ id: string; name: string; env: string; startedAt: string; requests: number }> }>('GET', '/api/contracts' + q({ project })),
+    contractFile: (path: string) => request<PactDef>('GET', '/api/contracts/file' + q({ path })),
+    contractFromRun: (b: { run: string; consumer: string; provider: string; baseUrl?: string; file?: string; save?: boolean; overwrite?: boolean }) => request<{ file: string; pact: PactDef; warnings: string[]; exists: boolean }>('POST', '/api/contracts/from-run', b),
+    contractVerify: (file: string, baseUrl: string, authSecret?: string) => request<{ passed: boolean; results: Array<{ description: string; request: string; ok: boolean; problems: string[]; status?: number; ms?: number }> }>('POST', '/api/contracts/verify', { file, baseUrl, ...(authSecret ? { authSecret } : {}) }),
+    contractCheckSpec: (file: string, spec: string) => request<{ results: Array<{ description: string; request: string; problems: string[] }> }>('POST', '/api/contracts/check-spec', { file, spec }),
+    specDiff: (b: { old: string; oldRef?: string; new?: string; newRef?: string }) => request<{ changes: Array<{ kind: 'breaking' | 'change'; where: string; what: string }>; breaking: number }>('POST', '/api/contracts/spec-diff', b),
     /** A PDF of the project as an object URL (fetched with the token: a page or frame cannot send it; the caller revokes it). */
     pdfFile: async (file: string) => {
         const res = await fetch('/api/pdf/file' + q({ path: file }), { headers: { Authorization: `Bearer ${token}` } });

@@ -49,7 +49,7 @@ import { checkConnection, checkUrl, connection, ConnectionExtras, NetworkSetting
 import { readSystemProxy, SystemProxy } from '../core/systemProxy';
 import { Boards, ItemFilter } from '../ado/boards';
 import { buildCoverage, CoverageReader, LocalScenario } from '../ado/coverage';
-import { OpenBug, releaseReadiness } from '../quality/release';
+import { OpenBug, releaseReadiness, signalChecks } from '../quality/release';
 import { ApiAuth, ApiCollection, ApiRequest, newCollection, slug, validCollection } from '../api/model';
 import { CookieJar } from '../api/cookies';
 import { ApiResponse, authorize, CheckResult, evaluateAll, extract, fill, prepare, send, TokenCache, Values, sendWith } from '../api/send';
@@ -181,6 +181,7 @@ import { SecurityScans, readSettings as readSecuritySettings, writeSettings as w
 import type { Exchange } from '../security/passive';
 import { exchangesFromApiJob, exchangesFromHar, exchangesFromTrace, scanPages } from '../security/sources';
 import { zapScan } from '../security/zap';
+import { checkAgainstSpec, contractFromExchanges, diffSpecs, Pact, verifyPact } from '../contract/contract';
 import { AppCoverage, attribute, closeShared, CoverageRecorder, inspectorSocket, ScenarioTime, testsForFiles } from '../coverage/appCoverage';
 import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
 import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
@@ -2907,7 +2908,20 @@ export function createServer(opts: ServerOptions): StudioServer {
             }
         } catch (e) { gate = fail(e); }
         const scope = [team ? `team ${team}` : 'all teams', !sprint || sprint === 'any' ? 'any sprint' : sprint === 'current' ? `current sprint${'sprint' in coverage && coverage.sprint ? ` (${coverage.sprint.name})` : ''}` : sprint].join(', ');
-        return { ...releaseReadiness({ scope, gate, coverage, bugs, quarantined }), scope, at: new Date().toISOString() };
+        // The other signals of the project: its latest security check, its monitors now, its latest application coverage.
+        const proj = typeof b.project === 'string' && b.project ? b.project : undefined;
+        let extra: ReturnType<typeof signalChecks> = [];
+        try {
+            const sec = security.list(proj).find((x) => x.state === 'finished');
+            const mons = readMonitorDefs(opts.repoRoot).filter((m) => !proj || m.project === proj).map((m) => { const v = monitorView(m); return { name: m.name, enabled: m.enabled, ok: v.last ? v.last.ok : null, ...(v.last?.error ? { error: v.last.error } : {}), uptime24: v.day.uptime }; });
+            let cov: Parameters<typeof signalChecks>[0]['coverage'] = null;
+            try {
+                const latest = fs.readdirSync(appCovDir).filter((f) => f.endsWith('.json')).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(appCovDir, f), 'utf8')) as AppCoverage; } catch { return null; } }).filter((c): c is AppCoverage => !!c && (!proj || c.project === proj)).sort((x, y) => y.at.localeCompare(x.at))[0];
+                if (latest) cov = { at: latest.at, percent: latest.total.percent, known: latest.total.known, untestedFiles: latest.files.filter((f) => f.ran === 0).length };
+            } catch { /* none */ }
+            extra = signalChecks({ security: sec ? { target: sec.target, at: sec.startedAt, failed: sec.failed, failOn: sec.failOn, counts: sec.counts } : null, monitors: mons, coverage: cov });
+        } catch { /* the release view without them */ }
+        return { ...releaseReadiness({ scope, gate, coverage, bugs, quarantined, extra }), scope, at: new Date().toISOString() };
     });
     app.put('/api/quality/gate', async (req) => {
         const b = body(req);
@@ -6456,6 +6470,81 @@ export function createServer(opts: ServerOptions): StudioServer {
         try { ids = fs.readdirSync(appCovDir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)); } catch { /* none */ }
         const covs = ids.map((id) => { try { return readAppCov(id); } catch { return null; } }).filter((c): c is AppCoverage => !!c && (!project || c.project === project));
         return { tests: testsForFiles(covs, files), coverages: covs.length };
+    });
+    // ---- API contracts: Pact files recorded from API runs (test/<project>/contracts), verified against a provider,
+    // checked against its OpenAPI; and two versions of an OpenAPI compared for changes that break consumers.
+    const contractRel = (project: string, name: string) => `test/${project}/contracts/${name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'contract'}.pact.json`;
+    const repoText = (file: string) => { let abs: string; try { abs = safePath(opts.repoRoot, file); } catch (e) { throw new BadRequest((e as Error).message); } if (!fs.existsSync(abs)) throw new BadRequest(`No file ${file}.`); return fs.readFileSync(abs, 'utf8'); };
+    const readPact = (file: string): Pact => { try { const p = JSON.parse(repoText(file)) as Pact; if (!Array.isArray(p.interactions)) throw new Error(); return p; } catch (e) { throw e instanceof BadRequest ? e : new BadRequest(`${file} is not a Pact file.`); } };
+    /** A file at a Git commit or branch (to compare a spec with an earlier version of it). */
+    const textAt = async (file: string, ref?: string) => {
+        if (!ref) return repoText(file);
+        if (!/^[\w./~^-]{1,100}$/.test(ref) || ref.startsWith('-')) throw new BadRequest('A branch, tag or commit.');
+        try { safePath(opts.repoRoot, file); } catch (e) { throw new BadRequest((e as Error).message); }
+        const r = await runGit(['show', `${ref}:${file.replace(/\\/g, '/')}`], { cwd: opts.repoRoot, allowFailure: true });
+        if (r.code !== 0) throw new BadRequest(`${file} is not in ${ref}.`);
+        return r.stdout;
+    };
+    app.get('/api/contracts', async (req) => {
+        const project = apiProject((req.query as Record<string, unknown>).project);
+        const dir = path.join(opts.repoRoot, 'test', project, 'contracts');
+        const contracts = (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : []).map((f) => {
+            const file = `test/${project}/contracts/${f}`;
+            try { const p = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as Pact; return { file, consumer: p.consumer?.name, provider: p.provider?.name, interactions: p.interactions?.length ?? 0 }; } catch { return { file, error: 'not a Pact file' }; }
+        });
+        // OpenAPI documents of the project (to check a contract against, and to compare versions).
+        const specs: string[] = [];
+        const walk = (d: string, depth: number) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory() && depth > 0 && e.name !== 'node_modules') walk(p, depth - 1); else if (/\.(ya?ml|json)$/i.test(e.name) && fs.statSync(p).size < 5_000_000 && isOpenApiText(fs.readFileSync(p, 'utf8').slice(0, 4000))) specs.push(path.relative(opts.repoRoot, p).replace(/\\/g, '/')); } } catch { /* unreadable */ } };
+        walk(path.join(opts.repoRoot, 'test', project), 4);
+        return { contracts, specs: specs.slice(0, 200), runs: keptRuns().filter((j) => j.project === project).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 30).map((j) => ({ id: j.id, name: j.name, env: j.env, startedAt: j.startedAt, requests: j.summary.requests })) };
+    });
+    app.get('/api/contracts/file', async (req) => readPact(str((req.query as Record<string, unknown>).path, 'path', { max: 500 })));
+    app.post('/api/contracts/from-run', async (req) => {
+        const b = body(req);
+        const j = keptRun(str(b.run, 'run', { max: 100 }));
+        if (!j) throw new BadRequest('Unknown API run.');
+        const consumer = str(b.consumer, 'consumer', { max: 100 }).trim(), provider = str(b.provider, 'provider', { max: 100 }).trim();
+        if (!consumer || !provider) throw new BadRequest('Name the consumer and the provider.');
+        const xs = j.steps.filter((s) => s.detail?.response).map((s) => ({ name: s.name, method: s.method, url: s.url, requestHeaders: s.detail!.request.headers, ...(s.detail!.request.body ? { requestBody: s.detail!.request.body } : {}), status: s.status ?? 0, responseHeaders: s.detail!.response!.headers, responseBody: s.detail!.response!.body }));
+        const cut = j.steps.filter((s) => s.detail?.response?.cut).map((s) => s.name);
+        const pact = contractFromExchanges(consumer, provider, xs, { ...(typeof b.baseUrl === 'string' && b.baseUrl.trim() ? { baseUrl: b.baseUrl.trim() } : {}) });
+        const file = typeof b.file === 'string' && b.file.trim() ? b.file.trim() : contractRel(j.project, `${consumer}-${provider}`);
+        const warnings = cut.length ? [`The run kept only the first ${4000} characters of some answers (${cut.slice(0, 5).join(', ')}): their shape may be partial. Check those interactions.`] : [];
+        if (b.save !== true) return { file, pact, warnings, exists: fs.existsSync(path.join(opts.repoRoot, file)) };
+        if (!file.startsWith(`test/${j.project}/`) || !file.endsWith('.json')) throw new BadRequest(`Keep the contract in test/${j.project}/ (a .json file).`);
+        if (fs.existsSync(path.join(opts.repoRoot, file)) && b.overwrite !== true) throw new Conflict(`${file} exists.`);
+        { const abs = safePath(opts.repoRoot, file); fs.mkdirSync(path.dirname(abs), { recursive: true }); writeFileInRepo(abs, `${JSON.stringify(pact, null, 2)}\n`); }
+        log('contract.save', `Wrote the contract ${file} (${pact.interactions.length} interactions)`, { file });
+        return { file, pact, warnings, exists: true };
+    });
+    app.post('/api/contracts/verify', async (req) => {
+        const b = body(req);
+        const file = str(b.file, 'file', { max: 500 });
+        const p = readPact(file);
+        const baseUrl = str(b.baseUrl, 'baseUrl', { max: 1000 }).trim();
+        try { if (!/^https?:$/.test(new URL(baseUrl).protocol)) throw new Error(); } catch { throw new BadRequest('The provider\'s address: http(s)://…'); }
+        // A sign-in for the provider: a Studio secret with the Authorization header's value (never typed here).
+        const auth = typeof b.authSecret === 'string' && b.authSecret.trim() ? studioSecret(b.authSecret.trim()) : undefined;
+        if (b.authSecret && !auth) throw new BadRequest(`No Studio secret ${String(b.authSecret)}.`);
+        const r = await verifyPact(p, baseUrl, async (x) => {
+            const res = await send({ method: x.method, url: x.url, headers: { ...x.headers, ...(auth ? { Authorization: auth } : {}) }, ...(x.body !== undefined ? { body: x.body } : {}), missing: [] }, netConnection(), 30_000);
+            return { status: res.status, headers: res.headers, body: res.body, ms: res.timeMs };
+        });
+        log('contract.verify', `Verified ${file} against ${baseUrl}: ${r.results.filter((x) => x.ok).length}/${r.results.length} interactions match`, { file });
+        return r;
+    });
+    app.post('/api/contracts/check-spec', async (req) => {
+        const b = body(req);
+        try { return { results: checkAgainstSpec(readPact(str(b.file, 'file', { max: 500 })), repoText(str(b.spec, 'spec', { max: 500 }))) }; }
+        catch (e) { throw e instanceof BadRequest ? e : new BadRequest((e as Error).message); }
+    });
+    app.post('/api/contracts/spec-diff', async (req) => {
+        const b = body(req);
+        const oldFile = str(b.old, 'old', { max: 500 }), newFile = str(b.new ?? b.old, 'new', { max: 500 });
+        const oldText = await textAt(oldFile, typeof b.oldRef === 'string' && b.oldRef ? b.oldRef : undefined);
+        const newText = await textAt(newFile, typeof b.newRef === 'string' && b.newRef ? b.newRef : undefined);
+        try { const changes = diffSpecs(oldText, newText); return { changes, breaking: changes.filter((c) => c.kind === 'breaking').length }; }
+        catch (e) { throw new BadRequest((e as Error).message); }
     });
     const recContext =(project: string, env: string): ProjectModel => projectModel(project, env);
     /** The recording's data file choice, validated, with the file's rows as they are now. */
