@@ -1098,8 +1098,11 @@ export class MissionEngine {
         const mins = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
         this.note(m, `Checking that the changes break nothing else: ${features.length} other feature(s) use what changed (one at a time, at most ${mins(budget)}).`, 'verify');
         // One feature per run: a feature that cannot run here (a database, a browser mode, a hang) costs only its own result.
+        // Its failures are compared at once with the working copy (without the mission's changes): each feature checked
+        // gets a complete answer before the next starts, instead of the time being spent before any comparison.
         const couldNot: string[] = [], notReached: string[] = [], notCompared: string[] = [];
         const failed: Array<{ feature: string; name: string; error?: string }> = [];
+        const failedBefore = new Set<string>(), compared = new Set<string>();
         let checked = 0;
         for (const f of features) {
             if (left() < 30_000) { notReached.push(f); continue; }
@@ -1112,17 +1115,12 @@ export class MissionEngine {
                 continue;
             }
             checked++;
+            if (!fails.length) continue;
             failed.push(...fails.map((x) => ({ feature: f, name: x.name, ...(x.error ? { error: x.error } : {}) })));
-        }
-        // Failures are compared with the working copy (without the mission's changes): only newly broken ones count.
-        // The comparison runs within the same budget; a failure it could not compare is reported, not counted.
-        const failedBefore = new Set<string>(), compared = new Set<string>();
-        for (const f of [...new Set(failed.map((x) => x.feature))]) {
-            const names = failed.filter((x) => x.feature === f).map((x) => x.name);
+            const names = fails.map((x) => x.name);
             if (left() < 30_000) { notCompared.push(...names.map((x) => `"${x}"`)); continue; }
             const before = await this.d.runTests({ project, env, features: [f], scenarios: names, headless: true }, undefined, { timeoutMs: left() });
-            const got = before.summary?.scenarios ?? [];
-            for (const x of got) {
+            for (const x of before.summary?.scenarios ?? []) {
                 compared.add(`${f}\u0000${x.name}`);
                 if (x.status === 'failed') failedBefore.add(`${f}\u0000${x.name}`);
             }

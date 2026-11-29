@@ -721,3 +721,36 @@ test('the check of what the changes reach is a hard limit: each run gets the tim
         assert.match(m.timeline.find((x) => /Checking that the changes/.test(x.text))!.text, /at most 10 min/);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('each reached feature gets a complete answer before the next starts: its failures are compared at once', async () => {
+    const { tmp, dir, gitDir } = await repo();
+    try {
+        const a = fakeAgent([async ({ tool, dir: wd }) => {
+            fs.writeFileSync(path.join(wd, 'test/shop/features/logout.feature'), 'Feature: Logout\n  @TestCaseId:7\n  Scenario: Sign out\n');
+            await tool('mission_report', { outcome: 'done', summary: 'Automated.', verify: { features: ['test/shop/features/logout.feature'] } });
+        }]);
+        let t = 0;
+        const order: string[] = [];
+        const e = new MissionEngine({ repoRoot: dir, gitDir, agent: a.agent, log: () => undefined, tickMs: 30, runInfo: () => undefined,
+            clock: () => t, regressionBudgetMs: 10 * 60_000,
+            impacted: () => ['test/shop/features/a.feature', 'test/shop/features/b.feature', 'test/shop/features/c.feature'],
+            runTests: async (req, wd) => {
+                const f = req.features?.[0] ?? '';
+                if (f.endsWith('logout.feature')) return { id: 'proof', state: 'passed', summary: summary([['Sign out', 'passed']]) };
+                order.push(`${path.basename(f)}:${wd ? 'changed' : 'before'}`);
+                t += 4 * 60_000;
+                // a breaks with the changes; b fails either way
+                const name = f.endsWith('a.feature') ? 'A' : 'B';
+                const fails = wd || name === 'B';
+                return { id: 'x', state: fails ? 'failed' : 'passed', summary: summary([[name, fails ? 'failed' : 'passed', fails ? 'boom' : undefined]]) };
+            } });
+        const m = await e.start('automate-testcase', { project: 'shop', env: 'qa', testCase: '7' });
+        await until(() => m.verifications.length > 0 && m.state !== 'verifying');
+        assert.deepEqual(order, ['a.feature:changed', 'a.feature:before', 'b.feature:changed'], 'compared at once; then the time ran out');
+        const v = m.verifications[0];
+        assert.equal(v.passed, false);
+        assert.equal(v.failures[0].name, 'A (broken by the changes)');
+        assert.match(v.unchecked!, /Failed with the changes, but not compared without them \(time ran out\): "B"\./);
+        assert.match(v.unchecked!, /Not reached within 10 min: test\/shop\/features\/c\.feature\./);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
