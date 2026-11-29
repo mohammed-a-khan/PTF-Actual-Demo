@@ -1151,7 +1151,18 @@ How to work:
     list() {
         const byId = new Map(this.saved().map((x) => [x.id, x]));
         for (const s of this.sessions.values()) byId.set(s.id, { id: s.id, title: s.title, createdAt: s.createdAt, workflow: s.workflow, model: s.model, changes: [...s.changes], usage: s.usage, ...(s.profile ? { agent: { id: s.profile.id, name: s.profile.name } } : byId.get(s.id)?.agent ? { agent: byId.get(s.id)!.agent } : {}) });
-        return [...byId.values()].map((x) => ({ ...x, changes: x.changes?.length ?? 0, usage: x.usage ?? noUsage(), active: this.sessions.has(x.id), busy: !!this.sessions.get(x.id)?.busy })).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return [...byId.values()].map((x) => ({ ...x, changes: x.changes?.length ?? 0, usage: x.usage ?? noUsage(), active: this.sessions.has(x.id), busy: !!this.sessions.get(x.id)?.busy,
+            // Live status for the conversation tabs: approvals it waits for, its last event and whether its last turn failed.
+            waiting: this.sessions.get(x.id)?.pending.size ?? 0, seq: this.sessions.get(x.id)?.seq ?? 0, ...this.lastOf(x.id) })).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+
+    /** When the conversation last did something, and whether its last turn ended in an error. */
+    private lastOf(id: string): { lastAt?: number; failed?: boolean } {
+        const ev = this.sessions.get(id)?.events;
+        if (!ev?.length) return {};
+        let failed = false;
+        for (let i = ev.length - 1; i >= 0; i--) { const t = ev[i].type; if (t === 'user') break; if (t === 'error') { failed = true; break; } if (t === 'assistant') break; }
+        return { lastAt: ev[ev.length - 1].at, ...(failed ? { failed } : {}) };
     }
 
     async create(o: { title?: string; workflow?: string; profile?: AgentProfile }) {

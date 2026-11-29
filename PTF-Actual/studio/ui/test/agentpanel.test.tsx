@@ -31,3 +31,14 @@ test('tokens: exact below 1000, then k and M', () => {
     assert.equal(tokens(35400), '35k tokens');
     assert.equal(tokens(1250000), '1.3M tokens');
 });
+
+test('a conversation tab shows its live state: needs you first, then working, failed, new messages', async () => {
+    const { chatState } = await import('../src/agentEvents');
+    assert.equal(chatState(undefined, 0), 'idle');
+    assert.equal(chatState({ busy: true, waiting: 1, seq: 9 }, 0), 'waiting', 'an approval it waits for comes first, even while it works');
+    assert.equal(chatState({ busy: true, seq: 9 }, 0), 'working');
+    assert.equal(chatState({ busy: false, failed: true, seq: 9 }, 9), 'failed');
+    assert.equal(chatState({ busy: false, seq: 9 }, 4), 'unread');
+    assert.equal(chatState({ busy: false, seq: 9 }, 9), 'idle');
+    assert.equal(chatState({ busy: false, seq: 3 }, undefined), 'unread', 'never seen here');
+});

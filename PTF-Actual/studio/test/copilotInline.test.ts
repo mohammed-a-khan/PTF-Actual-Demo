@@ -32,7 +32,8 @@ function setup(o: { signedIn?: boolean; existing?: boolean; crash?: boolean; del
         knownSecrets: () => ['S3cretValue!'], blocked: () => null, log: (_a, t) => logs.push(t), ...(o.deps ?? {}),
     });
     const sent = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { method: string; params: any }) : []); // eslint-disable-line @typescript-eslint/no-explicit-any
-    const done = async () => { await c.stop(); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(home, { recursive: true, force: true }); };
+    const done = async () => { await c.stop(); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } // The stopped server may still be writing its last log line: removal retries.
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
     return { c, home, repo, sent, logs, done };
 }
 

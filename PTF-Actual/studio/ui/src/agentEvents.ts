@@ -42,3 +42,14 @@ export function tokens(n: number): string {
     if (n < 1e6) return `${n < 10000 ? (Math.round(n / 100) / 10) : Math.round(n / 1000)}k tokens`;
     return `${Math.round(n / 1e5) / 10}M tokens`;
 }
+
+export type ChatState = 'waiting' | 'working' | 'failed' | 'unread' | 'idle';
+/** The live state of a conversation, as its tab shows it: needs you first, then working, failed, new messages. */
+export function chatState(s: { busy?: boolean; waiting?: number; failed?: boolean; seq?: number } | undefined, seen: number | undefined): ChatState {
+    if (!s) return 'idle';
+    if (s.waiting) return 'waiting';
+    if (s.busy) return 'working';
+    if (s.failed) return 'failed';
+    if ((s.seq ?? 0) > (seen ?? 0)) return 'unread';
+    return 'idle';
+}

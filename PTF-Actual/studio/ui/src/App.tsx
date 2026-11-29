@@ -454,6 +454,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
     // Copilot panel (every screen) and the screen it is told about.
     const [agentOpen, setAgentOpen] = React.useState(false);
+    // Two conversations side by side: the panel is wider.
+    const [agentWide, setAgentWide] = React.useState(false);
     const closeAgent = React.useCallback(() => setAgentOpen(false), []);
     const [agentSession, setAgentSession] = React.useState<string | null>(null);
     // What waits for the person: the menu shows how many (the Inbox page keeps it current while open).
@@ -605,8 +607,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     <ProtectedRunPrompt />
                 </Layout.Content>
             </Layout>
-            <Drawer open={agentOpen} onClose={() => setAgentOpen(false)} mask={false} placement="right" width={560} title={<Space><RobotOutlined />Copilot</Space>} styles={{ body: { padding: 12, display: 'flex', flexDirection: 'column' } }} destroyOnClose={false}>
-                <AgentPanel open={agentOpen} initialSession={agentSession} onClose={closeAgent} />
+            <Drawer open={agentOpen} onClose={() => setAgentOpen(false)} mask={false} placement="right" width={agentWide ? 'min(1120px, calc(100vw - 48px))' : 560} title={<Space><RobotOutlined />Copilot</Space>} styles={{ body: { padding: 12, display: 'flex', flexDirection: 'column' } }} destroyOnClose={false}>
+                <AgentPanel open={agentOpen} initialSession={agentSession} onClose={closeAgent} onWide={setAgentWide} />
             </Drawer>
         </Layout>
     );
