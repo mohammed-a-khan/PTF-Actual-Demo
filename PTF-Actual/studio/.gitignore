@@ -19,6 +19,5 @@ dist/
 !/docs/
 !/docs/**
 !/package.json
-!/package-lock.json
 !/tsconfig.json
 !/.npmignore
