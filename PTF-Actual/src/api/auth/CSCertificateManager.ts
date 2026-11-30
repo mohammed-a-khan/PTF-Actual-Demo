@@ -186,39 +186,21 @@ export class CSCertificateManager {
         return result;
     }
 
-    private parseCertificate(cert: string): CSCertificateInfo {
-        // Basic certificate parsing
-        // In production, you'd use a proper X.509 parser
+    /** The certificate's details, read with node:crypto's X.509 parser (PEM or DER). */
+    private parseCertificate(cert: string | Buffer): CSCertificateInfo {
+        const x = new crypto.X509Certificate(cert);
+        const dn = (text: string) => { const out: Record<string, string> = {}; for (const line of text.split('\n')) { const i = line.indexOf('='); if (i > 0) out[line.slice(0, i)] = line.slice(i + 1); } return out; };
         const info: CSCertificateInfo = {
-            subject: {},
-            issuer: {},
-            valid_from: '',
-            valid_to: '',
-            fingerprint: '',
-            fingerprint256: '',
-            serialNumber: ''
+            subject: dn(x.subject),
+            issuer: dn(x.issuer),
+            valid_from: new Date(x.validFrom).toISOString(),
+            valid_to: new Date(x.validTo).toISOString(),
+            fingerprint: x.fingerprint.replace(/:/g, '').toLowerCase(),
+            fingerprint256: x.fingerprint256.replace(/:/g, '').toLowerCase(),
+            serialNumber: x.serialNumber,
         };
-
-        // Extract basic info using regex (simplified)
-        const subjectMatch = cert.match(/Subject: (.+)/);
-        if (subjectMatch) {
-            info.subject = this.parseDN(subjectMatch[1]);
-        }
-
-        const issuerMatch = cert.match(/Issuer: (.+)/);
-        if (issuerMatch) {
-            info.issuer = this.parseDN(issuerMatch[1]);
-        }
-
-        // Generate fingerprints
-        info.fingerprint = crypto.createHash('sha1').update(cert).digest('hex');
-        info.fingerprint256 = crypto.createHash('sha256').update(cert).digest('hex');
-
-        // Set mock dates for now
-        const now = new Date();
-        info.valid_from = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000).toISOString();
-        info.valid_to = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString();
-
+        if (x.subjectAltName) info.subjectAltNames = x.subjectAltName.split(',').map((v) => v.trim());
+        if (x.keyUsage) info.extKeyUsage = x.keyUsage;
         return info;
     }
 
@@ -261,35 +243,69 @@ export class CSCertificateManager {
             result.warnings.push(...certResult.warnings.map(w => `Certificate ${i}: ${w}`));
         }
 
-        // TODO: Verify chain integrity (each cert signed by the next)
+        // Chain integrity: each certificate issued and signed by the next one; the last one self-signed or trusted.
+        const certs = chain.map((pem) => new crypto.X509Certificate(pem));
+        for (let i = 0; i < certs.length - 1; i++) {
+            if (!certs[i].checkIssued(certs[i + 1]) || !certs[i].verify(certs[i + 1].publicKey)) {
+                result.valid = false;
+                result.errors.push(`Certificate ${i} is not issued and signed by certificate ${i + 1}`);
+            }
+        }
+        const last = certs[certs.length - 1];
+        const trusted = [...this.trustedCAs].map((ca) => { try { return new crypto.X509Certificate(ca); } catch { return null; } }).filter((x): x is crypto.X509Certificate => !!x);
+        const selfSigned = last.checkIssued(last) && last.verify(last.publicKey);
+        if (!selfSigned && !trusted.some((ca) => last.checkIssued(ca) && last.verify(ca.publicKey))) {
+            result.warnings.push('The last certificate is not self-signed and not issued by a trusted CA added here');
+        }
 
         return result;
     }
 
+    /**
+     * A real self-signed X.509 v3 certificate (RSA 2048, SHA-256), built and signed here (no OpenSSL needed): subject
+     * CN / O / C, the common name as a DNS subject alternative name, valid from now for validDays.
+     */
     public createSelfSignedCertificate(options: {
         commonName: string;
         organizationName?: string;
         countryName?: string;
         validDays?: number;
     }): { cert: string; key: string } {
-        // Generate key pair
-        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
-            modulusLength: 2048,
-            publicKeyEncoding: { type: 'spki', format: 'pem' },
-            privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
-        });
-
-        // Create self-signed certificate (simplified - would need proper X.509 library)
-        const cert = `-----BEGIN CERTIFICATE-----
-MIIBkTCB+wIJAKHHIG...
-Subject: CN=${options.commonName}, O=${options.organizationName || 'Test'}, C=${options.countryName || 'US'}
-Issuer: CN=${options.commonName}, O=${options.organizationName || 'Test'}, C=${options.countryName || 'US'}
-${Buffer.from(publicKey).toString('base64')}
------END CERTIFICATE-----`;
-
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const len = (n: number) => n < 0x80 ? Buffer.from([n]) : n < 0x100 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff]);
+        const tlv = (tag: number, ...parts: Buffer[]) => { const b = Buffer.concat(parts); return Buffer.concat([Buffer.from([tag]), len(b.length), b]); };
+        const seq = (...p: Buffer[]) => tlv(0x30, ...p);
+        const oid = (s: string) => { const a = s.split('.').map(Number); const out = [40 * a[0] + a[1]]; for (const v of a.slice(2)) { const bytes = [v & 0x7f]; let x = v >> 7; while (x) { bytes.unshift((x & 0x7f) | 0x80); x >>= 7; } out.push(...bytes); } return tlv(0x06, Buffer.from(out)); };
+        const utf8 = (s: string) => tlv(0x0c, Buffer.from(s, 'utf8'));
+        const printable = (s: string) => tlv(0x13, Buffer.from(s, 'ascii'));
+        const time = (d: Date) => { const s = d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z'; return tlv(0x17, Buffer.from(s, 'ascii')); };
+        const rdn = (o: string, v: Buffer) => tlv(0x31, seq(oid(o), v));
+        const name = seq(
+            ...(options.countryName ? [rdn('2.5.4.6', printable(options.countryName))] : []),
+            ...(options.organizationName ? [rdn('2.5.4.10', utf8(options.organizationName))] : []),
+            rdn('2.5.4.3', utf8(options.commonName)),
+        );
+        const now = new Date(Date.now() - 60_000);
+        const serial = crypto.randomBytes(16); serial[0] &= 0x7f;
+        const sha256WithRSA = seq(oid('1.2.840.113549.1.1.11'), Buffer.from([0x05, 0x00]));
+        const san = seq(oid('2.5.29.17'), tlv(0x04, seq(tlv(0x82, Buffer.from(options.commonName, 'ascii')))));
+        const tbs = seq(
+            tlv(0xa0, tlv(0x02, Buffer.from([2]))),
+            tlv(0x02, serial),
+            sha256WithRSA,
+            name,
+            seq(time(now), time(new Date(now.getTime() + (options.validDays ?? 365) * 86_400_000))),
+            name,
+            publicKey.export({ type: 'spki', format: 'der' }),
+            tlv(0xa3, seq(san)),
+        );
+        const signature = crypto.sign('sha256', tbs, privateKey);
+        const der = seq(tbs, sha256WithRSA, tlv(0x03, Buffer.concat([Buffer.from([0]), signature])));
+        const cert = `-----BEGIN CERTIFICATE-----\n${der.toString('base64').match(/.{1,64}/g)!.join('\n')}\n-----END CERTIFICATE-----\n`;
+        // Checked: Node parses it and its signature verifies with its own key.
+        if (!new crypto.X509Certificate(cert).verify(publicKey)) throw new Error('The self-signed certificate does not verify.');
         CSReporter.info(`Self-signed certificate created for ${options.commonName}`);
-
-        return { cert, key: privateKey };
+        return { cert, key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string };
     }
 
     public addTrustedCA(ca: string | Buffer): void {

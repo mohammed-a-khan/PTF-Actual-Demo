@@ -1,6 +1,10 @@
+import { digestAuthorization, ntlmParseType2, ntlmType1, ntlmType3, parseDigest } from '../auth/CSHttpChallengeAuth';
+import { negotiateClient } from '../auth/CSNegotiate';
 import * as http from 'http';
 import * as https from 'https';
 import * as zlib from 'zlib';
+import * as fs from 'fs';
+import * as path from 'path';
 import { URL } from 'url';
 import { pipeline } from 'stream';
 import { promisify } from 'util';
@@ -55,6 +59,8 @@ export class CSHttpClient {
     }
 
     public async request<T = any>(options: CSRequestOptions): Promise<CSResponse<T>> {
+        // NTLM and Digest answer the server's challenge (see requestWithChallenge).
+        if (options.auth && (options.auth.type === 'ntlm' || options.auth.type === 'digest' || options.auth.type === 'negotiate')) return this.requestWithChallenge(options) as Promise<CSResponse<T>>;
         const startTime = Date.now();
         let requestOptions = await this.prepareRequest(options);
 
@@ -191,42 +197,147 @@ export class CSHttpClient {
         return JSON.stringify(body);
     }
 
+    /**
+     * multipart/form-data body. Accepts:
+     *  - CSMultipartField[] (name, value, filename, contentType);
+     *  - the multipart steps' object { _isMultipart, fields: {name: value}, files: {name: {path, filename, contentType}} }
+     *    (files are read when the request is sent);
+     *  - a plain object of field name → value (a Buffer, an array of values, or { path | value, filename, contentType }).
+     */
     private createMultipartBody(fields: CSMultipartField[] | Record<string, any>, headers: http.OutgoingHttpHeaders): Buffer {
-        const boundary = `----CSFormBoundary${Date.now()}${Math.random().toString(36)}`;
+        const boundary = `----CSFormBoundary${Date.now()}${Math.random().toString(36).slice(2)}`;
+        // The caller's Content-Type (often plain "multipart/form-data") gets this body's boundary.
+        for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') delete headers[k];
         headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
 
         const parts: Buffer[] = [];
+        // Quotes and line breaks cannot appear in a header's quoted value.
+        const quoted = (s: string) => String(s).replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
         const appendField = (name: string, value: any, filename?: string, contentType?: string) => {
             parts.push(Buffer.from(`--${boundary}\r\n`));
 
             if (filename) {
-                parts.push(Buffer.from(`Content-Disposition: form-data; name="${name}"; filename="${filename}"\r\n`));
+                parts.push(Buffer.from(`Content-Disposition: form-data; name="${quoted(name)}"; filename="${quoted(filename)}"\r\n`));
                 parts.push(Buffer.from(`Content-Type: ${contentType || 'application/octet-stream'}\r\n\r\n`));
             } else {
-                parts.push(Buffer.from(`Content-Disposition: form-data; name="${name}"\r\n\r\n`));
+                parts.push(Buffer.from(`Content-Disposition: form-data; name="${quoted(name)}"\r\n\r\n`));
             }
 
             if (Buffer.isBuffer(value)) {
                 parts.push(value);
+            } else if (value !== null && typeof value === 'object') {
+                parts.push(Buffer.from(JSON.stringify(value)));
             } else {
-                parts.push(Buffer.from(String(value)));
+                parts.push(Buffer.from(String(value ?? '')));
             }
             parts.push(Buffer.from('\r\n'));
+        };
+
+        const appendFile = (name: string, file: { path?: string; value?: string | Buffer; filename?: string; contentType?: string }) => {
+            let data: Buffer;
+            if (file.path) {
+                if (!fs.existsSync(file.path)) throw new Error(`Multipart file for "${name}" not found: ${file.path}`);
+                data = fs.readFileSync(file.path);
+            } else {
+                data = Buffer.isBuffer(file.value) ? file.value : Buffer.from(String(file.value ?? ''));
+            }
+            appendField(name, data, file.filename || (file.path ? path.basename(file.path) : name), file.contentType);
+        };
+
+        const appendValue = (name: string, value: any) => {
+            if (Array.isArray(value)) value.forEach((v) => appendValue(name, v));
+            else if (value && typeof value === 'object' && !Buffer.isBuffer(value) && (value.path || value.filename)) appendFile(name, value);
+            else appendField(name, value);
         };
 
         if (Array.isArray(fields)) {
             fields.forEach(field => {
                 appendField(field.name, field.value, field.filename, field.contentType);
             });
+        } else if (fields && (fields as any)._isMultipart) {
+            const m = fields as { fields?: Record<string, any>; files?: Record<string, any> };
+            Object.entries(m.fields || {}).forEach(([key, value]) => appendValue(key, value));
+            Object.entries(m.files || {}).forEach(([key, file]) => appendFile(key, file));
         } else {
-            Object.keys(fields).forEach(key => {
-                appendField(key, fields[key]);
-            });
+            Object.keys(fields || {}).forEach(key => appendValue(key, (fields as Record<string, any>)[key]));
         }
 
         parts.push(Buffer.from(`--${boundary}--\r\n`));
         return Buffer.concat(parts);
+    }
+
+    /**
+     * NTLM (NTLMv2: Type 1 → the server's Type 2 challenge → Type 3, over one kept-alive connection) and Digest
+     * (RFC 7616: the 401 challenge answered with MD5 / SHA-256), see auth/CSHttpChallengeAuth. Redirects start a new
+     * handshake for the new address.
+     */
+    private async requestWithChallenge(options: CSRequestOptions): Promise<CSResponse> {
+        const startTime = Date.now();
+        const auth = options.auth!;
+        const cred = auth.credentials || {};
+        // Negotiate (Kerberos) signs in as the operating system's user: no user name or password.
+        if (auth.type !== 'negotiate' && (!cred.username || cred.password === undefined)) throw new Error(`${auth.type.toUpperCase()} authentication requires a username and a password`);
+        let prepared = await this.prepareRequest({ ...options, auth: undefined });
+        if (options.beforeRequest) prepared = await options.beforeRequest(prepared);
+        // An answer to an earlier challenge (a redirect's request) does not fit this one.
+        for (const k of Object.keys(prepared.headers || {})) if (k.toLowerCase() === 'authorization') delete (prepared.headers as any)[k];
+        const isHttps = new URL(prepared.url).protocol === 'https:';
+        let agent: http.Agent | undefined;
+        if (auth.type === 'ntlm' || auth.type === 'negotiate') {
+            if (options.proxy || this.proxyManager.getProxyForUrl(prepared.url)) {
+                CSReporter.warn('NTLM through a proxy: the handshake needs one connection to the server; it can fail if the proxy does not keep the connection.');
+            }
+            const agentOptions: https.AgentOptions = { keepAlive: true, maxSockets: 1 };
+            if (options.rejectUnauthorized !== undefined) agentOptions.rejectUnauthorized = options.rejectUnauthorized;
+            agent = isHttps ? new https.Agent(agentOptions) : new http.Agent(agentOptions);
+        }
+        const info = (headers: http.OutgoingHttpHeaders): CSRequestInfo => ({ url: prepared.url, method: prepared.method || 'GET', headers, body: prepared.body, startTime });
+        const send = (extra: Record<string, string>, final: boolean) => {
+            const headers = { ...(prepared.headers || {}), ...extra };
+            // The final request keeps the auth: a redirect it gets is authenticated again (a new handshake).
+            const o: CSRequestOptions = { ...prepared, headers, ...(agent ? { agent } : {}), ...(final ? { auth } : { validateStatus: () => true, followRedirects: false }) };
+            return this.executeRequest(o, info(headers));
+        };
+        try {
+            const first = await send(auth.type === 'ntlm' ? { Authorization: `NTLM ${ntlmType1()}` } : {}, false);
+            const wa = String(([] as string[]).concat((first.headers as any)['www-authenticate'] ?? []).join(', '));
+            let authorization: string | undefined;
+            if (first.status === 401 && auth.type === 'ntlm' && /NTLM\s+[A-Za-z0-9+/=]{20,}/i.test(wa)) {
+                authorization = `NTLM ${ntlmType3(ntlmParseType2(wa), cred.username!, cred.password!, cred.domain || '', cred.workstation || '')}`;
+            } else if (first.status === 401 && auth.type === 'negotiate' && /\bNegotiate\b/i.test(wa)) {
+                const client = await negotiateClient(new URL(prepared.url).hostname, (auth.options as any)?.spn);
+                authorization = `Negotiate ${await client.step(/Negotiate\s+([A-Za-z0-9+/=]+)/i.exec(wa)?.[1] ?? '')}`;
+            } else if (first.status === 401 && auth.type === 'digest') {
+                const challenge = parseDigest(wa);
+                if (challenge) {
+                    const u = new URL(prepared.url);
+                    authorization = digestAuthorization(challenge, { username: cred.username!, password: cred.password!, method: prepared.method || 'GET', uri: u.pathname + u.search });
+                }
+            }
+            // Not challenged (or not the scheme asked): this response, as a normal request would end.
+            const response = authorization ? await send({ Authorization: authorization }, true) : await this.finish(first, options);
+            response.duration = Date.now() - startTime;
+            if (options.afterResponse) return await options.afterResponse(response);
+            return response;
+        } finally {
+            agent?.destroy();
+        }
+    }
+
+    /** A response got without status checks or redirects: what a normal request would make of it. */
+    private async finish(r: CSResponse, options: CSRequestOptions): Promise<CSResponse> {
+        const location = (r.headers as any).location;
+        if (options.followRedirects !== false && this.isRedirect(r.status) && location) {
+            const count = ((options as any)._redirectCount || 0) + 1;
+            if (count > (options.maxRedirects || 5)) throw new Error(`Maximum redirects (${options.maxRedirects || 5}) exceeded`);
+            const next = await this.request({ ...options, url: new URL(location, r.request.url).toString(), _redirectCount: count } as CSRequestOptions);
+            next.redirects = [r.request.url, ...(next.redirects || [])];
+            return next;
+        }
+        const ok = options.validateStatus ? options.validateStatus(r.status) : r.status < 400;
+        if (!ok) { const error = new Error(`Request failed with status ${r.status}`); (error as any).response = r; throw error; }
+        return r;
     }
 
     private async executeRequest(options: CSRequestOptions, requestInfo: CSRequestInfo): Promise<CSResponse> {
@@ -245,11 +356,17 @@ export class CSHttpClient {
                 headers: options.headers || {},
                 timeout: options.timeout || 30000
             };
+            // A body's length: Node does not frame a body (chunked) for GET, HEAD, DELETE or OPTIONS, so without it
+            // the server never sees the body of a DELETE with a body.
+            const sentBody = options.body;
+            const hdrs = requestOptions.headers as http.OutgoingHttpHeaders;
+            if ((typeof sentBody === 'string' || Buffer.isBuffer(sentBody)) && !Object.keys(hdrs).some((k) => /^(content-length|transfer-encoding)$/i.test(k))) {
+                hdrs['Content-Length'] = String(Buffer.byteLength(sentBody));
+            }
 
 
             // Use proxy agent if proxy is configured
-            if (proxyConfig) {
-                requestOptions.agent = this.proxyManager.createProxyAgent(options.url, requestOptions);
+            if (proxyConfig && this.proxyManager.route(options.url, requestOptions, proxyConfig)) {
                 CSReporter.debug(`Using proxy ${proxyConfig.host}:${proxyConfig.port} for ${options.url}`);
             } else if (options.agent) {
                 requestOptions.agent = options.agent;
@@ -362,7 +479,10 @@ export class CSHttpClient {
                 duration: Date.now() - requestInfo.startTime,
                 retries: (options as any)._retryCount || 0,
                 redirects: [],
-                size: bodyBuffer.length
+                size: bodyBuffer.length,
+                rawBody: options.responseType === 'buffer' || options.responseType === 'arraybuffer' || options.responseType === 'blob' ? undefined : bodyBuffer.toString('utf8'),
+                // The cookies this response sets (the response cookie steps read them).
+                cookies: ([] as string[]).concat(res.headers['set-cookie'] ?? []).map((c) => this.parseCookie(c)).filter((c): c is CSCookie => !!c)
             };
 
             if (options.validateStatus) {

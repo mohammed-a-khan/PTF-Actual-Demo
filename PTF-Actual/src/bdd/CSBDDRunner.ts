@@ -8,6 +8,7 @@ import { CSDataProvider } from '../data/CSDataProvider';
 import { CSFeatureContext } from './CSFeatureContext';
 import { CSScenarioContext } from './CSScenarioContext';
 import { executeStep, getHooks, DataTable } from './CSBDDDecorators';
+import { CSDebugController } from '../debug/CSDebugController';
 import { CSReporter } from '../reporter/CSReporter';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { CSModuleDetector, ModuleRequirements } from '../core/CSModuleDetector';
@@ -45,10 +46,14 @@ import * as os from 'os';
 import { glob } from 'glob';
 
 export interface RunOptions {
+    /** Internal: failed attempts of the scenario before this one (set when a retry runs it again). */
+    retriesSoFar?: number;
     features?: string | string[];
     tags?: string;
     excludeTags?: string;
     scenario?: string;
+    /** Exact scenario names (case-insensitive; an outline's rows match by the outline's name). */
+    scenarios?: string[];
     parallel?: boolean | number;  // Support both boolean and number for backward compatibility
     workers?: number;              // Number of parallel workers
     retry?: number;
@@ -64,6 +69,8 @@ export interface RunOptions {
 export class CSBDDRunner {
     private static instance: CSBDDRunner;
     private bddEngine: CSBDDEngine;
+    /** Feature file of the scenario running now (for debug breakpoints). */
+    private debugFeatureFile?: string;
     private config: CSConfigurationManager;
     private context: CSBDDContext;
     private featureContext: CSFeatureContext;
@@ -78,6 +85,8 @@ export class CSBDDRunner {
      * everything).
      */
     private impactOnlyTestIds: Set<string> | null = null;
+    /** The impact selection of this run (also in observation mode, to check it against the failures at the end). */
+    private impactFilter: any = null;
     private testSuite: ProfessionalTestSuite;
     private currentFeature: TestFeature | null = null;
     private currentScenario: TestScenario | null = null;
@@ -94,6 +103,8 @@ export class CSBDDRunner {
     private scenarioCountForReuse: number = 0;
     private adoIntegration: any; // CSADOIntegration - lazy loaded
     private aiIntegration: any; // CSAIIntegrationLayer - lazy loaded
+    /** Failed attempts before the last scenario's final one (for workers). */
+    private lastScenarioRetries = 0;
     private lastScenarioError: any = null; // Track last scenario error for ADO reporting
 
     private constructor() {
@@ -270,6 +281,12 @@ export class CSBDDRunner {
                     options.retry = retryCount;
                     CSReporter.debug(`Retry count initialized from config: ${retryCount}`);
                 }
+            }
+
+            // Scenarios to leave out by tag (--exclude-tags, else EXCLUDE_TAGS), e.g. @quarantine
+            if (options.excludeTags === undefined) {
+                const excludeTags = this.config.get('EXCLUDE_TAGS', '').trim();
+                if (excludeTags) options.excludeTags = excludeTags;
             }
 
             // Initialize test results directory
@@ -452,17 +469,29 @@ export class CSBDDRunner {
             try {
                 const { CSImpactAnalyzer } = require('../impact/CSImpactAnalyzer');
                 const analyzer = CSImpactAnalyzer.getInstance();
-                if (analyzer.isOnlyModeEnabled()) {
+                if (analyzer.isOnlyModeEnabled() || analyzer.isObserveModeEnabled()) {
+                    const { findStepDefinition } = require('./CSBDDDecorators');
                     const allTestIds: string[] = [];
+                    const impactScenarios: Array<{ id: string; featureFile?: string; stepFiles: Array<string | undefined> }> = [];
+                    // The file of each step's definition (an outline's step with its first example's values).
+                    const fileOf = (text: string, ex?: { headers: string[]; rows: string[][] }) => {
+                        const filled = ex && ex.rows.length ? text.replace(/<([^<>]+)>/g, (m, n) => { const i = ex.headers.indexOf(n); return i >= 0 ? ex.rows[0][i] ?? m : m; }) : text;
+                        const def = findStepDefinition(filled) ?? (filled !== text ? findStepDefinition(text) : undefined);
+                        return def ? (def.options?.file ?? '(framework)') : undefined;
+                    };
                     for (const f of features) {
+                        const bg = ((f as any).background?.steps ?? (f as any).backgroundSteps?.steps ?? []) as Array<{ text: string }>;
                         for (const s of (f.scenarios || [])) {
-                            if (s.name) allTestIds.push(s.name);
+                            if (!s.name) continue;
+                            allTestIds.push(s.name);
+                            impactScenarios.push({ id: s.name, featureFile: (f as any).uri, stepFiles: [...bg, ...(s.steps || [])].map((st) => fileOf(st.text, s.examples)) });
                         }
                     }
-                    const filter = analyzer.computeFilter(allTestIds);
+                    const filter = analyzer.computeFilter(allTestIds, impactScenarios);
                     if (filter) {
-                        this.impactOnlyTestIds = filter.affectedTestIds;
-                        CSReporter.info(`[ImpactAnalyzer] ${filter.summary}`);
+                        if (!filter.observe) this.impactOnlyTestIds = filter.affectedTestIds;
+                        this.impactFilter = filter;
+                        CSReporter.info(`[ImpactAnalyzer] ${filter.observe ? 'Observation (every test runs): ' : ''}${filter.summary}`);
                     }
                 }
             } catch (e) { /* impact analyzer not available */ }
@@ -526,6 +555,14 @@ export class CSBDDRunner {
                     CSReporter.debug('Test-impact data flushed');
                 }
             } catch (e) { /* impact collector flush failed */ }
+
+            // Impact observation: would the selection have caught every failure?
+            if (this.impactFilter?.observe) {
+                try {
+                    const { CSImpactAnalyzer } = require('../impact/CSImpactAnalyzer');
+                    CSImpactAnalyzer.getInstance().writeObservation(this.impactFilter, this.failedScenarios.map((f) => f.scenario), this.resultsManager.getDirectories().base);
+                } catch (e) { CSReporter.debug(`Impact observation failed: ${(e as Error).message}`); }
+            }
 
             // Flush wait-predictor data to disk (only meaningful if
             // WAIT_PREDICTOR_ENABLED was true during the run).
@@ -654,7 +691,8 @@ export class CSBDDRunner {
         const filters = {
             tags: options.tags,
             excludeTags: options.excludeTags,
-            scenario: options.scenario
+            scenario: options.scenario,
+            scenarios: options.scenarios
         };
         
         const allFeatures: ParsedFeature[] = [];
@@ -829,7 +867,7 @@ export class CSBDDRunner {
     
     private matchesFilters(feature: ParsedFeature, filters: any): boolean {
         // Filter scenarios within feature
-        if (filters.tags || filters.excludeTags || filters.scenario) {
+        if (filters.tags || filters.excludeTags || filters.scenario || filters.scenarios?.length) {
             feature.scenarios = feature.scenarios.filter(scenario => {
                 // Tag filtering
                 if (filters.tags) {
@@ -842,15 +880,19 @@ export class CSBDDRunner {
                 
                 // Exclude tags
                 if (filters.excludeTags) {
-                    const excludedTags = filters.excludeTags.split(',').map((t: string) => t.trim());
+                    const excludedTags = filters.excludeTags.split(',').map((t: string) => t.trim()).filter(Boolean);
                     const scenarioTags = [...feature.tags, ...scenario.tags];
-                    if (excludedTags.some((tag: string) => scenarioTags.includes(tag))) {
+                    // With or without the @ (quarantine and @quarantine are the same tag)
+                    if (excludedTags.some((tag: string) => scenarioTags.includes(tag) || scenarioTags.includes(`@${tag}`))) {
                         return false;
                     }
                 }
                 
                 // Scenario name filter
                 if (filters.scenario && !scenario.name.includes(filters.scenario)) {
+                    return false;
+                }
+                if (filters.scenarios?.length && !CSBDDRunner.nameChosen(scenario.name, filters.scenarios)) {
                     return false;
                 }
                 
@@ -943,6 +985,18 @@ export class CSBDDRunner {
         }
     }
 
+    /**
+     * --scenarios: the scenario's name is one of the chosen names (case-insensitive). The rows of an outline carry
+     * the outline's name with an addition (" - Example 2", "_Iteration-2", the values): they match by that start.
+     */
+    static nameChosen(name: string, chosen: string[]): boolean {
+        const n = String(name ?? '').trim().toLowerCase();
+        return chosen.some((c) => {
+            const x = String(c ?? '').trim().toLowerCase();
+            return !!x && (n === x || (n.startsWith(x) && /^[\s_\-(\[:]/.test(n.slice(x.length))));
+        });
+    }
+
     private shouldExecuteScenario(scenario: ParsedScenario, feature: ParsedFeature, options: RunOptions): boolean {
         // Check tag filters
         const allTags = [...(feature.tags || []), ...(scenario.tags || [])];
@@ -977,7 +1031,7 @@ export class CSBDDRunner {
             if (hasExcludeTag) return false;
         }
 
-        // Scenario name filter (single-string, substring, case-insensitive).
+        // Scenario name filter
         if (options.scenario) {
             const scenarioFilter = options.scenario.toLowerCase();
             if (!scenario.name.toLowerCase().includes(scenarioFilter)) {
@@ -985,27 +1039,8 @@ export class CSBDDRunner {
             }
         }
 
-        // Scenario-names allow-list (used by --rerun-failed to select an
-        // explicit set of scenarios). Matches with a few tolerant fallbacks so
-        // Scenario Outline "iteration" suffixes and case differences don't
-        // hide real matches:
-        //   1) exact case-insensitive
-        //   2) allow-name is a substring of scenario.name (covers Outline
-        //      names like "<base>_Iteration-1")
-        //   3) scenario.name is a substring of the allow-name (covers reports
-        //      that stored the interpolated name and now we're pre-interp)
-        const scenarioNames: string[] | undefined = (options as { scenarioNames?: string[] }).scenarioNames;
-        if (Array.isArray(scenarioNames) && scenarioNames.length > 0) {
-            const scName = scenario.name.toLowerCase().trim();
-            const hit = scenarioNames.some((raw) => {
-                const n = String(raw).toLowerCase().trim();
-                if (!n) return false;
-                if (n === scName) return true;
-                if (scName.includes(n)) return true;
-                if (n.includes(scName)) return true;
-                return false;
-            });
-            if (!hit) return false;
+        if (options.scenarios?.length && !CSBDDRunner.nameChosen(scenario.name, options.scenarios)) {
+            return false;
         }
 
         // Impact-only mode — when active, only run scenarios the analyzer
@@ -1106,7 +1141,9 @@ export class CSBDDRunner {
                     workerId: result.workerId || 1,  // Add worker ID for timeline
                     startTime: result.startTime || new Date(),
                     endTime: result.endTime || new Date(),
-                    testData: result.testData  // Add test data for data-driven scenarios
+                    testData: result.testData,  // Add test data for data-driven scenarios
+                    retries: (result as any).retries ?? 0,
+                    flaky: !!(result as any).flaky
                 };
 
                 // Group by unique key (feature + scenario name)
@@ -1138,8 +1175,10 @@ export class CSBDDRunner {
                     return bTime - aTime;  // Most recent first
                 });
 
-                // Take the most recent attempt (final result)
+                // Take the most recent attempt (final result); earlier attempts are its retries.
                 const finalResult = attempts[0];
+                finalResult.retries = Math.max(finalResult.retries ?? 0, attempts.length - 1);
+                finalResult.flaky = finalResult.retries > 0 && finalResult.status === 'passed';
                 allScenarios.push(finalResult);
 
                 // Count status for unique scenarios (not retries)
@@ -1535,6 +1574,8 @@ export class CSBDDRunner {
         usedColumns?: Set<string>,
         isRetryAttempt: boolean = false  // Track if this is a retry attempt
     ): Promise<void> {
+        // The feature file whose steps run now (debug breakpoints are file:line)
+        this.debugFeatureFile = (feature as any).uri;
         // Flag to track if we're going to retry (set in catch block, checked in finally block)
         let willRetryAfterFailure = false;
 
@@ -1625,7 +1666,8 @@ export class CSBDDRunner {
         // SELECTIVE STEP LOADING
         // Load only required step definitions
         const stepLoader = CSStepLoader.getInstance();
-        await stepLoader.loadRequiredSteps(requirements);
+        // The feature: visual, accessibility, PDF report… steps load when its steps use them
+        await stepLoader.loadRequiredSteps(requirements, feature ? [feature] : undefined);
 
         // CONDITIONAL BROWSER INITIALIZATION
         // Check if browser launch is required
@@ -1636,6 +1678,11 @@ export class CSBDDRunner {
         if (moduleDetectionEnabled) {
             // Use CSModuleDetector result
             browserLaunchRequired = moduleDetector.isBrowserRequired(requirements);
+            // A visual or accessibility check looks at the page: its scenario needs the browser.
+            if (!browserLaunchRequired && stepLoader.usesPageChecks([{ ...feature, scenarios: [scenario], rules: [] } as any])) {
+                browserLaunchRequired = true;
+                CSReporter.debug(`Browser needed for the visual or accessibility checks of: ${scenarioName}`);
+            }
 
             // Log module detection result if logging enabled
             if (this.config.getBoolean('MODULE_DETECTION_LOGGING', false)) {
@@ -1754,7 +1801,8 @@ export class CSBDDRunner {
             // Impact collector: stop + merge files this scenario touched.
             try {
                 const { CSImpactCollector } = require('../impact/CSImpactCollector');
-                const featureFile2 = (feature as any).file || feature.name || 'unknown';
+                const featureUri = (feature as any).file || (feature as any).uri;
+                const featureFile2 = featureUri ? require('path').relative(process.cwd(), featureUri).split(require('path').sep).join('/') : (feature.name || 'unknown');
                 CSImpactCollector.getInstance().stopScenario(scenarioName, scenarioName, featureFile2);
             } catch (e) { /* impact collector not available */ }
 
@@ -1820,7 +1868,8 @@ export class CSBDDRunner {
             // files a failing test loaded is still useful for the next PR.
             try {
                 const { CSImpactCollector } = require('../impact/CSImpactCollector');
-                const featureFile2 = (feature as any).file || feature.name || 'unknown';
+                const featureUri = (feature as any).file || (feature as any).uri;
+                const featureFile2 = featureUri ? require('path').relative(process.cwd(), featureUri).split(require('path').sep).join('/') : (feature.name || 'unknown');
                 CSImpactCollector.getInstance().stopScenario(scenarioName, scenarioName, featureFile2);
             } catch (e) { /* impact collector not available */ }
 
@@ -2012,7 +2061,7 @@ export class CSBDDRunner {
                     await this.executeSingleScenario(
                         scenario,
                         feature,
-                        { ...options, retry: options.retry - 1 },
+                        { ...options, retry: options.retry - 1, retriesSoFar: (options.retriesSoFar ?? 0) + 1 },
                         exampleRow,
                         exampleHeaders,
                         iterationNumber,
@@ -2212,13 +2261,18 @@ export class CSBDDRunner {
                     CSStepTimeline.getInstance().reset();
                 } catch (e) { /* */ }
 
-                // Only add to scenarios array if:
-                // 1. We're NOT going to retry (willRetryAfterFailure=false), AND
-                // 2. Either this is NOT a retry attempt OR this IS a retry and it's the final attempt
-                const isFinalAttempt = !options.retry || options.retry === 0;
-                if (this.currentFeature && !willRetryAfterFailure && (!isRetryAttempt || isFinalAttempt)) {
-                    // Remove previous attempts if this is a final retry
-                    if (isRetryAttempt && isFinalAttempt) {
+                // Add the scenario when this attempt is its last: it passed, or failed with no retry to come.
+                // (A retry that passed while retries were left is the last attempt too; before, it was left
+                // out of the report.) The failed attempts before it are recorded as its retries; a scenario
+                // that passed only after a retry is flaky.
+                const retries = options.retriesSoFar ?? 0;
+                scenarioData.retries = retries;
+                scenarioData.flaky = retries > 0 && scenarioData.status === 'passed';
+                // Only the final attempt's count: an attempt that is retried finishes after its retry.
+                if (!willRetryAfterFailure) this.lastScenarioRetries = retries;
+                if (this.currentFeature && !willRetryAfterFailure) {
+                    // Remove previous attempts of this scenario
+                    if (isRetryAttempt) {
                         // Remove previous attempts for this scenario (by matching name)
                         const scenarioName = scenarioData.name;
                         // CSReporter.debug(`[SCENARIO-TRACKING] Removing previous attempts of: ${scenarioName}`);
@@ -2285,13 +2339,18 @@ export class CSBDDRunner {
                     CSStepTimeline.getInstance().reset();
                 } catch (e) { /* */ }
 
-                // Only add to scenarios array if:
-                // 1. We're NOT going to retry (willRetryAfterFailure=false), AND
-                // 2. Either this is NOT a retry attempt OR this IS a retry and it's the final attempt
-                const isFinalAttempt = !options.retry || options.retry === 0;
-                if (this.currentFeature && !willRetryAfterFailure && (!isRetryAttempt || isFinalAttempt)) {
-                    // Remove previous attempts if this is a final retry
-                    if (isRetryAttempt && isFinalAttempt) {
+                // Add the scenario when this attempt is its last: it passed, or failed with no retry to come.
+                // (A retry that passed while retries were left is the last attempt too; before, it was left
+                // out of the report.) The failed attempts before it are recorded as its retries; a scenario
+                // that passed only after a retry is flaky.
+                const retries = options.retriesSoFar ?? 0;
+                scenarioData.retries = retries;
+                scenarioData.flaky = retries > 0 && scenarioData.status === 'passed';
+                // Only the final attempt's count: an attempt that is retried finishes after its retry.
+                if (!willRetryAfterFailure) this.lastScenarioRetries = retries;
+                if (this.currentFeature && !willRetryAfterFailure) {
+                    // Remove previous attempts of this scenario
+                    if (isRetryAttempt) {
                         // Remove previous attempts for this scenario (by matching name)
                         const scenarioName = scenarioData.name;
                         // CSReporter.debug(`[SCENARIO-TRACKING] Removing previous attempts of: ${scenarioName} (fallback path)`);
@@ -2379,9 +2438,15 @@ export class CSBDDRunner {
         }
 
         const stepText = this.interpolateStepText(step.text, exampleRow, exampleHeaders);
+        // A Scenario Outline's <column> values also fill the step's doc string and data table (as in Gherkin):
+        // a request body or a table of expected values written with <column> gets the row's values.
+        const docString = step.docString !== undefined ? this.interpolateExampleValues(step.docString, exampleRow, exampleHeaders) : undefined;
+        const tableRows = step.dataTable ? step.dataTable.map((r: any[]) => r.map((c: any) => (typeof c === 'string' ? this.interpolateExampleValues(c, exampleRow, exampleHeaders) : c))) : undefined;
         const stepStartTime = Date.now();
 
         this.context.setCurrentStep(`${step.keyword} ${stepText}`);
+        // Debug run: wait here before the step (DEBUG_STEPS), the browser showing the page as it is
+        await CSDebugController.getInstance().beforeStep(`${step.keyword} ${stepText}`, this.scenarioContext.getCurrentScenario?.(), this.debugFeatureFile, step.line, stepText);
         CSReporter.startStep(`${step.keyword} ${stepText}`);
 
         // Track step timing for annotated video
@@ -2421,7 +2486,7 @@ export class CSBDDRunner {
             await this.executeHooks('beforeStep', []);
             
             // Convert data table if present
-            const dataTable = step.dataTable ? new DataTable(step.dataTable) : undefined;
+            const dataTable = tableRows ? new DataTable(tableRows) : undefined;
 
             // Set current step in scenario context for screenshot attachment
             this.scenarioContext.setCurrentStep(`${step.keyword} ${stepText}`);
@@ -2435,7 +2500,7 @@ export class CSBDDRunner {
             }
 
             // Execute the step
-            await executeStep(stepText, step.keyword.trim(), this.context, dataTable?.raw(), step.docString);
+            await executeStep(stepText, step.keyword.trim(), this.context, dataTable?.raw(), docString);
 
             const duration = Date.now() - stepStartTime;
             // Pass collected actions to step result for HTML report icons
@@ -2540,7 +2605,7 @@ export class CSBDDRunner {
 
                         try {
                             // Re-execute the step - the healing has already updated internal state
-                            await executeStep(stepText, step.keyword.trim(), this.context, undefined, step.docString);
+                            await executeStep(stepText, step.keyword.trim(), this.context, undefined, docString);
 
                             const retryDuration = Date.now() - retryStartTime;
                             // Pass collected actions (includes both original and retry actions)
@@ -2683,6 +2748,9 @@ export class CSBDDRunner {
                 }
             } catch (e) { /* */ }
 
+            // Debug run: wait with the failed page still open (PAUSE_ON_FAILURE)
+            await CSDebugController.getInstance().afterFailure(stepFullText, String(error?.message ?? error), this.scenarioContext.getCurrentScenario?.(), this.debugFeatureFile, step.line);
+
             throw error;
             
         } finally {
@@ -2732,6 +2800,14 @@ export class CSBDDRunner {
         return interpolated;
     }
     
+    /** A Scenario Outline row's values in place of <column> (the text is otherwise unchanged). */
+    private interpolateExampleValues(text: string, row?: string[], headers?: string[]): string {
+        if (!row || !headers || typeof text !== 'string') return text;
+        let out = text;
+        headers.forEach((header, index) => { out = out.split(`<${header}>`).join(row[index] ?? ''); });
+        return out;
+    }
+
     private interpolateStepText(text: string, row?: string[], headers?: string[]): string {
         let interpolated = text;
 
@@ -2877,6 +2953,9 @@ export class CSBDDRunner {
             feature: feature.name,
             tags: [...feature.tags, ...scenario.tags],
             status: scenarioStatus,
+            // Failed attempts before the final one (retries inside this worker); passed only after one: flaky.
+            retries: this.lastScenarioRetries,
+            flaky: this.lastScenarioRetries > 0 && scenarioStatus === 'passed',
             duration: lastResult?.duration || 0,
             startTime: lastResult ? new Date(lastResult.timestamp) : new Date(),
             endTime: new Date(),
@@ -3096,12 +3175,16 @@ export class CSBDDRunner {
                         error: step.error?.message,
                         logs: (step.logs || []).map((log: any) => `[${log.level}] ${log.message}`),
                         actions: (step as any).actions || [],
-                        screenshot: (step as any).screenshot
+                        screenshot: (step as any).screenshot,
+                        // Healed locators and other AI data of the step (report-data.json carries them)
+                        ...((step as any).aiData ? { aiData: (step as any).aiData } : {})
                     })),
                     duration: s.duration,
                     startTime: s.startTime,
                     endTime: s.endTime,
-                    testData: (s as any).testData  // Include test data for data-driven scenarios
+                    testData: (s as any).testData,  // Include test data for data-driven scenarios
+                    retries: (s as any).retries ?? 0,  // Failed attempts before the final one
+                    flaky: !!(s as any).flaky  // Passed only after a retry
                 }))),
                 startTime: this.testSuite.startTime,
                 endTime: this.testSuite.endTime,
@@ -3240,16 +3323,6 @@ export class CSBDDRunner {
         
         fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
         CSReporter.info(`JSON report generated: ${reportPath}`);
-    }
-    
-    // DEPRECATED - Will be implemented in next version
-    private async generateJunitReport(): Promise<void> {
-        CSReporter.debug('JUnit report generation pending implementation');
-    }
-    
-    // DEPRECATED - Will be implemented in next version
-    private async generateAllureReport(): Promise<void> {
-        CSReporter.debug('Allure report generation pending implementation');
     }
     
     private async captureFailureArtifacts(): Promise<void> {

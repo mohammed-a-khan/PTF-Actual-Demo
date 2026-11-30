@@ -18,6 +18,7 @@
  */
 
 import * as fs from 'fs';
+import { loadPdfLibrary } from '../CSPdfDocumentProvider';
 
 export interface VersionDiffRule {
     /** Path to the baseline PDF to diff against. */
@@ -54,7 +55,7 @@ export async function validateVersionDiff(candidatePdfPath: string, rule: Versio
 
     const findings: VersionDiffFinding[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pdfjs: any = await new Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')();
+    const pdfjs: any = await loadPdfLibrary();
 
     const load = async (p: string) => {
         const data = new Uint8Array(fs.readFileSync(p));

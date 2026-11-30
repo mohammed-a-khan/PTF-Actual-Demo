@@ -123,7 +123,11 @@ export class CSSelfHealingEngine {
         this.strategies.sort((a, b) => a.priority - b.priority);
     }
 
-    public async heal(page: Page, originalLocator: string, alternativeLocators?: string[]): Promise<HealingResult> {
+    /**
+     * @param description What the element is (e.g. "Find button"): used to search the page when the broken
+     * locator itself names nothing (an id or a CSS path).
+     */
+    public async heal(page: Page, originalLocator: string, alternativeLocators?: string[], description?: string): Promise<HealingResult> {
         const startTime = Date.now();
 
         // First try the original locator
@@ -177,7 +181,8 @@ export class CSSelfHealingEngine {
                 CSReporter.debug(`Attempting ${strategy.name} healing strategy`);
                 const healedLocator = await strategy.heal(page, originalLocator, {
                     alternativeLocators,
-                    cache: this.elementCache
+                    cache: this.elementCache,
+                    description
                 });
 
                 if (healedLocator) {
@@ -221,8 +226,8 @@ export class CSSelfHealingEngine {
         try {
             const matcher = this.getAccessibilityTreeMatcher();
 
-            // Extract a search descriptor from the original locator
-            const descriptor = this.extractDescriptorFromLocator(originalLocator);
+            // Extract a search descriptor from the original locator, else the element's description
+            const descriptor = this.extractDescriptorFromLocator(originalLocator) ?? this.describe(context?.description);
             if (!descriptor) return null;
 
             // Build an ElementTarget compatible with the matcher
@@ -288,7 +293,7 @@ export class CSSelfHealingEngine {
             const fm = this.getFuzzyMatcher();
 
             // Extract meaningful text from the locator
-            const searchText = this.extractTextFromLocator(originalLocator);
+            const searchText = this.extractDescriptorFromLocator(originalLocator) ?? this.describe(context?.description) ?? this.extractTextFromLocator(originalLocator);
             if (!searchText || searchText.length < 2) return null;
 
             // Collect visible text elements from the page
@@ -398,6 +403,13 @@ export class CSSelfHealingEngine {
      * Extract a human-readable descriptor from a CSS/Playwright locator string.
      * Used by the accessibility tree strategy to search for the element.
      */
+    /** An element description as search text: without the kind of element ("Find button" → "Find"). */
+    private describe(description?: string): string | null {
+        if (!description) return null;
+        const words = description.trim().replace(/\s+(button|link|field|input|box|textbox|text box|dropdown|select|checkbox|radio|icon|label|tab|menu|element)$/i, '').trim();
+        return words.length >= 2 ? words : null;
+    }
+
     private extractDescriptorFromLocator(locator: string): string | null {
         // Extract from text-based selectors: text="Login", :has-text("Login")
         let match = locator.match(/text[=:]?\s*["']([^"']+)["']/i);
@@ -478,7 +490,7 @@ export class CSSelfHealingEngine {
             });
 
             switch (info.type) {
-                case 'id': return `#${info.value}`;
+                case 'id': return /^[A-Za-z_][\w-]*$/.test(info.value) ? `#${info.value}` : `[id="${info.value.replace(/"/g, '\\"')}"]`;
                 case 'aria': return `${info.tag}[aria-label="${info.value}"]`;
                 case 'testid': return `[data-testid="${info.value}"]`;
                 case 'name': return `${info.tag}[name="${info.value}"]`;

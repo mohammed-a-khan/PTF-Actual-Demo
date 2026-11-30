@@ -49,6 +49,8 @@ export { CSRegexValidator } from '../api/validators/CSRegexValidator';
 export { CSCustomValidator } from '../api/validators/CSCustomValidator';
 export { CSResponseTimeValidator } from '../api/validators/CSResponseTimeValidator';
 export { CSJSONPathValidator } from '../api/validators/CSJSONPathValidator';
+export { CSJsonPath } from '../api/utils/CSJsonPath';
+export type { CSJsonPathResult } from '../api/utils/CSJsonPath';
 export { CSXMLValidator } from '../api/validators/CSXMLValidator';
 
 // SOAP Testing
@@ -75,3 +77,7 @@ export { CSPollingEngine, PollingOptions, PollingResult } from '../api/utils/CSP
 
 // Response Comparison
 export { CSResponseComparator, ComparisonOptions, ComparisonResult, Difference } from '../api/utils/CSResponseComparator';
+
+// API mocks (a service answering from a .mock.json definition, with faults)
+export { startMock, mockFromOpenApi, mockProblems } from '../api/mock/CSApiMock';
+export type { MockDefinition, MockRoute, MockFault, MockFaultKind, MockLogEntry, RunningMock } from '../api/mock/CSApiMock';

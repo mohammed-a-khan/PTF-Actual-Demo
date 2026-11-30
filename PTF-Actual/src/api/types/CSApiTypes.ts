@@ -80,6 +80,8 @@ export interface CSResponse<T = any> {
     redirects: string[];
     cookies?: CSCookie[];
     size?: number;
+    /** The body as received (text), also when it is parsed into body (JSON, XML). */
+    rawBody?: string;
 }
 
 export interface CSRequestInfo {
@@ -109,6 +111,10 @@ export type CSAuthType =
     | 'jwt'
     | 'certificate'
     | 'ping'
+    | 'oauth1'
+    | 'edgegrid'
+    | 'asap'
+    | 'negotiate'
     | 'custom';
 
 export interface CSAuthCredentials {
@@ -130,6 +136,13 @@ export interface CSAuthCredentials {
     passphrase?: string;
     hawkId?: string;
     hawkKey?: string;
+    /** OAuth 1.0a. */
+    consumerKey?: string;
+    consumerSecret?: string;
+    tokenSecret?: string;
+    /** Akamai EdgeGrid. */
+    clientToken?: string;
+    accessToken?: string;
     customAuth?: (request: CSRequestOptions) => Promise<CSRequestOptions>;
 }
 

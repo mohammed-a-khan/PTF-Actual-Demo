@@ -56,6 +56,51 @@ async function main(): Promise<void> {
         process.exit(2);
     }
 
+    // ENCRYPTED: values for configuration files (see utils/CSEncryptionUtil).
+    if (sub === 'encrypt') {
+        const { CSEncryptionUtil } = require('../../../utils/CSEncryptionUtil');
+        const rest = argv.slice(1);
+        if (rest.includes('--help') || rest.includes('-h')) {
+            process.stdout.write(`cs-playwright-mcp encrypt [<value> | -] [--key <CS_ENCRYPTION_KEY_NAME>]
+
+Prints the value as ENCRYPTED:... for a configuration file. Without a value (or with -) it is read from
+standard input, so it stays out of the shell's history.
+
+The key: --key names the environment variable (CS_ENCRYPTION_KEY or CS_ENCRYPTION_KEY_<NAME>); without it,
+CS_ENCRYPTION_KEY or the file in CS_ENCRYPTION_KEY_FILE. With no key set, the framework's built-in key is used:
+it ships with the package, so the value is only hidden, not protected. Make a key with: cs-playwright-mcp new-key
+`);
+            process.exit(0);
+        }
+        const ki = rest.indexOf('--key');
+        const keyEnv = ki >= 0 ? rest[ki + 1] : undefined;
+        if (ki >= 0 && !keyEnv) { process.stderr.write('--key needs the name of an environment variable (CS_ENCRYPTION_KEY_<NAME>).\n'); process.exit(2); }
+        const positional = rest.filter((a, i) => !(ki >= 0 && (i === ki || i === ki + 1)));
+        let value = positional[0];
+        if (value === undefined || value === '-') {
+            const chunks: Buffer[] = [];
+            for await (const c of process.stdin) chunks.push(Buffer.from(c as Buffer));
+            value = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+        }
+        if (!value) { process.stderr.write('Nothing to encrypt.\n'); process.exit(2); }
+        let keys: Array<{ source: string; id: string }>;
+        try { keys = CSEncryptionUtil.keys(); } catch (e) { process.stderr.write(`${(e as Error).message}\n`); process.exit(2); }
+        const used = keyEnv ? keys.find((k) => k.source === keyEnv) : keys.find((k) => k.source === 'CS_ENCRYPTION_KEY') ?? keys.find((k) => k.source === 'CS_ENCRYPTION_KEY_FILE');
+        if (keyEnv && !used) { process.stderr.write(`${keyEnv} is not set.\n`); process.exit(2); }
+        const out = CSEncryptionUtil.getInstance().encrypt(value, keyEnv ? { keyEnv } : {});
+        if (!out.startsWith('ENCRYPTED:')) { process.stderr.write('Could not encrypt (see the message above).\n'); process.exit(1); }
+        process.stdout.write(`${out}\n`);
+        process.stderr.write(used ? `(encrypted with ${used.source}, key id ${used.id})\n` : '(encrypted with the built-in key: hidden, not protected. Set CS_ENCRYPTION_KEY to protect values.)\n');
+        process.exit(0);
+    }
+    if (sub === 'new-key') {
+        const { CSEncryptionUtil } = require('../../../utils/CSEncryptionUtil');
+        const key = require('crypto').randomBytes(32).toString('base64url');
+        process.stdout.write(`${key}\n`);
+        process.stderr.write(`(key id ${CSEncryptionUtil.keyId(key)}: keep it as a secret, e.g. a pipeline secret variable CS_ENCRYPTION_KEY, never in the repository)\n`);
+        process.exit(0);
+    }
+
     if (sub === '--help' || sub === '-h') {
         process.stdout.write(`cs-playwright-mcp — Playwright QA MCP server.
 
@@ -63,6 +108,8 @@ Usage:
   cs-playwright-mcp                                 Start the stdio MCP server (default).
   cs-playwright-mcp init-agents [options]           Scaffold consumer project (.github + .vscode).
   cs-playwright-mcp report-spec init [options]      Generate a starter SimpleReportSpec from a PDF.
+  cs-playwright-mcp encrypt [<value> | -] [--key K]  Encrypt a value for a config file (ENCRYPTED:...).
+  cs-playwright-mcp new-key                         Make a key for CS_ENCRYPTION_KEY.
   cs-playwright-mcp --help                          This message.
 
 Run '<subcommand> --help' for subcommand options.

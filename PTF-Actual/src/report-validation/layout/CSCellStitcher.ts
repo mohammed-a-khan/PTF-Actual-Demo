@@ -89,21 +89,9 @@ export function stitchMultiLineCells(rows: TableRow[], opts: CellStitcherOptions
     }));
     const absorbed = new Array<boolean>(rows.length).fill(false);
 
-    // Columns that carry data somewhere in this table. Spacer bands are empty on every row,
-    // so without this every row would look "incomplete".
-    const dataColumns: number[] = [];
-    const width = Math.max(...rows.map((r) => r.cells.length), 0);
-    for (let ci = 0; ci < width; ci++) {
-        if (rows.some((r, i) => anchor[i] && r.cells[ci] !== null && (r.cells[ci] as string).trim().length > 0)) {
-            dataColumns.push(ci);
-        }
-    }
-
     for (let i = 0; i < working.length; i++) {
         if (!continuation[i]) continue;
-        // Anchor choice reads the ORIGINAL rows: `working` mutates as merges land, and a row
-        // that just absorbed a fragment would otherwise stop looking like it needed one.
-        const target = pickAnchorIndex(rows, anchor, i, maxGap, dataColumns);
+        const target = pickAnchorIndex(working, anchor, i, maxGap);
         if (target === null) continue; // Orphan wrap — keep it as its own row rather than lose the text.
         mergeContinuationInto(working[target], working[i]);
         absorbed[i] = true;
@@ -135,7 +123,6 @@ function pickAnchorIndex(
     anchor: boolean[],
     index: number,
     maxGap: number,
-    dataColumns: number[],
 ): number | null {
     let prev: number | null = null;
     for (let j = index - 1; j >= 0; j--) {
@@ -146,31 +133,25 @@ function pickAnchorIndex(
         if (anchor[j]) { next = j; break; }
     }
 
-    const gapOf = (j: number): number => Math.abs(rows[j].y - rows[index].y);
-    const within = [prev, next].filter((j): j is number => j !== null && gapOf(j) <= maxGap);
-    if (within.length === 0) return null;
+    const gapPrev = prev === null ? Infinity : Math.abs(rows[prev].y - rows[index].y);
+    const gapNext = next === null ? Infinity : Math.abs(rows[next].y - rows[index].y);
+    const prevOk = gapPrev <= maxGap;
+    const nextOk = gapNext <= maxGap;
 
-    const nearest = (pool: number[]): number =>
-        pool.reduce((best, j) => {
-            const d = gapOf(j) - gapOf(best);
-            if (d < 0) return j;
-            if (d > 0) return best;
-            return best < index ? best : j; // equidistant: backward, as before
-        });
+    if (!prevOk && !nextOk) return null;
+    if (prevOk && !nextOk) return prev;
+    if (nextOk && !prevOk) return next;
+    if (gapPrev < gapNext) return prev;
+    if (gapNext < gapPrev) return next;
 
-    // A row with every data column already filled is not waiting for a continuation. Some
-    // layouts print a long name as "first half / numbers / second half", so the fragment
-    // above a complete row belongs to the incomplete row BELOW it, not to the complete one.
-    const incomplete = within.filter((j) => dataColumns.some((ci) => isCellEmpty(rows[j], ci)));
-    const pool = incomplete.length > 0 ? incomplete : within;
-
-    // Within that, prefer a row missing the continuation's own column.
+    // Equidistant — fall back to the column-emptiness signal, then to backward.
     const column = filledColumnIndex(rows[index]);
     if (column !== null) {
-        const missing = pool.filter((j) => isCellEmpty(rows[j], column));
-        if (missing.length > 0) return nearest(missing);
+        const prevEmpty = isCellEmpty(rows[prev as number], column);
+        const nextEmpty = isCellEmpty(rows[next as number], column);
+        if (nextEmpty && !prevEmpty) return next;
     }
-    return nearest(pool);
+    return prev;
 }
 
 /** Index of the first cell with content, or null when the row is empty. */
@@ -320,36 +301,13 @@ export function shouldMergeAcrossPages(
     next: { title: string; bands: ColumnBand[] },
     bandTolerance = 5,
 ): boolean {
-    const decision = shouldMergeAcrossPagesEx(prev, next, bandTolerance);
-    return decision.merge && !decision.requiresRealign;
-}
-
-export interface CrossPageMergeDecision {
-    merge: boolean;
-    requiresRealign: boolean;
-    reason?: string;
-}
-
-export function shouldMergeAcrossPagesEx(
-    prev: { title: string; bands: ColumnBand[] },
-    next: { title: string; bands: ColumnBand[] },
-    bandTolerance = 5,
-): CrossPageMergeDecision {
-    if (prev.title.toLowerCase().trim() !== next.title.toLowerCase().trim()) {
-        return { merge: false, requiresRealign: false, reason: 'title-mismatch' };
-    }
-    if (prev.bands.length !== next.bands.length) {
-        return { merge: true, requiresRealign: true, reason: 'column-count-mismatch' };
-    }
+    if (prev.title.toLowerCase().trim() !== next.title.toLowerCase().trim()) return false;
+    if (prev.bands.length !== next.bands.length) return false;
     for (let i = 0; i < prev.bands.length; i++) {
-        if (Math.abs(prev.bands[i].start - next.bands[i].start) > bandTolerance) {
-            return { merge: true, requiresRealign: true, reason: 'band-drift-start' };
-        }
-        if (Math.abs(prev.bands[i].end - next.bands[i].end) > bandTolerance) {
-            return { merge: true, requiresRealign: true, reason: 'band-drift-end' };
-        }
+        if (Math.abs(prev.bands[i].start - next.bands[i].start) > bandTolerance) return false;
+        if (Math.abs(prev.bands[i].end - next.bands[i].end) > bandTolerance) return false;
     }
-    return { merge: true, requiresRealign: false };
+    return true;
 }
 
 /**

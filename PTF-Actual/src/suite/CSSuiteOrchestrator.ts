@@ -561,19 +561,19 @@ export class CSSuiteOrchestrator {
                     detached: true,
                     stdio: 'ignore',
                     shell: true
-                }).unref();
+                }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             } else if (process.platform === 'darwin') {
                 // macOS: use 'open' command
                 spawn('open', [normalizedPath], {
                     detached: true,
                     stdio: 'ignore'
-                }).unref();
+                }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             } else {
                 // Linux: use 'xdg-open' command
                 spawn('xdg-open', [normalizedPath], {
                     detached: true,
                     stdio: 'ignore'
-                }).unref();
+                }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             }
         } catch (error: any) {
             console.log(`Note: Could not auto-open report. Open manually: ${reportPath}`);

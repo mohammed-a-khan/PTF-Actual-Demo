@@ -11,6 +11,7 @@ import { CSBDDStepDef } from '../../bdd/CSStepRegistry';
 import { CSApiContextManager } from '../../api/context/CSApiContextManager';
 import { CSBDDContext } from '../../bdd/CSBDDContext';
 import { CSRecordMatcher, DatasetMatchResult } from '../../api/comparison/CSRecordMatcher';
+import { CSJsonPath } from '../../api/utils/CSJsonPath';
 import { CSReporter } from '../../reporter/CSReporter';
 
 export class CSAPIDataComparisonSteps {
@@ -94,6 +95,12 @@ export class CSAPIDataComparisonSteps {
                     `Data validation failed: ${matchResult.matchedCount}/${capturedData.length} records matched`
                 );
             }
+            // The values of the matched records (the fields both have)
+            const differences = this.recordMatcher.fieldDifferences(matchResult, capturedData, responseData, undefined,
+                (r, i) => (keyFields?.length ? keyFields.map((k) => `${k} ${JSON.stringify(r[k])}`).join(', ') : `record ${i + 1}`));
+            if (differences.length) {
+                throw new Error(`Data validation failed: ${differences.length} difference(s):\n  ${differences.join('\n  ')}`);
+            }
 
             CSReporter.pass(
                 `All ${matchResult.matchedCount} ${dataType} records matched successfully!`
@@ -139,7 +146,10 @@ export class CSAPIDataComparisonSteps {
             }
 
             // Extract response data
-            const responseData = lastResponse.body[responseField];
+            // A field of the body, or a JSON path ($.orders[*], filters)
+            const body = typeof lastResponse.body === 'string' ? (() => { try { return JSON.parse(lastResponse.body as string); } catch { return lastResponse.body; } })() : lastResponse.body;
+            const found = CSJsonPath.query(body, responseField.trim().startsWith('$') ? responseField : `$.${responseField}`);
+            const responseData = found.multi ? (found.values.length ? found.values : undefined) : found.values[0];
 
             if (!responseData) {
                 throw new Error(`Response does not contain field: ${responseField}`);
@@ -168,6 +178,12 @@ export class CSAPIDataComparisonSteps {
                 throw new Error(
                     `Database validation failed: ${matchResult.matchedCount}/${dbData.length} records matched`
                 );
+            }
+            // The values of the matched records (the fields both have)
+            const differences = this.recordMatcher.fieldDifferences(matchResult, dbData, responseArray, undefined,
+                (r, i) => (keyFields?.length ? keyFields.map((k) => `${k} ${JSON.stringify(r[k])}`).join(', ') : `record ${i + 1}`));
+            if (differences.length) {
+                throw new Error(`Data validation failed: ${differences.length} difference(s):\n  ${differences.join('\n  ')}`);
             }
 
             CSReporter.pass(
@@ -243,6 +259,12 @@ export class CSAPIDataComparisonSteps {
                 throw new Error(
                     `UI data validation failed: ${matchResult.matchedCount}/${uiData.length} records matched`
                 );
+            }
+            // The values of the matched records (the fields both have)
+            const differences = this.recordMatcher.fieldDifferences(matchResult, uiData, responseData, undefined,
+                (r, i) => (keyFields?.length ? keyFields.map((k) => `${k} ${JSON.stringify(r[k])}`).join(', ') : `record ${i + 1}`));
+            if (differences.length) {
+                throw new Error(`Data validation failed: ${differences.length} difference(s):\n  ${differences.join('\n  ')}`);
             }
 
             CSReporter.pass(
@@ -329,6 +351,12 @@ export class CSAPIDataComparisonSteps {
                 throw new Error(
                     `Dataset comparison failed: ${matchResult.matchedCount}/${expectedData.length} records matched`
                 );
+            }
+            // The values of the matched records (the fields both have)
+            const differences = this.recordMatcher.fieldDifferences(matchResult, expectedData, actualData, undefined,
+                (r, i) => (keyFields?.length ? keyFields.map((k) => `${k} ${JSON.stringify(r[k])}`).join(', ') : `record ${i + 1}`));
+            if (differences.length) {
+                throw new Error(`Data validation failed: ${differences.length} difference(s):\n  ${differences.join('\n  ')}`);
             }
 
             CSReporter.pass(

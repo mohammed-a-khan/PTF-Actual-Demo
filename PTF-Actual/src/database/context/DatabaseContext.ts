@@ -42,6 +42,11 @@ export class DatabaseContext {
         CSReporter.info(`Active database connection set to: ${name} (${connection.type})`);
     }
 
+    /** The name of the active connection (the alias "user connects to … database" opened), or '' when none. */
+    getActiveConnectionName(): string {
+        return this.activeConnectionName;
+    }
+
     getActiveAdapter(): CSDatabaseAdapter {
         if (!this.activeAdapter) {
             throw new Error('No active database connection. Use "user connects to database" step first.');

@@ -92,9 +92,7 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
     const topStripRatio = opts.topStripRatio ?? 0.15;
     const bottomStripRatio = opts.bottomStripRatio ?? 0.1;
     const yTol = opts.yTolerance ?? 3;
-    const baseXTol = opts.xTolerance ?? 5;
-    const medianPageWidth = medianOf(pages.map((p) => p.width || 0));
-    const xTol = Math.max(baseXTol, Math.round(medianPageWidth * 0.02));
+    const xTol = opts.xTolerance ?? 5;
     const protectedPatterns = opts.protectedPatterns ?? [];
 
     // For each page, split items into "top strip" (candidate header), "bottom strip"
@@ -123,19 +121,8 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
     // appears. Similarity = (x, y) within tolerance AND text either exact-match OR the
     // "shape" matches after digits normalised (so "Page 5" ~ "Page 6").
     const totalPages = pages.length;
-    // Chrome is defined by repetition, so it takes two pages to establish any. At a floor of one
-    // a single page has every top-strip item "repeating on every page it appears on", and a
-    // report whose summary block starts high on the page loses its opening rows to the header.
-    // Analysing one page alone is ordinary — a caller checking a summary page does exactly that.
-    // For real multi-page documents the ceil term already dominates, so nothing else moves.
-    const minRepeats = Math.max(2, Math.ceil(totalPages * repeatThreshold));
+    const minRepeats = Math.max(1, Math.ceil(totalPages * repeatThreshold));
 
-    // Per-page median body font size — used by the auto-protect heuristic to decide if a
-    // top-strip item is likely a section title (larger than surrounding body text) vs.
-    // a running page header/date/report name.
-    const bodyMedianFontSize: number[] = strips.map((s) => medianFontSize(s.body));
-
-    const autoProtectedByPage: Array<Set<TextItem>> = strips.map(() => new Set<TextItem>());
     const chromeHeader: TextItem[][] = strips.map(() => []);
     const chromeFooter: TextItem[][] = strips.map(() => []);
 
@@ -146,14 +133,11 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
             new Map();
         for (let p = 0; p < strips.length; p++) {
             const items = strips[p][region];
-            const patternProtected = protectedItemsOn(items, protectedPatterns, yTol);
-            autoProtectedByPage[p] = autoProtectedItemsOn(items, yTol, bodyMedianFontSize[p]);
+            const protectedItems = protectedItemsOn(items, protectedPatterns, yTol);
             for (const item of items) {
-                // Pattern-protected items never enter the index: a spec matcher naming this
-                // text is an explicit instruction and outranks every heuristic. AUTO-protected
-                // items DO enter it — their repeat count is what tells a section title apart
-                // from a running header, and skipping them here throws that signal away.
-                if (patternProtected.has(item)) continue;
+                // A protected item never enters the signature index, so it can never reach
+                // the repeat threshold and can never be removed from the body.
+                if (protectedItems.has(item)) continue;
                 const sig = itemSignature(item, xTol, yTol);
                 let entry = signatures.get(sig);
                 if (!entry) {
@@ -167,18 +151,6 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
         // Items whose signature appears on ≥ minRepeats pages = chrome.
         for (const entry of signatures.values()) {
             if (entry.pages.size < minRepeats) continue;
-            // A title-shaped line that repeats on only SOME pages is a section title spanning
-            // those pages. One that repeats on EVERY page is the running header — a report
-            // name or as-of date is title-shaped and larger than body text too, so shape and
-            // font alone cannot separate them, and exempting both leaks the page header into
-            // the body of every page. "Every page" only means anything with enough pages to
-            // repeat across; below that a lone title-shaped line is evidence of nothing.
-            const allAutoProtected =
-                entry.items.length > 0 &&
-                entry.items.every(({ page, item }) => autoProtectedByPage[page]?.has(item));
-            if (allAutoProtected && (totalPages < MIN_PAGES_FOR_RUNNING_HEADER || entry.pages.size < totalPages)) {
-                continue;
-            }
             for (const { page, item } of entry.items) {
                 if (region === 'top') chromeHeader[page].push(item);
                 else chromeFooter[page].push(item);
@@ -200,10 +172,9 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
     const deepFooterTextPages = new Map<string, Set<number>>();
     for (let p = 0; p < strips.length; p++) {
         const deepFooterCutoff = pages[p].height * DEEP_FOOTER_FRACTION;
-        const patternProtected = protectedItemsOn(strips[p].bottom, protectedPatterns, yTol);
-        const autoProtected = autoProtectedItemsOn(strips[p].bottom, yTol, bodyMedianFontSize[p]);
+        const protectedItems = protectedItemsOn(strips[p].bottom, protectedPatterns, yTol);
         for (const item of strips[p].bottom) {
-            if (item.y > deepFooterCutoff || patternProtected.has(item) || autoProtected.has(item)) continue;
+            if (item.y > deepFooterCutoff || protectedItems.has(item)) continue;
             const text = item.str.trim();
             // Letters only: a bare page number differs on every page and would never repeat.
             if (text.length === 0 || !/[A-Za-z]/.test(text)) continue;
@@ -260,81 +231,6 @@ export function segmentPages(pages: PageContent[], opts: PageSegmenterOptions = 
  */
 /** Fraction of page height, measured from the bottom, that is unambiguously footer chrome. */
 const DEEP_FOOTER_FRACTION = 0.05;
-
-/** Below this page count, "appears on every page" carries no evidence either way. */
-const MIN_PAGES_FOR_RUNNING_HEADER = 3;
-
-/**
- * Auto-protect: items that look like a section title even without a caller-supplied
- * regex. This lets zero-config callers (PDF-vs-PDF pair reconciler) survive on reports
- * that print the same section title on every page as a running header — a title
- * repeats identically at the same position and passes every chrome test, then gets
- * silently deleted before section detection sees it.
- *
- * A cluster of same-baseline items looks like a section title when the joined text:
- *   - is 4-80 chars long (page numbers are shorter, legal footer text longer),
- *   - is NOT a page-number pattern ("Page N of M", bare number, "- N -"),
- *   - AND at least one of:
- *       - dominant font in the cluster is bold, or
- *       - font size >= 1.2× median body font size on the page.
- *
- * Being at least 1 of the two font signals is enough — many Crystal templates put the
- * running section title in normal-weight but at a font 1-2 pt larger than the tabular
- * body, and many SSRS templates use bold-but-same-size for the running title.
- */
-function autoProtectedItemsOn(items: TextItem[], yTol: number, bodyMedianFontSize: number): Set<TextItem> {
-    const out = new Set<TextItem>();
-    if (items.length === 0) return out;
-    const byLine = new Map<number, TextItem[]>();
-    for (const item of items) {
-        const bucket = Math.round(item.y / yTol);
-        const line = byLine.get(bucket);
-        if (line) line.push(item);
-        else byLine.set(bucket, [item]);
-    }
-    const largeFontThreshold = bodyMedianFontSize > 0 ? bodyMedianFontSize * 1.2 : 0;
-    for (const line of byLine.values()) {
-        const sorted = [...line].sort((a, b) => a.x - b.x);
-        const joined = sorted.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
-        if (!looksLikeSectionTitle(joined)) continue;
-        const dominantFontSize = median(sorted.map((i) => i.fontSize).filter((s) => s > 0));
-        const anyBold = sorted.some((i) => /bold|black|heavy|semibold|demibold/i.test(i.fontName));
-        const largeFont = largeFontThreshold > 0 && dominantFontSize >= largeFontThreshold;
-        if (anyBold || largeFont) {
-            for (const item of sorted) out.add(item);
-        }
-    }
-    return out;
-}
-
-function looksLikeSectionTitle(text: string): boolean {
-    if (text.length < 4 || text.length > 80) return false;
-    // Reject common page-number / footer patterns.
-    if (/^page\s+\d+(\s+of\s+\d+)?$/i.test(text)) return false;
-    if (/^\d+$/.test(text)) return false;
-    if (/^-\s*\d+\s*-$/.test(text)) return false;
-    if (/^\d+\s*\/\s*\d+$/.test(text)) return false;
-    // Must contain at least one letter.
-    if (!/[A-Za-z]/.test(text)) return false;
-    return true;
-}
-
-function medianFontSize(items: TextItem[]): number {
-    const sizes = items.map((i) => i.fontSize).filter((s) => s > 0);
-    return median(sizes);
-}
-
-function median(values: number[]): number {
-    if (values.length === 0) return 0;
-    const sorted = [...values].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-
-function medianOf(values: number[]): number {
-    const filtered = values.filter((v) => Number.isFinite(v) && v > 0);
-    return median(filtered);
-}
 
 function protectedItemsOn(items: TextItem[], patterns: RegExp[], yTol: number): Set<TextItem> {
     const out = new Set<TextItem>();

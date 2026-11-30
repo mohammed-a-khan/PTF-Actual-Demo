@@ -12,6 +12,8 @@ export interface StepDefinitionOptions {
     order?: number;
     description?: string;
     stepClass?: any;
+    /** The file the step is defined in (absolute), for test impact analysis. */
+    file?: string;
 }
 
 export interface StepDefinition {

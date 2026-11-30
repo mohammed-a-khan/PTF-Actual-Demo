@@ -235,7 +235,8 @@ export class CSSpecPageInjector {
                 // Register ts-node if loading TypeScript files
                 if (pageInfo.filePath.endsWith('.ts') && !tsNodeRegistered) {
                     try {
-                        require('ts-node/register');
+                        // Once per process (a second registration breaks line numbers)
+                        if (!require('../utils/CSTsNode').registerTsNodeOnce()) throw new Error('ts-node is not installed');
                         tsNodeRegistered = true;
                         CSReporter.debug('[PageInjector] ts-node registered for TypeScript files');
                     } catch (e) {

@@ -97,6 +97,10 @@ async function main() {
     try {
         // Parse command line arguments
         const args = minimist(process.argv.slice(2));
+        // --ado=false / --no-ado: no Azure DevOps reporting for this run (parallel workers inherit it).
+        if (args.ado !== undefined && args.ado !== '') {
+            process.env.ADO_INTEGRATION_ENABLED = /^(true|1|yes|on)$/i.test(String(args.ado)) ? 'true' : 'false';
+        }
 
         // Handle help and version flags without loading modules
         if (args.help || args.h) {
@@ -109,6 +113,10 @@ BDD Format (Feature files):
   --project <name>      Project name (required)
   --features <path>     Path to feature files (glob pattern)
   --tags <tags>         Tags to filter scenarios
+  --scenarios <names>   Run only these scenarios (exact names, comma-separated)
+  --exclude-tags <tags> Leave out scenarios with any of these tags (e.g. @quarantine; also EXCLUDE_TAGS)
+  --debug-steps         Pause before each step until Enter (n: next, c: continue, s: stop); also DEBUG_STEPS
+  --pause-on-failure    Pause when a step fails, the browser still open; also PAUSE_ON_FAILURE
   --modules <list>      Explicit module specification (api, database, ui, soap)
 
 Spec Format (describe/it tests):
@@ -125,20 +133,9 @@ Common Options:
   --headed              Run browser with visible UI
   --browser <type>      Browser type (chromium, firefox, webkit)
   --retries <n>         Retry failed tests
+  --ado=false           No Azure DevOps reporting for this run (--ado=true turns it on)
   --timeout <ms>        Test timeout in milliseconds
   --debug               Enable debug mode
-
-Rerun Options:
-  --rerun-failed              Re-execute only the failed scenarios from the most recent report.
-                              Aliases: --last-failed, --execute-failures-only.
-                              Composes (INTERSECTS) with --features / --tags / --test / --grep.
-  --rerun-failed-count <n>    Union failures across the last N reports (default 1).
-                              Useful to catch flakes.
-  --rerun-failed-from <path>  Point to a specific report dir or report-data.json.
-  --report-base <path>        Override the reports directory (default: reports/).
-  --strict-context            Refuse to rerun if the last report's project/env
-                              does not match the current --project/--env.
-  --dry-run                   With --rerun-failed: print what would run, do not execute.
   --lazy-steps          Enable lazy step loading (30-60x faster startup)
 
 Multi-Project Suite Mode:
@@ -352,8 +349,8 @@ async function execute(mode: string) {
                 cliOptions: suiteCliOptions
             });
 
-            // Exit with appropriate code
-            if (suiteResult.status === 'failed') {
+            // Exit with appropriate code: 1 unless every executed project passed ('partial' is a failure too)
+            if (suiteResult.status !== 'passed') {
                 process.exit(1);
             }
             break;
@@ -369,61 +366,6 @@ async function execute(mode: string) {
             if (shouldLog('DEBUG')) console.log('[DEBUG] args.features:', args.features);
             if (shouldLog('DEBUG')) console.log('[DEBUG] args.feature:', args.feature);
             if (shouldLog('DEBUG')) console.log('[DEBUG] args.f:', args.f);
-
-            // --- --rerun-failed / --last-failed / --execute-failures-only ---
-            const rerunFlag =
-                args['rerun-failed'] !== undefined ? args['rerun-failed'] :
-                args['rerunFailed'] !== undefined ? args['rerunFailed'] :
-                args['last-failed'] !== undefined ? args['last-failed'] :
-                args['lastFailed'] !== undefined ? args['lastFailed'] :
-                args['execute-failures-only'] !== undefined ? args['execute-failures-only'] :
-                args['executeFailuresOnly'] !== undefined ? args['executeFailuresOnly'] :
-                undefined;
-            if (rerunFlag !== undefined && rerunFlag !== false && rerunFlag !== 'false') {
-                const { selectFailures, formatOutcome } = await import('./cli/CSFailureSelector');
-                const rerunCount = Number(args['rerun-failed-count'] || args['rerunFailedCount'] || args['last-failed-count'] || 1) || 1;
-                const reportFrom = args['rerun-failed-from'] || args['rerunFailedFrom'] || args['last-failed-from'] || undefined;
-                const reportsBase = args['report-base'] || args['reportBase'] || undefined;
-                const strictContext = !!(args['strict-context'] || args['strictContext']);
-                const dryRun = !!(args['dry-run'] || args['dryRun']);
-                const toArr = (v: unknown) => v == null || v === '' ? undefined : String(v).split(',').map((s) => s.trim()).filter(Boolean);
-                const filters = {
-                    features: toArr(args.features || args.feature || args.f),
-                    tags: toArr(args.tags || args.t),
-                    testNames: toArr(args.test),
-                    grep: args.grep ? String(args.grep) : undefined,
-                };
-                const outcome = selectFailures({
-                    workspaceRoot: process.cwd(),
-                    count: rerunCount,
-                    reportFrom,
-                    reportsBase,
-                    filters,
-                    context: {
-                        currentProject: args.project ? String(args.project) : undefined,
-                        currentEnvironment: args.env ? String(args.env) : (args.environment ? String(args.environment) : undefined),
-                        strictContext,
-                    },
-                });
-                console.log(formatOutcome(outcome));
-                if (outcome.kind === 'no-report' || outcome.kind === 'parse-error' || outcome.kind === 'context-mismatch') {
-                    process.exit(2);
-                }
-                if (outcome.kind === 'no-failures' || outcome.kind === 'no-matches') {
-                    process.exit(0);
-                }
-                if (dryRun) {
-                    console.log('[rerun-failed] --dry-run set — not executing.');
-                    process.exit(0);
-                }
-                // Overwrite args so the downstream option-mapping picks the effective filter.
-                args.features = outcome.filterArgs.features.join(',');
-                args.test = outcome.filterArgs.testNames.join(',');
-                // Clear --tags / --grep so we do not double-filter (selector already intersected).
-                if (args.tags) delete args.tags;
-                if (args.t) delete args.t;
-                if (args.grep) delete args.grep;
-            }
 
             // Pass CLI options to the runner
             const options: any = {};
@@ -452,23 +394,29 @@ async function execute(mode: string) {
                 config.set('TAGS', tags);
             }
             
-            // Handle scenario (single-name substring filter — legacy)
+            // Debug run: pause before each step / when a step fails, waiting for Enter (see CSDebugController)
+            for (const [arg, key] of [['debug-steps', 'DEBUG_STEPS'], ['pause-on-failure', 'PAUSE_ON_FAILURE']] as const) {
+                if (args[arg] !== undefined) config.set(key, String(args[arg] === true || args[arg] === 'true'));
+            }
+
+            // Scenarios left out by tag (any of them): --exclude-tags=@quarantine,@wip (also EXCLUDE_TAGS in config)
+            if (args['exclude-tags'] || args.excludeTags) {
+                const excludeTags = String(args['exclude-tags'] || args.excludeTags);
+                options.excludeTags = excludeTags;
+                config.set('EXCLUDE_TAGS', excludeTags);
+            }
+
+            // Handle scenario
             if (args.scenario || args.s) {
                 const scenario = args.scenario || args.s;
                 options.scenario = scenario;
                 config.set('SCENARIO', scenario);
             }
 
-            // Handle scenario allow-list (multi-name exact filter). Populated
-            // by --rerun-failed, and also usable directly via --scenarios= or
-            // --test= (comma-separated list of scenario names).
-            const scenarioList = args.scenarios || args.scenarioNames || args.test;
-            if (scenarioList) {
-                const names = String(scenarioList).split(',').map((s) => s.trim()).filter(Boolean);
-                if (names.length > 0) {
-                    options.scenarioNames = names;
-                    if (shouldLog('DEBUG')) console.log('[DEBUG] Setting options.scenarioNames (' + names.length + ' scenarios):', names);
-                }
+            // Chosen scenarios by exact name (comma-separated)
+            if (args.scenarios) {
+                const names = String(args.scenarios).split(',').map((x: string) => x.trim()).filter(Boolean);
+                if (names.length) { options.scenarios = names; config.set('SCENARIOS', names.join(',')); }
             }
             
             // Handle headless mode
@@ -546,6 +494,8 @@ async function execute(mode: string) {
             if (args.retry !== undefined) {
                 options.retry = args.retry;
                 config.set('RETRY_COUNT', String(args.retry));
+                // Parallel workers read their configuration again: they get --retry through the environment
+                process.env.RETRY_COUNT = String(args.retry);
             }
 
             // Handle environment
@@ -565,6 +515,11 @@ async function execute(mode: string) {
             if (shouldLog('DEBUG')) console.log('[DEBUG] Final options being passed to runner.run():', JSON.stringify(options, null, 2));
 
             await runner.run(options);
+            // A failed scenario (its final attempt, after retries) fails the run: exit code 1, as test
+            // runners do, so a pipeline step or script sees it. Reports are written before this.
+            if (runner.hasFailures()) {
+                process.exit(1);
+            }
             break;
             
         case 'api':

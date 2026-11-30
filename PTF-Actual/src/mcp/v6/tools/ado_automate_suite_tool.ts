@@ -208,6 +208,7 @@ registerPrimitive<Input, Output>({
                     try {
                         const res = await runAutomateManual(ctx, {
                             testCaseId: t.id,
+                            markAutomated: false,
                             outputRoot: input.outputRoot,
                             slug: input.slug,
                             baseUrl: input.baseUrl,

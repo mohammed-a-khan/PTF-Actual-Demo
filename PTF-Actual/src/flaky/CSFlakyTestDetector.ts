@@ -32,6 +32,8 @@ export class CSFlakyTestDetector {
     private dirty: boolean = false;
     private saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     private saving: boolean = false;
+    /** Set by cleanup(): the next save replaces the file instead of merging with it. */
+    private replaceOnSave: boolean = false;
 
     // ---------- Config defaults ----------
     private readonly DATA_STORE_VERSION = 1;
@@ -134,14 +136,44 @@ export class CSFlakyTestDetector {
             if (!fs.existsSync(dataDir)) {
                 fs.mkdirSync(dataDir, { recursive: true });
             }
+            // Parallel workers (and other runs) write the same file: merge with what is on disk now, so
+            // no one's results are lost (before, the last writer replaced the others').
+            if (!this.replaceOnSave) this.mergeFromDisk(this.dataStore);
+            this.replaceOnSave = false;
             this.dataStore.lastUpdated = new Date().toISOString();
-            fs.writeFileSync(this.dataFilePath, JSON.stringify(this.dataStore, null, 2), 'utf-8');
+            // Written to a temporary file, then renamed: a reader never sees half a file.
+            const tmp = `${this.dataFilePath}.${process.pid}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(this.dataStore, null, 2), 'utf-8');
+            fs.renameSync(tmp, this.dataFilePath);
             this.dirty = false;
             CSReporter.debug('[FlakyDetector] Data store saved to disk');
         } catch (err) {
             CSReporter.warn(`[FlakyDetector] Failed to save data store: ${(err as Error).message}`);
         } finally {
             this.saving = false;
+        }
+    }
+
+    /** Add the results on disk that this process does not have (written by other processes meanwhile). */
+    private mergeFromDisk(store: FlakyDataStore): void {
+        let disk: FlakyDataStore;
+        try { disk = JSON.parse(fs.readFileSync(this.dataFilePath, 'utf-8')) as FlakyDataStore; } catch { return; }
+        if (!disk || typeof disk.tests !== 'object') return;
+        const maxHistory = this.getMaxHistory();
+        const key = (r: FlakyTestResult) => `${r.timestamp}|${r.status}|${r.duration}`;
+        for (const [testId, theirs] of Object.entries(disk.tests)) {
+            const mine = store.tests[testId];
+            if (!mine) { store.tests[testId] = theirs; continue; }
+            const seen = new Set(mine.results.map(key));
+            const added = (theirs.results || []).filter((r) => !seen.has(key(r)));
+            if (!added.length) continue;
+            mine.results = [...mine.results, ...added].sort((a, b) => a.timestamp.localeCompare(b.timestamp)).slice(-maxHistory);
+            mine.totalRuns = mine.results.length;
+            mine.passCount = mine.results.filter(r => r.status === 'passed').length;
+            mine.failCount = mine.results.filter(r => r.status === 'failed').length;
+            mine.skipCount = mine.results.filter(r => r.status === 'skipped').length;
+            mine.flakinessScore = this.computeScore(mine);
+            if (theirs.lastUpdated > mine.lastUpdated) mine.lastUpdated = theirs.lastUpdated;
         }
     }
 
@@ -321,15 +353,19 @@ export class CSFlakyTestDetector {
      * Return tests that should be quarantined (score above quarantine threshold).
      */
     public getQuarantinedTests(): Array<{ testId: string; record: FlakyTestRecord }> {
-        return this.getFlakyTests(this.getQuarantineThreshold());
+        // Flaky means it both passes and fails: a test that only fails is broken, not flaky, and is never
+        // quarantined (skipping it would hide a real failure).
+        return this.getFlakyTests(this.getQuarantineThreshold()).filter(({ record }) => record.passCount > 0 && record.failCount > 0);
     }
 
     /**
      * Check if a specific test is quarantined.
      */
     public isQuarantined(testId: string): boolean {
-        const score = this.getFlakinessScore(testId);
-        return score > this.getQuarantineThreshold();
+        const record = this.ensureDataStore().tests[testId];
+        // Only flaky tests (passes and failures); a test that only fails is a real failure and keeps running.
+        if (!record || record.passCount === 0 || record.failCount === 0) return false;
+        return this.getFlakinessScore(testId) > this.getQuarantineThreshold();
     }
 
     /**
@@ -405,6 +441,7 @@ export class CSFlakyTestDetector {
 
         if (removedTests > 0 || trimmedResults > 0) {
             this.dirty = true;
+            this.replaceOnSave = true;
             this.debounceSave();
             CSReporter.info(`[FlakyDetector] Cleanup: removed ${removedTests} tests, trimmed ${trimmedResults} results`);
         }

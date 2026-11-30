@@ -30,6 +30,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { loadPdfLibrary } from '../CSPdfDocumentProvider';
 
 export interface VisualRegressionRule {
     /** Directory of golden PNGs to diff against. */
@@ -86,7 +87,7 @@ export async function validateVisualRegression(
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pdfjs: any = await new Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')();
+    const pdfjs: any = await loadPdfLibrary({ render: true });
     const data = new Uint8Array(fs.readFileSync(pdfPath));
     const doc = await pdfjs.getDocument({ data, verbosity: 0 }).promise;
 

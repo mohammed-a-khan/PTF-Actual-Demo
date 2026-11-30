@@ -22,6 +22,11 @@ export interface CSElementOptions {
     xpath?: string;
     id?: string;
     text?: string;
+    /**
+     * ARIA role, optionally with the accessible name and states in Playwright's role selector syntax:
+     * 'button', 'button[name="Pay"]' (contains, any case), 'button[name="Pay"s]' (exact),
+     * 'heading[name=/^Orders/][level=2]', 'checkbox[name="I agree"][checked]'. Also as 'role:…' in alternativeLocators.
+     */
     role?: string;
     testId?: string;
     label?: string;
@@ -182,7 +187,9 @@ export function CSGetElement(options: CSElementOptions) {
                 if (!this._elements[actualPropertyKey]) {
                     // Process the options to build the element
                     const elementOptions: any = {
-                        description: options.description || actualPropertyKey
+                        description: options.description || actualPropertyKey,
+                        // Where the element is declared (reported with a healed locator, to update the page object)
+                        source: { pageClass: target?.constructor?.name, property: actualPropertyKey }
                     };
                     
                     // Map the decorator options to CSWebElement options
@@ -202,8 +209,13 @@ export function CSGetElement(options: CSElementOptions) {
                     // Advanced options
                     if (options.waitForVisible !== undefined) elementOptions.waitForVisible = options.waitForVisible;
                     if (options.waitForEnabled !== undefined) elementOptions.waitForEnabled = options.waitForEnabled;
+                    if (options.waitForClickable !== undefined) elementOptions.waitForClickable = options.waitForClickable;
+                    if (options.waitForStable !== undefined) elementOptions.waitForStable = options.waitForStable;
                     if (options.timeout !== undefined) elementOptions.timeout = options.timeout;
                     if (options.index !== undefined) elementOptions.index = options.index;
+                    if (options.nth !== undefined) elementOptions.nth = options.nth;
+                    if (options.first !== undefined) elementOptions.first = options.first;
+                    if (options.last !== undefined) elementOptions.last = options.last;
                     if (options.parent) elementOptions.parent = options.parent;
                     if (options.child) elementOptions.child = options.child;
                     if (options.selfHeal !== undefined) elementOptions.selfHeal = options.selfHeal;

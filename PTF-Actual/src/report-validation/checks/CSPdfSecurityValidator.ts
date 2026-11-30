@@ -19,6 +19,7 @@
  */
 
 import * as fs from 'fs';
+import { loadPdfLibrary } from '../CSPdfDocumentProvider';
 
 export interface SecurityRule {
     /** Assert encryption presence. */
@@ -60,8 +61,8 @@ export interface SecurityInventory {
 export async function readSecurityInventory(pdfPath: string): Promise<SecurityInventory> {
     if (!fs.existsSync(pdfPath)) throw new Error(`PDF not found: ${pdfPath}`);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const importDyn: any = new Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')();
-    const pdfjs = await importDyn;
+    // The configured PDF engine (REPORT_PDF_ENGINE): the CS PDF engine or pdfjs-dist.
+    const pdfjs: any = await loadPdfLibrary();
     const data = new Uint8Array(fs.readFileSync(pdfPath));
     const doc = await pdfjs.getDocument({ data, verbosity: 0 }).promise;
 

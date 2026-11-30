@@ -165,11 +165,13 @@ function getDurationInsight(results: any[]): string | null {
     const avgPass = passed.reduce((s: number, r: any) => s + r.duration, 0) / passed.length;
     const avgFail = failed.reduce((s: number, r: any) => s + r.duration, 0) / failed.length;
 
-    if (avgFail > avgPass * 1.5) {
-        return `⚡ ${Math.round(avgFail / 1000)}s avg when failing vs ${Math.round(avgPass / 1000)}s when passing — likely hitting timeouts`;
+    // Times in their own unit ("0s vs 0s" said nothing), and only a real difference (a second or more) is called one.
+    const t = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
+    if (avgFail > avgPass * 1.5 && avgFail - avgPass >= 1000) {
+        return `⚡ ${t(avgFail)} on average when failing vs ${t(avgPass)} when passing — likely hitting timeouts`;
     }
-    if (avgPass > avgFail * 1.5) {
-        return `⚡ Passes are slower (${Math.round(avgPass / 1000)}s) than failures (${Math.round(avgFail / 1000)}s) — may fail fast on missing elements`;
+    if (avgPass > avgFail * 1.5 && avgPass - avgFail >= 1000) {
+        return `⚡ Passes are slower (${t(avgPass)}) than failures (${t(avgFail)}) — may fail fast on missing elements`;
     }
     return null;
 }
@@ -187,7 +189,22 @@ function getLastFailureSnippet(results: any[]): string | null {
 // Public API
 // ============================================================================
 
-export function collectFlakyData(currentTestNames?: string[]): any {
+/** How a scenario ended in THIS run: failed, passed only after a retry, or passed. */
+export interface CurrentOutcome { name: string; status?: string; flaky?: boolean; retries?: number }
+
+/**
+ * The one card a test counts in (each test once): failed in this run → needs fix; failed and then
+ * passed on a retry → flaky; no history → first run; otherwise its history decides (flaky above the
+ * threshold, else stable).
+ */
+export function healthBucket(t: { score: number; current?: string }, threshold = 10): 'stable' | 'flaky' | 'needsFix' | 'new' {
+    if (t.current === 'failed') return 'needsFix';
+    if (t.current === 'retried') return 'flaky';
+    if (t.score < 0) return 'new';
+    return t.score > threshold ? 'flaky' : 'stable';
+}
+
+export function collectFlakyData(currentTestNames?: string[], outcomes?: CurrentOutcome[]): any {
     try {
         const { CSFlakyTestDetector } = require('../flaky/CSFlakyTestDetector');
         const detector = CSFlakyTestDetector.getInstance();
@@ -196,7 +213,15 @@ export function collectFlakyData(currentTestNames?: string[]): any {
         if (!report) return null;
         if (!currentTestNames || currentTestNames.length === 0) return null;
 
-        const currentSet = new Set(currentTestNames);
+        // A scenario listed twice (suite.scenarios and features[].scenarios) is one test.
+        currentTestNames = [...new Set(currentTestNames)];
+        const currentOf = (name: string): string | undefined => {
+            const mine = (outcomes ?? []).filter((o) => o.name === name);
+            if (!mine.length) return undefined;
+            if (mine.some((o) => o.status === 'failed')) return 'failed';
+            if (mine.some((o) => o.flaky || (o.status === 'passed' && (o.retries ?? 0) > 0))) return 'retried';
+            return mine.some((o) => o.status === 'passed') ? 'passed' : undefined;
+        };
         const enrichedTests: any[] = [];
 
         for (const testName of currentTestNames) {
@@ -253,15 +278,17 @@ export function collectFlakyData(currentTestNames?: string[]): any {
 
         const withHistory = enrichedTests.filter(t => t.score >= 0);
         const threshold = 10;
-        const quarantineThreshold = 40;
+        for (const t of enrichedTests) { t.current = currentOf(t.testName); t.bucket = healthBucket(t, threshold); }
+        const inBucket = (b: string) => enrichedTests.filter(t => t.bucket === b).length;
 
         return {
             totalTests: enrichedTests.length,
             testsWithHistory: withHistory.length,
-            newTests: enrichedTests.filter(t => t.score === -1).length,
-            flakyTests: withHistory.filter(t => t.score > threshold).length,
-            quarantinedTests: withHistory.filter(t => t.score > quarantineThreshold).length,
-            stableTests: withHistory.filter(t => t.score <= threshold).length,
+            // The four cards add up to the number of tests: each test is in one of them.
+            newTests: inBucket('new'),
+            flakyTests: inBucket('flaky'),
+            quarantinedTests: inBucket('needsFix'),
+            stableTests: inBucket('stable'),
             averageFlakinessScore: withHistory.length > 0
                 ? Math.round(withHistory.reduce((s: number, t: any) => s + t.score, 0) / withHistory.length * 100) / 100
                 : 0,
@@ -307,6 +334,11 @@ export function generateFlakyCSS(): string {
         .metric-card-flaky.warning .metric-value { color: var(--warning-color); }
         .metric-card-flaky.danger .metric-value { color: var(--danger-color); }
         .metric-card-flaky.info .metric-value { color: var(--info-color); }
+        /* On a light background the bright shades read too faintly: the 700 ones there. */
+        [data-theme="light"] .metric-card-flaky .metric-value { color: #047857; }
+        [data-theme="light"] .metric-card-flaky.warning .metric-value { color: #b45309; }
+        [data-theme="light"] .metric-card-flaky.danger .metric-value { color: #b91c1c; }
+        [data-theme="light"] .metric-card-flaky.info .metric-value { color: #0369a1; }
         .metric-card-flaky .metric-label { font-size: 0.78rem; color: #64748b; margin-top: 2px; }
 
         /* Failure category pills */
@@ -419,6 +451,11 @@ function flakyDarkOverrides(scope: string): string {
         ${scope} .metric-card-flaky { background: var(--surface); border-color: var(--border); }
         ${scope} .metric-card-flaky .metric-label { color: var(--text-secondary); }
         ${scope} .failure-cat-pill { background: var(--surface-hover); border-color: var(--border); color: var(--text-primary); }
+        ${scope} .failure-types-title, ${scope} .legend-title { color: var(--text-secondary) !important; }
+        ${scope} .error-snippet { background: var(--health-broken-bg); color: var(--health-broken-fg); }
+        ${scope} .detail-row { color: var(--text-secondary); }
+        ${scope} .confidence-track { background: var(--border); }
+        ${scope} .run-count { color: var(--text-secondary) !important; }
     `;
 }
 
@@ -471,7 +508,7 @@ export function generateFlakySection(flakyData: any): string {
         }).join('');
         failureCatsHTML = `
             <div style="margin-bottom:16px">
-                <div style="font-size:0.8rem;font-weight:600;color:#475569;margin-bottom:6px">Common Failure Types in This Suite</div>
+                <div class="failure-types-title" style="font-size:0.8rem;font-weight:600;color:#475569;margin-bottom:6px">Common Failure Types in This Suite</div>
                 <div class="failure-cats">${pills}</div>
             </div>`;
     }
@@ -479,13 +516,13 @@ export function generateFlakySection(flakyData: any): string {
     // Score legend
     const legendHTML = `
         <div class="score-legend">
-            <span style="font-weight:600;color:#334155;margin-right:6px;" title="The percentage of historical runs that failed. 0 = perfect, 100 = always fails.">Score:</span>
+            <span class="legend-title" style="font-weight:600;color:#334155;margin-right:6px;" title="The percentage of historical runs that failed. 0 = perfect, 100 = always fails.">Score:</span>
             <span class="legend-item" title="0% failure rate — passes every run"><span class="legend-dot" style="background:var(--health-stable-fg)"></span> 0-10 Stable</span>
             <span class="legend-item" title="11-25% failure rate — occasional failure"><span class="legend-dot" style="background:var(--health-shaky-fg)"></span> 11-25 Shaky</span>
             <span class="legend-item" title="26-40% failure rate — fails about a third of runs"><span class="legend-dot" style="background:var(--health-flaky-fg)"></span> 26-40 Flaky</span>
             <span class="legend-item" title="41-60% failure rate — fails as often as it passes"><span class="legend-dot" style="background:var(--health-broken-fg)"></span> 41-60 Broken</span>
             <span class="legend-item" title="61-100% failure rate — almost always fails, treat as a real regression"><span class="legend-dot" style="background:var(--health-toxic-fg)"></span> 61+ Toxic</span>
-            <span style="margin-left:12px;font-weight:600;color:#334155;" title="How much to trust this row's analysis, based on the depth of historical data behind it.">Confidence:</span>
+            <span class="legend-title" style="margin-left:12px;font-weight:600;color:#334155;" title="How much to trust this row's analysis, based on the depth of historical data behind it.">Confidence:</span>
             <span class="legend-item" title="2-3 runs of history — too little signal, do not act on these rows yet">Low (2-3 runs)</span>
             <span class="legend-item" title="4-7 runs of history — usable signal, treat as advisory">Med (4-7)</span>
             <span class="legend-item" title="8-15 runs of history — actionable signal, fix the high-score rows">High (8-15)</span>
@@ -571,7 +608,7 @@ export function generateFlakySection(flakyData: any): string {
                         </div>
                     </div>
                 </td>
-                <td>${passRateDisplay}${!isNew && t.totalRuns ? ` <span style="font-size:0.68rem;color:#94a3b8">(${t.totalRuns})</span>` : ''}</td>
+                <td>${passRateDisplay}${!isNew && t.totalRuns ? ` <span class="run-count" style="font-size:0.68rem;color:#64748b">(${t.totalRuns})</span>` : ''}</td>
                 <td><div class="run-history">${dots || '<span style="color:#94a3b8;font-size:0.7rem">—</span>'}</div></td>
                 <td><span class="trend-badge" style="color:${trend.color}">${trend.arrow} ${trend.label}</span></td>
                 <td>

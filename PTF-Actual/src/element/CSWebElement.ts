@@ -12,6 +12,7 @@ import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { CSReporter } from '../reporter/CSReporter';
 import { CSSelfHealingEngine } from '../self-healing/CSSelfHealingEngine';
 import { CSFrameResolver, FrameInput } from './CSFrameResolver';
+import { parseRoleSelector } from './CSRoleSelector';
 import { boundedNameSegment } from '../utils/CSArtifactNaming';
 
 // Lazy load smart wait engine to avoid circular dependencies
@@ -342,8 +343,37 @@ export interface ElementOptions {
     text?: string;
     id?: string;
     name?: string;
+    /**
+     * ARIA role, optionally with the accessible name and states in Playwright's role selector syntax:
+     * 'button', 'button[name="Pay"]' (contains, any case), 'button[name="Pay"s]' (exact),
+     * 'heading[name=/^Orders/][level=2]', 'checkbox[name="I agree"][checked]'. Also as 'role:…' in alternativeLocators.
+     */
     role?: string;
     testId?: string;
+    /** The label of a form field (getByLabel). */
+    label?: string;
+    /** The placeholder of a field (getByPlaceholder). */
+    placeholder?: string;
+    /** The title attribute (getByTitle). */
+    title?: string;
+    /** The alt text of an image (getByAltText). */
+    alt?: string;
+    /** Class name(s), separated by spaces: an element with all of them. */
+    className?: string;
+
+    /** Where the element is declared (set by @CSGetElement): reported with a healed locator. */
+    source?: { pageClass?: string; property?: string };
+
+    // Position and hierarchy
+    /** Search inside this element (a CSS selector, or xpath=…). */
+    parent?: string;
+    /** The element inside the found one (a CSS selector, or xpath=…). */
+    child?: string;
+    /** Which match (0 = the first) when several elements match. */
+    index?: number;
+    nth?: number;
+    first?: boolean;
+    last?: boolean;
 
     // Element metadata
     description?: string;
@@ -353,10 +383,15 @@ export interface ElementOptions {
     timeout?: number;
     waitForVisible?: boolean;
     waitForEnabled?: boolean;
+    /** Visible and enabled. */
+    waitForClickable?: boolean;
+    /** Not moving (its position stays the same between two checks). */
     waitForStable?: boolean;
 
     // Behavior options
     scrollIntoView?: boolean;
+    /** Same as scrollIntoView. */
+    scroll?: boolean | 'center' | 'nearest';
     retryCount?: number;
     selfHeal?: boolean;
     alternativeLocators?: string[];
@@ -466,7 +501,12 @@ export class CSWebElement {
     /**
      * Get the Playwright Locator with self-healing support
      */
-    private async getLocator(): Promise<Locator> {
+    /**
+     * The element's locator. 'wait' (actions): the strategies are tried in order until one finds the element,
+     * up to the element timeout, then self-healing, then an error. 'now' (checks such as isVisible, count): one
+     * try; when nothing matches, the first strategy's locator (it matches nothing; no healing, no error).
+     */
+    private async getLocator(mode: 'wait' | 'now' = 'wait'): Promise<Locator> {
         const currentPage = this.page;
 
         // If a pre-existing locator was injected (via CSElementFactory.fromLocator bridge),
@@ -497,17 +537,35 @@ export class CSWebElement {
         const strategies = this.buildLocatorStrategies();
         const startTime = Date.now();
         const primaryStrategy = strategies[0];
-        let strategyIndex = 0;
+        if (!primaryStrategy) throw new Error(`No locator for ${this.description}: give it an id, testId, css, xpath, text, name, role, label, placeholder, title, alt or className.`);
 
-        for (const strategy of strategies) {
+        // The strategy that finds the element: at once, or (actions) as soon as one does, up to the timeout.
+        const find = async (): Promise<number> => {
+            for (let i = 0; i < strategies.length; i++) {
+                try { if (await this.createLocatorFromStrategy(strategies[i]).count() > 0) return i; } catch { /* an invalid selector: the next one */ }
+            }
+            return -1;
+        };
+        let found = await find();
+        if (found < 0 && mode === 'now') {
+            return this.createLocatorFromStrategy(primaryStrategy);
+        }
+        while (found < 0 && Date.now() - startTime < this.actionTimeout) {
+            await currentPage.waitForTimeout(Math.min(250, Math.max(50, this.actionTimeout - (Date.now() - startTime))));
+            found = await find();
+        }
+        let strategyIndex = found < 0 ? strategies.length : found;
+
+        for (const strategy of found < 0 ? [] : [strategies[found]]) {
             try {
                 const loc = this.createLocatorFromStrategy(strategy);
                 if (await loc.count() > 0) {
                     this.locator = loc;
 
-                    // Check if this is self-healing (alternative locator used instead of primary)
-                    if (strategyIndex > 0 && this.options.selfHeal && this.options.alternativeLocators &&
-                        this.options.alternativeLocators.length > 0) {
+                    // Healed: none of the element's own locators found it, an alternative did. Reported
+                    // (with selfHeal or not) so the page object can be updated.
+                    const alternatives = this.options.alternativeLocators?.length ?? 0;
+                    if (alternatives > 0 && strategyIndex >= strategies.length - alternatives && strategies.length > alternatives) {
                         // This is self-healing via alternative locator
                         const healingDuration = Date.now() - startTime;
                         CSReporter.pass(`🔧 Self-healed element "${this.description}" using ${strategy.type}: ${strategy.value}`);
@@ -521,16 +579,16 @@ export class CSWebElement {
                             duration: healingDuration,
                             originalLocator: primaryStrategy.value,
                             healedLocator: `${strategy.type}:${strategy.value}`,
-                            attempts: strategyIndex + 1
+                            attempts: strategyIndex + 1,
+                            ...this.healingSource()
                         });
                     }
 
                     return loc;
                 }
             } catch {
-                // Strategy failed, try next one
+                // Strategy failed (the element went away meanwhile)
             }
-            strategyIndex++;
         }
 
         // Try self-healing if enabled
@@ -539,7 +597,8 @@ export class CSWebElement {
             const healingResult = await this.selfHealingEngine.heal(
                 this.page,
                 primaryStrategy.value,
-                this.options.alternativeLocators
+                this.options.alternativeLocators,
+                this.description
             );
 
             if (healingResult.success && healingResult.healedLocator) {
@@ -557,26 +616,38 @@ export class CSWebElement {
                     duration: healingDuration,
                     originalLocator: primaryStrategy.value,
                     healedLocator: healingResult.healedLocator,
-                    attempts: strategies.length + 1
+                    attempts: strategies.length + 1,
+                    ...this.healingSource()
                 });
 
                 return this.locator;
             }
         }
 
-        throw new Error(`Unable to locate element: ${this.description}`);
+        // notFound: the element was waited for already, so the action is not retried
+        throw Object.assign(new Error(`Unable to locate element: ${this.description} (${strategies.map((x) => `${x.type}: ${x.value}`).join(', ')}) within ${this.actionTimeout} ms`), { notFound: true });
+    }
+
+    /** The element and where it is declared, for a healing record. */
+    private healingSource(): { element: string; pageClass?: string; property?: string } {
+        return { element: this.description, ...(this.options.source?.pageClass ? { pageClass: this.options.source.pageClass } : {}), ...(this.options.source?.property ? { property: this.options.source.property } : {}) };
     }
 
     private buildLocatorStrategies(): Array<{ type: string; value: string }> {
         const strategies = [];
         
-        if (this.options.id) strategies.push({ type: 'id', value: `#${this.options.id}` });
+        if (this.options.id) strategies.push({ type: 'id', value: idSelector(this.options.id) });
         if (this.options.testId) strategies.push({ type: 'testId', value: this.options.testId });
         if (this.options.css) strategies.push({ type: 'css', value: this.options.css });
         if (this.options.xpath) strategies.push({ type: 'xpath', value: this.options.xpath });
         if (this.options.text) strategies.push({ type: 'text', value: this.options.text });
-        if (this.options.name) strategies.push({ type: 'name', value: `[name="${this.options.name}"]` });
+        if (this.options.name) strategies.push({ type: 'name', value: `[name="${cssString(this.options.name)}"]` });
         if (this.options.role) strategies.push({ type: 'role', value: this.options.role });
+        if (this.options.label) strategies.push({ type: 'label', value: this.options.label });
+        if (this.options.placeholder) strategies.push({ type: 'placeholder', value: this.options.placeholder });
+        if (this.options.title) strategies.push({ type: 'title', value: this.options.title });
+        if (this.options.alt) strategies.push({ type: 'alt', value: this.options.alt });
+        if (this.options.className) strategies.push({ type: 'css', value: classSelector(this.options.className) });
         
         // Add alternative locators with proper type detection
         if (this.options.alternativeLocators) {
@@ -602,6 +673,18 @@ export class CSWebElement {
             return { type: 'role', value: locator.substring(5) };
         } else if (locator.startsWith('placeholder:')) {
             return { type: 'placeholder', value: locator.substring(12) };
+        } else if (locator.startsWith('id:')) {
+            return { type: 'id', value: idSelector(locator.substring(3)) };
+        } else if (locator.startsWith('name:')) {
+            return { type: 'name', value: `[name="${cssString(locator.substring(5))}"]` };
+        } else if (locator.startsWith('label:')) {
+            return { type: 'label', value: locator.substring(6) };
+        } else if (locator.startsWith('title:')) {
+            return { type: 'title', value: locator.substring(6) };
+        } else if (locator.startsWith('alt:')) {
+            return { type: 'alt', value: locator.substring(4) };
+        } else if (locator.startsWith('class:')) {
+            return { type: 'css', value: classSelector(locator.substring(6)) };
         } else {
             // Default to CSS
             return { type: 'css', value: locator };
@@ -609,8 +692,36 @@ export class CSWebElement {
     }
 
     private createLocatorFromStrategy(strategy: { type: string; value: string }): Locator {
-        // Get the locator context (page or frameLocator)
-        const context = this.getLocatorContext();
+        let loc = this.createBaseLocator(strategy);
+        const o = this.options;
+        if (o.child) loc = loc.locator(o.child);
+        const index = o.index ?? o.nth;
+        if (typeof index === 'number') loc = loc.nth(index);
+        else if (o.first) loc = loc.first();
+        else if (o.last) loc = loc.last();
+        return loc;
+    }
+
+    private createBaseLocator(strategy: { type: string; value: string }): Locator {
+        // Get the locator context (page, frameLocator, or the parent element)
+        const context = this.getLocatorContext() as any;
+        // Within a parent: every strategy searches inside it.
+        const scoped = !!this.options.parent;
+        switch (strategy.type) {
+            case 'label': return context.getByLabel(strategy.value);
+            case 'title': return context.getByTitle(strategy.value);
+            case 'alt': return context.getByAltText(strategy.value);
+        }
+        if (scoped) {
+            switch (strategy.type) {
+                case 'xpath': return context.locator(`xpath=${strategy.value.startsWith('/') && !strategy.value.startsWith('.') ? `.${strategy.value}` : strategy.value}`);
+                case 'text': return context.getByText(strategy.value);
+                case 'testId': return context.getByTestId(strategy.value);
+                case 'placeholder': return context.getByPlaceholder(strategy.value);
+                case 'role': { const parsed = parseRoleSelector(strategy.value); return parsed ? context.getByRole(parsed.role as any, parsed.options) : context.getByRole(strategy.value as any); }
+                default: return context.locator(strategy.value);
+            }
+        }
 
         switch (strategy.type) {
             case 'id':
@@ -631,12 +742,19 @@ export class CSWebElement {
                     return context.locator(`[data-testid="${strategy.value}"]`);
                 }
                 return this.page.getByTestId(strategy.value);
-            case 'role':
-                // FrameLocator doesn't have getByRole, use locator with role selector
+            case 'role': {
+                // Role + accessible name (role: 'button[name="Pay"]'): Playwright's getByRole, which pages and
+                // frame locators both have, so it works inside frames too.
+                const parsed = parseRoleSelector(strategy.value);
+                if (parsed) {
+                    return context.getByRole(parsed.role as any, parsed.options);
+                }
+                // A plain role: as before.
                 if (this.options.frame) {
                     return context.locator(`[role="${strategy.value}"]`);
                 }
                 return this.page.getByRole(strategy.value as any);
+            }
             case 'placeholder':
                 // FrameLocator doesn't have getByPlaceholder, use locator with placeholder
                 if (this.options.frame) {
@@ -656,9 +774,10 @@ export class CSWebElement {
      * Delegates to {@link CSFrameResolver} for selector resolution so the
      * logic stays in lockstep with {@link CSFramePage}.
      */
-    private getLocatorContext(): Page | FrameLocator {
+    private getLocatorContext(): Page | FrameLocator | Locator {
+        const inParent = (ctx: any) => (this.options.parent ? ctx.locator(this.options.parent) : ctx);
         if (!this.options.frame) {
-            return this.page;
+            return inParent(this.page);
         }
 
         const resolved = CSFrameResolver.resolveChain(this.options.frame);
@@ -671,7 +790,7 @@ export class CSWebElement {
                 ? `Using frame context: ${resolved[0]}`
                 : `Using nested frame context (${resolved.length} levels): ${resolved.join(' >> ')}`
         );
-        return ctx;
+        return inParent(ctx);
     }
 
     /**
@@ -679,6 +798,19 @@ export class CSWebElement {
      * Smart waits are optional and gracefully degrade if not available
      * Smart waits are skipped for read-only operations (textContent, getAttribute, etc.)
      */
+    /**
+     * A value typed into an element whose name says it holds a secret (password, token, PIN…): registered with the
+     * masker, so it is masked in this action's log line and everywhere after (logs, reports).
+     */
+    private noteTypedSecret(value: string): void {
+        if (!value) return;
+        try {
+            const masker = require('../utils/CSSecretMasker').CSSecretMasker.getInstance(); // eslint-disable-line @typescript-eslint/no-var-requires
+            const what = `${this.description} ${this.options?.css ?? ''} ${this.options?.xpath ?? ''} ${this.options?.id ?? ''} ${this.options?.name ?? ''}`;
+            if (masker.isSensitiveFieldName(what) || /\bpin\b|otp|passcode|cvv/i.test(what)) masker.registerDecryptedValue(value);
+        } catch { /* best effort */ }
+    }
+
     private async executeAction<T>(
         actionName: string,
         action: () => Promise<T>,
@@ -712,11 +844,16 @@ export class CSWebElement {
                             actionType,
                             timeout: this.actionTimeout
                         });
-                    } catch (waitError) {
+                    } catch (waitError: any) {
+                        // The element is not there (after waiting for it): the action fails now
+                        if (waitError?.notFound) throw waitError;
                         // Don't fail the action on wait errors - just log and proceed
                         CSReporter.debug(`Smart wait before action: ${waitError}`);
                     }
                 }
+
+                // The element's wait options (before actions that change something)
+                if (!isReadOnly) await this.beforeAction();
 
                 // Highlight element if configured
                 if (this.options.highlight) {
@@ -786,6 +923,13 @@ export class CSWebElement {
 
                 CSReporter.warn(`${actionName} failed on attempt ${attempt}/${this.retryCount}: ${error.message}`);
 
+                // Not found after waiting the element timeout: retrying would only wait again
+                if (error?.notFound) {
+                    if (attempt < this.retryCount) CSReporter.addAction(`${actionName} on ${this.description}`, 'fail', duration);
+                    CSReporter.fail(`${actionName} failed on ${this.description}: ${error.message}`);
+                    throw error;
+                }
+
                 if (attempt < this.retryCount) {
                     await this.page.waitForTimeout(1000 * attempt); // Progressive delay
                 }
@@ -794,6 +938,40 @@ export class CSWebElement {
 
         CSReporter.fail(`${actionName} failed on ${this.description} after ${this.retryCount} attempts: ${lastError?.message}`);
         throw lastError || new Error(`${actionName} failed`);
+    }
+
+    /** waitForVisible / waitForEnabled / waitForClickable / waitForStable and scroll, as the element asks. */
+    private async beforeAction(): Promise<void> {
+        const o = this.options;
+        if (!(o.waitForVisible || o.waitForEnabled || o.waitForClickable || o.waitForStable || o.scrollIntoView || o.scroll)) return;
+        const locator = await this.getLocator();
+        const deadline = Date.now() + this.actionTimeout;
+        if (o.waitForVisible || o.waitForClickable) await locator.waitFor({ state: 'visible', timeout: this.actionTimeout });
+        if (o.waitForEnabled || o.waitForClickable) {
+            while (!(await locator.isEnabled().catch(() => false))) {
+                if (Date.now() > deadline) throw new Error(`${this.description} is not enabled within ${this.actionTimeout} ms`);
+                await this.page.waitForTimeout(100);
+            }
+        }
+        if (o.waitForStable) {
+            let before = await locator.boundingBox().catch(() => null);
+            for (;;) {
+                await this.page.waitForTimeout(100);
+                const now = await locator.boundingBox().catch(() => null);
+                if (before && now && before.x === now.x && before.y === now.y && before.width === now.width && before.height === now.height) break;
+                if (Date.now() > deadline) throw new Error(`${this.description} is still moving after ${this.actionTimeout} ms`);
+                before = now;
+            }
+        }
+        if (o.scrollIntoView || o.scroll) await locator.scrollIntoViewIfNeeded({ timeout: this.actionTimeout });
+    }
+
+    /** The action's options with the element's own: force, and its timeout when it has one (the call's own win). */
+    private withForce<T extends object | undefined>(options: T): T {
+        const own: Record<string, unknown> = {};
+        if (this.options.force) own.force = true;
+        if (this.options.timeout) own.timeout = this.options.timeout;
+        return (Object.keys(own).length ? { ...own, ...(options ?? {}) } : options) as T;
     }
 
     private trackPerformance(action: string, duration: number): void {
@@ -877,7 +1055,7 @@ export class CSWebElement {
     async click(options?: ClickOptions): Promise<void> {
         return this.executeAction('Click', async () => {
             const locator = await this.getLocator();
-            await locator.click(options);
+            await locator.click(this.withForce(options));
         });
     }
 
@@ -985,7 +1163,7 @@ export class CSWebElement {
     async dblclick(options?: DblClickOptions): Promise<void> {
         return this.executeAction('Double click', async () => {
             const locator = await this.getLocator();
-            await locator.dblclick(options);
+            await locator.dblclick(this.withForce(options));
         });
     }
 
@@ -1073,7 +1251,7 @@ export class CSWebElement {
     async tap(options?: TapOptions): Promise<void> {
         return this.executeAction('Tap', async () => {
             const locator = await this.getLocator();
-            await locator.tap(options);
+            await locator.tap(this.withForce(options));
         });
     }
 
@@ -1145,7 +1323,7 @@ export class CSWebElement {
     async hover(options?: HoverOptions): Promise<void> {
         return this.executeAction('Hover', async () => {
             const locator = await this.getLocator();
-            await locator.hover(options);
+            await locator.hover(this.withForce(options));
         });
     }
 
@@ -1304,6 +1482,7 @@ export class CSWebElement {
     }
 
     async pressSequentially(text: string, options?: PressSequentiallyOptions): Promise<void> {
+        this.noteTypedSecret(text);
         return this.executeAction(`Type sequentially "${text}"`, async () => {
             const locator = await this.getLocator();
             await locator.pressSequentially(text, options);
@@ -1326,6 +1505,7 @@ export class CSWebElement {
     }
 
     async type(text: string, options?: TypeOptions): Promise<void> {
+        this.noteTypedSecret(text);
         return this.executeAction(`Type "${text}"`, async () => {
             const locator = await this.getLocator();
 
@@ -1363,9 +1543,10 @@ export class CSWebElement {
     // ============================================
 
     async fill(value: string, options?: FillOptions): Promise<void> {
+        this.noteTypedSecret(value);
         return this.executeAction(`Fill with "${value}"`, async () => {
             const locator = await this.getLocator();
-            await locator.fill(value, options);
+            await locator.fill(value, this.withForce(options));
         });
     }
 
@@ -1387,7 +1568,7 @@ export class CSWebElement {
     async clear(options?: ClearOptions): Promise<void> {
         return this.executeAction('Clear', async () => {
             const locator = await this.getLocator();
-            await locator.clear(options);
+            await locator.clear(this.withForce(options));
         });
     }
 
@@ -1413,7 +1594,7 @@ export class CSWebElement {
     async selectOption(values: string | string[] | { value?: string; label?: string; index?: number } | Array<{ value?: string; label?: string; index?: number }>, options?: SelectOptionOptions): Promise<string[]> {
         return this.executeAction(`Select option(s)`, async () => {
             const locator = await this.getLocator();
-            return await locator.selectOption(values, options);
+            return await locator.selectOption(values, this.withForce(options));
         });
     }
 
@@ -1614,7 +1795,7 @@ export class CSWebElement {
     async check(options?: CheckOptions): Promise<void> {
         return this.executeAction('Check', async () => {
             const locator = await this.getLocator();
-            await locator.check(options);
+            await locator.check(this.withForce(options));
         });
     }
 
@@ -1646,7 +1827,7 @@ export class CSWebElement {
     async uncheck(options?: UncheckOptions): Promise<void> {
         return this.executeAction('Uncheck', async () => {
             const locator = await this.getLocator();
-            await locator.uncheck(options);
+            await locator.uncheck(this.withForce(options));
         });
     }
 
@@ -1678,7 +1859,7 @@ export class CSWebElement {
     async setChecked(checked: boolean, options?: SetCheckedOptions): Promise<void> {
         return this.executeAction(`Set checked to ${checked}`, async () => {
             const locator = await this.getLocator();
-            await locator.setChecked(checked, options);
+            await locator.setChecked(checked, this.withForce(options));
         });
     }
 
@@ -1795,7 +1976,7 @@ export class CSWebElement {
      */
     async isChecked(options?: IsCheckedOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isChecked(options);
         } catch {
             return false;
@@ -1816,7 +1997,7 @@ export class CSWebElement {
      */
     async isDisabled(options?: IsDisabledOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isDisabled(options);
         } catch {
             return false;
@@ -1837,7 +2018,7 @@ export class CSWebElement {
      */
     async isEditable(options?: IsEditableOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isEditable(options);
         } catch {
             return false;
@@ -1858,7 +2039,7 @@ export class CSWebElement {
      */
     async isEnabled(options?: IsEnabledOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isEnabled(options);
         } catch {
             return false;
@@ -1879,7 +2060,7 @@ export class CSWebElement {
      */
     async isHidden(options?: IsHiddenOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isHidden(options);
         } catch {
             // Element not found = hidden (return true)
@@ -1901,7 +2082,7 @@ export class CSWebElement {
      */
     async isVisible(options?: IsVisibleOptions): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             return await locator.isVisible(options);
         } catch {
             return false;
@@ -1922,7 +2103,7 @@ export class CSWebElement {
      */
     async isPresent(): Promise<boolean> {
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             const count = await locator.count();
             const result = count > 0;
             CSReporter.debug(`isPresent on ${this.description}: ${result}`);
@@ -1940,7 +2121,7 @@ export class CSWebElement {
     async isPresentWithTimeout(timeout: number): Promise<boolean> {
         CSReporter.info(`Checking if present with ${timeout}ms timeout on ${this.description}`);
         try {
-            const locator = await this.getLocator();
+            const locator = await this.getLocator('now');
             await locator.waitFor({ state: 'attached', timeout });
             return true;
         } catch (error: any) {
@@ -3082,4 +3263,19 @@ export class CSElementFactory {
 
         return element;
     }
+}
+
+/** A CSS string value (inside "…"). */
+function cssString(v: string): string {
+    return v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** An id as a selector: #id when it is a plain name, else [id="…"] (ids with dots, colons, spaces…). */
+function idSelector(id: string): string {
+    return /^[A-Za-z_][\w-]*$/.test(id) ? `#${id}` : `[id="${cssString(id)}"]`;
+}
+
+/** Class names (separated by spaces) as a selector: an element with all of them. */
+function classSelector(classes: string): string {
+    return classes.trim().split(/\s+/).filter(Boolean).map((c) => `[class~="${cssString(c.replace(/^\./, ''))}"]`).join('');
 }

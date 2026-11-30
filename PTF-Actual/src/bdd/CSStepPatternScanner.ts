@@ -12,6 +12,7 @@
  * - With this: < 2 seconds (only regex scanning, no module loading)
  */
 
+import { registerTsNodeOnce } from '../utils/CSTsNode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CSReporter } from '../reporter/CSReporter';
@@ -231,16 +232,8 @@ export class CSStepPatternScanner {
         if (this.tsNodeRegistered) return;
 
         try {
-            require('ts-node').register({
-                transpileOnly: true,
-                compilerOptions: {
-                    module: 'commonjs',
-                    target: 'ES2020',
-                    esModuleInterop: true,
-                    experimentalDecorators: true,
-                    emitDecoratorMetadata: true
-                }
-            });
+            // Once per process (CSBDDEngine may have registered it already)
+            registerTsNodeOnce();
             this.tsNodeRegistered = true;
             CSReporter.debug('[StepScanner] ts-node registered for TypeScript step file loading');
         } catch (error: any) {

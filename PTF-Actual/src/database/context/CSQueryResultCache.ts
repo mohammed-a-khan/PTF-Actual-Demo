@@ -92,7 +92,7 @@ export class CSQueryResultCache {
 
         const cachedResult: CachedQueryResult = {
             id: name,
-            results: JSON.parse(JSON.stringify(results)), // Deep copy to avoid mutations
+            results: deepCopy(results), // Deep copy to avoid mutations (dates stay dates)
             query: metadata?.query,
             parameters: metadata?.parameters,
             connectionName: metadata?.connectionName,
@@ -356,4 +356,15 @@ export class CSQueryResultCache {
 
         return removed;
     }
+}
+
+/** A deep copy of query rows that keeps dates and binary values as they are (JSON would make dates text in UTC). */
+function deepCopy<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
+    if (Buffer.isBuffer(value)) return Buffer.from(value) as unknown as T;
+    if (Array.isArray(value)) return value.map((v) => deepCopy(v)) as unknown as T;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = deepCopy(v);
+    return out as T;
 }

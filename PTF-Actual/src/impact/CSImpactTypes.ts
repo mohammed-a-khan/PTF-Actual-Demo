@@ -47,4 +47,32 @@ export interface ImpactFilterResult {
     unknownTestIds: Set<string>;
     /** Plain-English summary suitable for the runner log. */
     summary: string;
+    /** Why each kept scenario was kept (static analysis). */
+    reasons?: Map<string, string[]>;
+    /** Everything runs, and why. */
+    fullRun?: string | null;
+    /** IMPACT_OBSERVE: everything runs; the selection is only compared with the failures at the end. */
+    observe?: boolean;
+}
+
+/** A scenario as the analyzer sees it before the run. */
+export interface ImpactScenario {
+    /** Scenario name (the runner's test id). */
+    id: string;
+    /** Its feature file (absolute or relative to the repository). */
+    featureFile?: string;
+    /** For each step, the file defining it (absolute or relative); undefined: no definition found. */
+    stepFiles: Array<string | undefined>;
+}
+
+/** The scenarios a change calls for, and why. */
+export interface ImpactSelection {
+    /** Run everything, and why (a configuration or package file changed, code no scenario can be tied to). */
+    fullRun: string | null;
+    /** Selected scenario ids, with the reasons. */
+    selected: Map<string, string[]>;
+    /** Scenario ids not selected. */
+    skipped: string[];
+    /** Changed files no scenario could be tied to. */
+    untied: string[];
 }

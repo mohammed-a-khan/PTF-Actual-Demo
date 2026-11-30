@@ -36,6 +36,7 @@ const InputSchema = z.object({
     baseUrl: z.string().url().optional(),
     generateLive: z.boolean().default(false),
     dryRun: z.boolean().default(false),
+    markAutomated: z.boolean().default(false).describe("Mark the test case Automated (only after its generated scenarios pass). Default: Planned."),
     orgUrl: z.string().url().optional(),
     project: z.string().min(1).optional(),
     pat: z.string().min(1).optional(),
@@ -160,8 +161,11 @@ export async function runAutomateManual(ctx: { workspaceRoot: string; invocation
     const pageBasename = path.basename(scaffold.pageObjectPath, '.ts');
     const featureBasename = featureFile ? path.basename(featureFile.path) : `${scaffold.slug}.feature`;
     const automatedTestName = `${scaffold.slug}.${pageBasename}#${title.slice(0, 200)}`;
+    // The scaffold's step bodies are still to be written (TODO): the test case is "Planned" until its scenarios
+    // pass. markAutomated:true (after a passing run) marks it Automated.
+    const markAutomated = (input as unknown as { markAutomated?: boolean }).markAutomated === true;
     const patchPayload = {
-        automationStatus: 'Automated',
+        automationStatus: markAutomated ? 'Automated' : 'Planned',
         automatedTestName,
         automatedTestStorage: featureBasename,
         automatedTestType: 'Playwright',
@@ -177,13 +181,13 @@ export async function runAutomateManual(ctx: { workspaceRoot: string; invocation
             markedAutomated: false, adoTcUpdated: false, dryRun: true,
             warnings: scaffold.warnings, driftWarnings: scaffold.driftWarnings,
             unresolvedRequirements: scaffold.unresolvedRequirements, suggestedManualReview: scaffold.suggestedManualReview,
-            note: `[dry-run] would generate ${scaffold.generatedFiles.length} file(s) and PATCH test case #${input.testCaseId} → Automated.`,
+            note: `[dry-run] would generate ${scaffold.generatedFiles.length} file(s) and PATCH test case #${input.testCaseId} → ${patchPayload.automationStatus}.`,
         };
     }
 
     // Fire the PATCH.
     const ops = [
-        { op: 'add', path: '/fields/Microsoft.VSTS.TCM.AutomationStatus', value: 'Automated' },
+        { op: 'add', path: '/fields/Microsoft.VSTS.TCM.AutomationStatus', value: patchPayload.automationStatus },
         { op: 'add', path: '/fields/Microsoft.VSTS.TCM.AutomatedTestName', value: patchPayload.automatedTestName },
         { op: 'add', path: '/fields/Microsoft.VSTS.TCM.AutomatedTestStorage', value: patchPayload.automatedTestStorage },
         { op: 'add', path: '/fields/Microsoft.VSTS.TCM.AutomatedTestType', value: patchPayload.automatedTestType },
@@ -209,7 +213,7 @@ export async function runAutomateManual(ctx: { workspaceRoot: string; invocation
         ok: true, testCaseId: input.testCaseId, testCaseTitle: title,
         alreadyAutomated: false, generatedFiles: scaffold.generatedFiles,
         plannedPatch: patchPayload,
-        markedAutomated: true, adoTcUpdated: true, dryRun: false,
+        markedAutomated: patchPayload.automationStatus === 'Automated', adoTcUpdated: true, dryRun: false,
         warnings: scaffold.warnings, driftWarnings: scaffold.driftWarnings,
         unresolvedRequirements: scaffold.unresolvedRequirements, suggestedManualReview: scaffold.suggestedManualReview,
         note: `Generated ${scaffold.generatedFiles.length} artifact(s) and marked test case #${input.testCaseId} as Automated in ADO.`,

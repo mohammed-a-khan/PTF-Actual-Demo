@@ -1,6 +1,6 @@
 {
   "name": "@mdakhan.mak/cs-playwright-test-framework",
-  "version": "1.10.17",
+  "version": "1.55.0",
   "description": "CS Playwright Test Framework - Lightning-fast, configurable, AI-powered self-healing test automation with Playwright",
   "main": "dist/lib/index.js",
   "types": "dist/lib/index.d.ts",
@@ -145,28 +145,124 @@
       "types": "./dist/lib/suite.d.ts",
       "default": "./dist/lib/suite.js"
     },
-    "./*": "./dist/*"
+    "./*": "./dist/*",
+    "./accessibility": {
+      "types": "./dist/lib/accessibility.d.ts",
+      "default": "./dist/lib/accessibility.js"
+    },
+    "./flaky": {
+      "types": "./dist/lib/flaky.d.ts",
+      "default": "./dist/lib/flaky.js"
+    },
+    "./recording": {
+      "types": "./dist/lib/recording.d.ts",
+      "default": "./dist/lib/recording.js"
+    },
+    "./pdf": {
+      "types": "./dist/lib/pdf.d.ts",
+      "default": "./dist/lib/pdf.js"
+    },
+    "./report-validation": {
+      "types": "./dist/lib/report-validation.d.ts",
+      "default": "./dist/lib/report-validation.js"
+    },
+    "./cli": {
+      "types": "./dist/lib/cli.d.ts",
+      "default": "./dist/lib/cli.js"
+    }
   },
   "bin": {
     "cs-playwright-test": "dist/index.js",
     "cs-playwright-framework": "dist/index.js",
     "cs-playwright-codegen": "dist/codegen/cli/cs-playwright-codegen.js",
-    "cs-playwright-mcp": "dist/mcp/cli.js"
+    "cs-playwright-locator-lint": "dist/locator-lint/cli.js",
+    "cs-playwright-mcp": "dist/mcp/v6/server/bin.js",
+    "cs-playwright-mcp-v4": "dist/mcp/v4/server/bin.js",
+    "cs-perf-app": "scripts/launch-perf-app.js",
+    "cs-perf-mcp": "performance-testing-app/backend/dist/cli.bundle.js",
+    "cs-test-studio": "studio/dist/src/cli.js",
+    "cs-pdf-to-json": "dist/pdf/cli/cs-pdf-to-json.js"
   },
   "files": [
-    "dist/**/*",
-    "scripts/**/*",
-    "README.md"
+    "dist",
+    "scripts",
+    "templates/config/global.env",
+    "performance-testing-app/backend/.npmignore",
+    "performance-testing-app/backend/dist",
+    "performance-testing-app/backend/package.json",
+    "performance-testing-app/backend/data",
+    "performance-testing-app/frontend/.npmignore",
+    "performance-testing-app/frontend/dist",
+    "performance-testing-app/shared/.npmignore",
+    "performance-testing-app/shared/dist",
+    "performance-testing-app/shared/package.json",
+    "studio/dist/src",
+    "studio/dist/ui",
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
-    "build": "node scripts/embed-agents.js && tsc && node scripts/post-build.js",
-    "prepublishOnly": "npm run build",
+    "build": "node scripts/embed-scaffolder-templates.js && tsc && node scripts/post-build.js",
+    "build:perf-app": "node scripts/build-perf-app.js",
+    "build:studio": "node scripts/build-studio.js",
+    "build:all": "npm run build && npm run build:perf-app && npm run build:studio",
+    "prepublishOnly": "npm run build:all",
     "clean": "rm -rf dist",
     "postinstall": "node scripts/postinstall-browsers.js",
     "test": "node dist/index.js",
     "test:zero-code": "node dist/index.js --project=orangehrm --tags=\"@zero-code and @smoke\"",
     "test:validation": "node dist/index.js --project=orangehrm --tags=@framework-validation",
-    "test:critical": "node dist/index.js --project=orangehrm --tags=@TC902"
+    "test:critical": "node dist/index.js --project=orangehrm --tags=@TC902",
+    "test:pdf": "node scripts/pdf-engine/generate-reference-data.js --check && tsc -p tsconfig.pdf-test.json && node --test dist-test/test/pdf/*.test.js",
+    "test:pipeline-regression": "node test/pipeline-regression/runner.js",
+    "test:legacy-fixtures": "node Test/legacy-fixtures/runner.js",
+    "test:locator-lint-smoke": "node test/locator-lint-smoke/runner.js",
+    "test:performance-smoke": "node test/performance-smoke/runner.js",
+    "test:ado-client-smoke": "node test/ado-client-smoke/runner.js",
+    "test:vault-smoke": "node test/vault-smoke/runner.js",
+    "test:role-selector-smoke": "node test/role-selector-smoke/runner.js",
+    "test:json-path-smoke": "node test/json-path-smoke/runner.js",
+    "test:locator-options-smoke": "node test/locator-options-smoke/runner.js",
+    "test:flaky-store-smoke": "node test/flaky-store-smoke/runner.js",
+    "test:ado-publish-smoke": "node test/ado-publish-smoke/runner.js",
+    "test:data-compare-smoke": "node test/data-compare-smoke/runner.js",
+    "test:api-mock-smoke": "node test/api-mock-smoke/runner.js",
+    "test:impact-smoke": "node test/impact-smoke/runner.js",
+    "test:nosql-adapter-smoke": "node test/nosql-adapter-smoke/runner.js",
+    "test:ts-node-smoke": "node test/ts-node-smoke/runner.js",
+    "test:visual-smoke": "node test/visual-smoke/runner.js",
+    "test:wait-predictor-smoke": "node test/wait-predictor-smoke/runner.js",
+    "test:chart-readability-smoke": "node test/chart-readability-smoke/runner.js",
+    "test:report-zero-deps-smoke": "node test/report-zero-deps-smoke/runner.js",
+    "test:dashboard-hero-smoke": "node test/dashboard-hero-smoke/runner.js",
+    "test:a11y-smoke": "node test/a11y-smoke/runner.js",
+    "test:failure-split-pane-smoke": "node test/failure-split-pane-smoke/runner.js",
+    "test:kbd-nav-smoke": "node test/kbd-nav-smoke/runner.js",
+    "test:dark-mode-smoke": "node test/dark-mode-smoke/runner.js",
+    "test:mobile-smoke": "node test/mobile-smoke/runner.js",
+    "test:virtual-scroll-smoke": "node test/virtual-scroll-smoke/runner.js",
+    "test:postinstall-browsers-smoke": "node test/postinstall-browsers-smoke/runner.js",
+    "test:design-smoke": "node test/design-smoke/runner.js",
+    "test:primitives-smoke": "node test/primitives-smoke/runner.js",
+    "test:report-e2e-smoke": "node test/report-e2e-smoke/runner.js",
+    "test:report-validation-smoke": "node test/report-validation-smoke/runner.js",
+    "test:report-pdf-smoke": "node test/report-pdf-smoke/runner.js",
+    "test:report-section-mapper-smoke": "node test/report-section-mapper-smoke/runner.js",
+    "test:report-validation-service-smoke": "node test/report-validation-service-smoke/runner.js",
+    "test:report-diff-reporter-smoke": "node test/report-diff-reporter-smoke/runner.js",
+    "test:report-phase-f-smoke": "node test/report-phase-f-smoke/runner.js",
+    "test:report-section-validator-smoke": "node test/report-section-validator-smoke/runner.js",
+    "test:report-bdd-wiring-smoke": "node test/report-bdd-wiring-smoke/runner.js",
+    "test:mcp-v3-interceptor-smoke": "node test/mcp-v3-interceptor-smoke/runner.js",
+    "test:mcp-v3-cluster-a-smoke": "node test/mcp-v3-cluster-a-smoke/runner.js",
+    "test:mcp-v3-cluster-b-smoke": "node test/mcp-v3-cluster-b-smoke/runner.js",
+    "test:mcp-v3-cluster-c-smoke": "node test/mcp-v3-cluster-c-smoke/runner.js",
+    "test:mcp-v3-phase2-exit-gate": "node test/mcp-v3-phase2-exit-gate/runner.js",
+    "test:mcp-v3-phase3-frontmatter": "node test/mcp-v3-phase3-frontmatter/runner.js",
+    "test:mcp-v3-phase4-smoke": "node test/mcp-v3-phase4-smoke/runner.js",
+    "test:mcp-v3-phase5-smoke": "node test/mcp-v3-phase5-smoke/runner.js",
+    "test:mcp-v3-phase6-smoke": "node test/mcp-v3-phase6-smoke/runner.js",
+    "test:mcp-v3-config-file-smoke": "node test/mcp-v3-config-file-smoke/runner.js"
   },
   "keywords": [
     "test-automation",
@@ -187,45 +283,84 @@
   "author": "CS Team",
   "license": "MIT",
   "dependencies": {
+    "@apidevtools/swagger-parser": "^10.1.1",
     "@cucumber/cucumber": "11.3.0",
     "@cucumber/gherkin": "27.0.0",
     "@cucumber/messages": "24.0.0",
-    "@playwright/test": "1.58.2",
+    "@fastify/static": "10.1.8",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@playwright/test": "^1.59.1",
     "@types/xml2js": "^0.4.14",
+    "@xmldom/xmldom": "^0.8.11",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
     "archiver": "^7.0.0",
+    "chai": "^4.5.0",
     "chalk": "^5.6.2",
     "chokidar": "^4.0.3",
     "commander": "^14.0.1",
     "csv-parse": "^5.5.2",
     "dotenv": "^16.3.1",
+    "exceljs": "^4.4.0",
+    "fastify": "5.12.7",
     "glob": "^11.0.0",
+    "graphql": "^16.9.0",
+    "handlebars": "^4.7.8",
     "https-proxy-agent": "^7.0.2",
     "js-yaml": "^4.1.0",
     "jszip": "^3.10.1",
+    "lodash": "^4.17.21",
+    "mammoth": "^1.12.0",
     "minimist": "^1.2.8",
     "mssql": "^12.0.0",
     "ora": "^9.0.0",
+    "pdfjs-dist": "^4.10.38",
     "reflect-metadata": "^0.2.2",
     "socks-proxy-agent": "^8.0.2",
+    "typescript": "^5.9.3",
     "ws": "^8.14.2",
-    "xml2js": "^0.6.2"
+    "xlsx": "^0.18.5",
+    "xml-crypto": "^6.4.0",
+    "xml2js": "^0.6.2",
+    "xmllint-wasm": "^5.3.0",
+    "yaml": "^2.6.1",
+    "zod": "^4.4.3"
+  },
+  "optionalDependencies": {
+    "oracledb": "^6.0.0"
   },
   "peerDependencies": {
-    "exceljs": "^4.4.0",
+    "@github/copilot-sdk": ">=1.0.34",
+    "@grpc/grpc-js": ">=1.12.5",
+    "@grpc/proto-loader": ">=0.7.13",
+    "kafkajs": ">=2.2.4",
     "mongodb": "^6.0.0",
+    "mqtt": ">=5.10.3",
     "msnodesqlv8": "^4.2.1",
     "mysql2": "^3.6.0",
-    "oracledb": "^6.0.0",
     "pg": "^8.11.0",
     "redis": "^4.6.0",
+    "rhea": ">=3.0.4",
     "sharp": "^0.33.1",
-    "xlsx": "^0.18.5"
+    "socket.io-client": ">=4.8.1"
   },
   "peerDependenciesMeta": {
-    "exceljs": {
+    "@github/copilot-sdk": {
+      "optional": true
+    },
+    "@grpc/grpc-js": {
+      "optional": true
+    },
+    "@grpc/proto-loader": {
+      "optional": true
+    },
+    "kafkajs": {
       "optional": true
     },
     "mongodb": {
+      "optional": true
+    },
+    "mqtt": {
       "optional": true
     },
     "msnodesqlv8": {
@@ -234,24 +369,26 @@
     "mysql2": {
       "optional": true
     },
-    "oracledb": {
-      "optional": true
-    },
     "pg": {
       "optional": true
     },
     "redis": {
       "optional": true
     },
+    "rhea": {
+      "optional": true
+    },
     "sharp": {
       "optional": true
     },
-    "xlsx": {
+    "socket.io-client": {
       "optional": true
     }
   },
   "devDependencies": {
     "@faker-js/faker": "^10.0.0",
+    "@grpc/grpc-js": "1.12.5",
+    "@grpc/proto-loader": "0.7.13",
     "@types/archiver": "^6.0.3",
     "@types/js-yaml": "^4.0.9",
     "@types/minimist": "^1.2.5",
@@ -260,23 +397,24 @@
     "@types/oracledb": "^6.0.0",
     "@types/pg": "^8.10.0",
     "@types/ws": "^8.5.10",
-    "ajv": "^8.17.1",
     "cross-env": "^7.0.3",
-    "exceljs": "^4.4.0",
+    "esbuild": "^0.27.4",
+    "kafkajs": "2.2.4",
     "mongodb": "^6.0.0",
+    "mqtt": "5.10.3",
     "mysql2": "^3.6.0",
     "redis": "^4.6.0",
+    "rhea": "3.0.4",
     "sharp": "^0.33.1",
-    "ts-node": "^10.9.1",
-    "typescript": "^5.9.3",
-    "xlsx": "^0.18.5"
+    "socket.io-client": "4.8.1",
+    "ts-node": "^10.9.1"
   },
   "overrides": {
     "tmp": "^0.2.3",
     "glob": "^11.0.0",
     "reflect-metadata": "^0.2.2"
   },
-  "bundleDependencies": false,
+  "bundleDependencies": [],
   "engines": {
     "node": ">=20.0.0"
   },

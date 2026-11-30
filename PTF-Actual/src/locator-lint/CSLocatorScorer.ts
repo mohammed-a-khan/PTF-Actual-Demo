@@ -98,6 +98,12 @@ export function scoreLocator(strategy: LocatorStrategy, value: string): ScoreRes
     let score = BASE_SCORE[effective];
     reasons.push(`base ${score} for strategy "${effective}"`);
 
+    // Role with its accessible name (button[name="Pay"]): what users see, independent of the DOM.
+    if (effective === 'role' && /\[\s*name\s*=/i.test(value)) {
+        score = 90;
+        reasons.push('role + accessible name — 90');
+    }
+
     // Text-specific nuances
     if (effective === 'text') {
         if (value.length > 40) { score -= 10; reasons.push('long text (>40 chars) is fragile across copy edits'); }

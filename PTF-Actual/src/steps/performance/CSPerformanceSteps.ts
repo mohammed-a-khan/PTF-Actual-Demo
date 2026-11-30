@@ -37,7 +37,7 @@ export class CSPerformanceSteps {
             name: `Load Test - ${users} users`,
             virtualUsers: users,
             duration: duration,
-            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', 'url')
+            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', '')
         });
     }
 
@@ -50,7 +50,7 @@ export class CSPerformanceSteps {
             startUsers: startUsers,
             maxUsers: maxUsers,
             stepDuration: stepDuration,
-            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', 'url')
+            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', '')
         });
     }
 
@@ -64,7 +64,7 @@ export class CSPerformanceSteps {
             spikeUsers: spikeUsers,
             spikeDuration: spikeDuration,
             totalDuration: spikeDuration + 120, // Include baseline periods
-            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', 'url')
+            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', '')
         });
     }
 
@@ -76,7 +76,7 @@ export class CSPerformanceSteps {
             name: `Endurance Test - ${users} users for ${hours}h`,
             virtualUsers: users,
             durationHours: hours,
-            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', 'url')
+            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', '')
         });
     }
 
@@ -88,7 +88,7 @@ export class CSPerformanceSteps {
             name: `Baseline Test - ${users} user(s)`,
             virtualUsers: users,
             duration: 300, // 5 minutes
-            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', 'url')
+            targetUrl: this.config.get('PERFORMANCE_TARGET_URL', '')
         });
     }
 
@@ -97,6 +97,8 @@ export class CSPerformanceSteps {
         if (this.currentScenario) {
             const config = this.currentScenario.getConfiguration();
             config.targetEndpoint = url;
+            // A request method set earlier: its request goes to this URL too.
+            if (config.requestTemplate) config.requestTemplate.url = url;
             this.currentScenario.updateConfiguration(config);
             CSReporter.info(`Target URL set to: ${url}`);
         } else {
@@ -111,7 +113,7 @@ export class CSPerformanceSteps {
             if (!config.requestTemplate) {
                 config.requestTemplate = {
                     method: 'GET' as any,
-                    url: config.targetEndpoint || 'url_end'
+                    url: config.targetEndpoint || ''
                 };
             }
             config.requestTemplate.method = method.toUpperCase() as any;
@@ -490,7 +492,7 @@ export class CSPerformanceSteps {
     static setupUILoadTest(browsers: number, duration: number): void {
         CSReporter.info(`Setting up UI load test: ${browsers} browsers for ${duration} seconds`);
 
-        const targetUrl = this.config.get('PERFORMANCE_TARGET_URL', 'url');
+        const targetUrl = this.config.get('PERFORMANCE_TARGET_URL', '');
 
         this.currentScenario = CSUILoadTestScenario.createUILoadTest({
             name: `UI Load Test - ${browsers} browsers`,

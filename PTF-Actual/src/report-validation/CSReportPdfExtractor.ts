@@ -24,6 +24,7 @@
 import * as fs from 'fs';
 import type { PageContent, TextItem } from './CSReportPdfTypes';
 import type { OcrAdapter } from './CSReportOcrAdapter';
+import { configuredEngine, loadPdfLibrary, writeDualDiff } from './CSPdfDocumentProvider';
 
 /**
  * The minimal shape the extractor needs from pdfjs. Real pdfjs-dist exposes far more;
@@ -94,21 +95,13 @@ export interface PdfJsStyle {
 let cachedPdfJs: PdfJsLoader | null = null;
 async function defaultPdfJsLoader(): Promise<PdfJsLoader> {
     if (cachedPdfJs) return cachedPdfJs;
-    try {
-        // eslint-disable-next-line @typescript-eslint/no-implied-eval
-        const dynamicImport = new Function('specifier', 'return import(specifier)') as (
-            s: string,
-        ) => Promise<{ getDocument: PdfJsLoader['getDocument'] }>;
-        const mod = await dynamicImport('pdfjs-dist/legacy/build/pdf.mjs');
-        assertSupportedPdfJs((mod as { version?: string }).version);
-        cachedPdfJs = { getDocument: mod.getDocument };
-        return cachedPdfJs;
-    } catch (err) {
-        throw new Error(
-            `CSReportPdfExtractor: failed to load pdfjs-dist. ` +
-                `Run: npm install pdfjs-dist. Underlying error: ${(err as Error).message}`,
-        );
-    }
+    // The configured engine (REPORT_PDF_ENGINE): the CS PDF engine, or pdfjs-dist 4.x (see CSPdfDocumentProvider).
+    let lib: Awaited<ReturnType<typeof loadPdfLibrary>>;
+    try { lib = await loadPdfLibrary(); }
+    catch (err) { throw new Error(`CSReportPdfExtractor: ${(err as Error).message}`); }
+    if (lib.engine === 'pdfjs') assertSupportedPdfJs(lib.version);
+    cachedPdfJs = { getDocument: lib.getDocument.bind(lib) as PdfJsLoader['getDocument'] };
+    return cachedPdfJs;
 }
 
 /** pdfjs major version this extractor's geometry handling is written and tested against. */
@@ -233,6 +226,8 @@ export async function extractPagesFromBuffer(
     opts: PdfExtractionOptions = {},
 ): Promise<PageContent[]> {
     const loader = opts.pdfjsLoader ?? (await defaultPdfJsLoader());
+    // pdfjs takes ownership of the bytes: keep a copy for the dual-mode comparison.
+    const dualCopy = !opts.pdfjsLoader && configuredEngine() === 'dual' ? new Uint8Array(data) : null;
     const doc = await loader.getDocument({ data }).promise;
     const disableCombineTextItems = opts.disableCombineTextItems ?? true;
     const filterItem = opts.filterItem;
@@ -278,6 +273,9 @@ export async function extractPagesFromBuffer(
                 });
                 pages[i] = { ...page, textItems: ocrItems };
             }
+        }
+        if (dualCopy) {
+            await writeDualDiff(dualCopy, pages.map((pg) => pg.textItems.map((t) => ({ str: t.str, transform: [t.fontSize, 0, 0, t.fontSize, t.x, t.y], width: t.width, fontName: t.fontName }))), opts.sourcePath ?? null);
         }
         return pages;
     } finally {

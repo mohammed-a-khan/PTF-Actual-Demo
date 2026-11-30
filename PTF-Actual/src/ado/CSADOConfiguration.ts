@@ -170,8 +170,12 @@ export class CSADOConfiguration {
         // Get Personal Access Token (support encrypted tokens)
         let token = this.config.get('ADO_PAT', '');
         if (token.startsWith('ENCRYPTED:')) {
-            // Decrypt token if encrypted
-            token = token.substring(10); // TODO: Add decryption support
+            // Not decrypted by the configuration (no key then): decrypt with the team key, or say why not.
+            const { CSEncryptionUtil } = require('../utils/CSEncryptionUtil');
+            const enc = CSEncryptionUtil.getInstance();
+            const problem = enc.decryptProblem(token);
+            if (problem) { CSReporter.warn(`ADO_PAT ${problem}`); token = ''; }
+            else token = enc.decrypt(token);
         }
         this.pat = token;
 
@@ -223,15 +227,19 @@ export class CSADOConfiguration {
     }
 
     private loadProxyConfiguration(): void {
-        // Default to enabled (true) for organization proxy
-        const proxyEnabled = this.config.getBoolean('ADO_PROXY_ENABLED', true);
+        // On when ADO_PROXY_ENABLED says so; when it is not set, on only if a proxy host is configured.
+        const host = this.config.get('ADO_PROXY_HOST', '').trim();
+        const proxyEnabled = this.config.getBoolean('ADO_PROXY_ENABLED', !!host);
+        if (proxyEnabled && !host) {
+            CSReporter.warn('ADO_PROXY_ENABLED is true but ADO_PROXY_HOST is not set: Azure DevOps calls go without a proxy.');
+            return;
+        }
 
         if (proxyEnabled) {
             this.proxy = {
                 enabled: true,
                 protocol: this.config.get('ADO_PROXY_PROTOCOL', 'http'),
-                // Default to organization proxy server when not configured
-                host: this.config.get('ADO_PROXY_HOST', 'proxy.organization.com'),
+                host,
                 port: this.config.getNumber('ADO_PROXY_PORT', 8080),
                 authRequired: this.config.getBoolean('ADO_PROXY_AUTH_REQUIRED', false),
                 username: this.config.get('ADO_PROXY_USERNAME'),

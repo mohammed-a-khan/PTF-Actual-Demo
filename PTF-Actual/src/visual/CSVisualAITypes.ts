@@ -8,7 +8,14 @@
 export interface SmartVisualResult {
     passed: boolean;
     verdict: 'identical' | 'cosmetic_only' | 'visual_change' | 'structural_change';
-    pixelResult: { passed: boolean; diffPercentage: number };
+    /** diffPercentage: the share of pixels that differ (by more than VISUAL_AI_PIXEL_THRESHOLD per colour channel). */
+    pixelResult: {
+        passed: boolean; diffPercentage: number;
+        changedPixels?: number; totalPixels?: number;
+        /** The box around the changed pixels, in screenshot pixels. */
+        changedArea?: { x: number; y: number; width: number; height: number } | null;
+        sizeChanged?: boolean;
+    };
     perceptualResult: { passed: boolean; hammingDistance: number; maxDistance: number };
     /** B2: DCT-based perceptual hash result (only present when enabled). */
     perceptualDctResult?: { passed: boolean; hammingDistance: number; maxDistance: number; threshold: number; adaptive: boolean };
@@ -17,6 +24,15 @@ export interface SmartVisualResult {
     structuralResult: { passed: boolean; ariaChanges: string[]; layoutChanges: LayoutChange[] };
     message: string;
     recommendations: string[];
+    /** The snapshot, when it was compared, and in which scenario (for reviewing the result later). */
+    snapshot?: string;
+    timestamp?: string;
+    scenario?: string;
+    feature?: string;
+    /** No baseline existed: this run's screenshot became the baseline (it passed without a comparison). */
+    baselineCreated?: boolean;
+    /** Files of the comparison, relative to VISUAL_AI_DIR (diff: the changed pixels marked red). */
+    files?: { baseline: string; actual: string; diff?: string };
 }
 
 export interface LayoutChange {
@@ -54,6 +70,8 @@ export interface StructuralComparisonOptions {
     ignorePositionChanges?: boolean;
     layoutTolerance?: number;
     ignoreRoles?: string[];
+    /** Compare only this element's structure (a CSS selector: a region check); positions relative to it. */
+    scope?: string;
 }
 
 export interface SmartVisualOptions {
@@ -81,6 +99,8 @@ export interface StructuralBaseline {
     ariaSnapshot: string;
     layoutElements: LayoutElementInfo[];
     timestamp: string;
+    /** The region (CSS selector) it is the structure of; none: the whole page. */
+    scope?: string;
 }
 
 export interface PerceptualBaseline {

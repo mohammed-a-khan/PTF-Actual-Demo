@@ -22,7 +22,7 @@ export class CSXMLValidator {
     private namespaces: Map<string, string> = new Map();
     private schemaCache: Map<string, string> = new Map();
 
-    public validate(response: CSResponse, config: CSXMLValidationConfig): CSValidationResult {
+    public async validate(response: CSResponse, config: CSXMLValidationConfig): Promise<CSValidationResult> {
         const errors: CSValidationError[] = [];
         const warnings: string[] = [];
         const startTime = Date.now();
@@ -85,7 +85,7 @@ export class CSXMLValidator {
 
         // Schema validation
         if (config.schema) {
-            const schemaResult = this.validateAgainstSchema(xmlString, config.schema);
+            const schemaResult = await this.validateAgainstSchema(xmlString, config.schema);
             if (!schemaResult.valid) {
                 errors.push(...schemaResult.errors);
             }
@@ -307,6 +307,10 @@ export class CSXMLValidator {
         if (typeof response.body === 'string') {
             return response.body;
         }
+        // An XML response is parsed into an object for other steps: the text as received.
+        if (typeof response.rawBody === 'string') {
+            return response.rawBody;
+        }
 
         if (Buffer.isBuffer(response.body)) {
             return response.body.toString();
@@ -434,7 +438,9 @@ export class CSXMLValidator {
         // Simple XPath evaluation (supports basic paths)
         // In production, you'd use a proper XPath library
         const pathParts = xpath.split('/').filter(p => p);
-        let current = [xmlDoc.documentElement];
+        // An absolute path (/order/status) starts at the document, whose only child is the root element;
+        // a relative one (status) at the root element.
+        let current: any[] = xpath.trim().startsWith('/') ? [{ childNodes: [xmlDoc.documentElement] }] : [xmlDoc.documentElement];
 
         for (const part of pathParts) {
             const next: any[] = [];
@@ -584,52 +590,24 @@ export class CSXMLValidator {
         };
     }
 
-    private validateAgainstSchema(xmlString: string, schema: string): { valid: boolean; errors: CSValidationError[] } {
-        // Basic schema validation
-        // In production, you'd use a proper XSD validator
-        const errors: CSValidationError[] = [];
-
-        CSReporter.debug('XSD schema validation would be performed here');
-
-        // For now, just check if schema is provided
+    /** XSD (W3C XML Schema) validation with libxml2 (xmllint-wasm, no native build): every error with its line. */
+    private async validateAgainstSchema(xmlString: string, schema: string): Promise<{ valid: boolean; errors: CSValidationError[] }> {
         if (!schema) {
-            errors.push({
-                path: 'schema',
-                expected: 'valid XSD schema',
-                actual: 'empty schema',
-                message: 'No XSD schema provided for validation',
-                type: 'xml'
-            });
+            return { valid: false, errors: [{ path: 'schema', expected: 'valid XSD schema', actual: 'empty schema', message: 'No XSD schema provided for validation', type: 'xml' }] };
         }
-
-        return {
-            valid: errors.length === 0,
-            errors
-        };
+        const { validateXML } = require('xmllint-wasm');
+        const result = await validateXML({ xml: { fileName: 'response.xml', contents: xmlString }, schema: { fileName: 'schema.xsd', contents: schema } });
+        const errors: CSValidationError[] = (result.errors || []).map((e: { message: string; loc?: { fileName?: string; lineNumber?: number } }) => ({
+            path: e.loc?.lineNumber ? `line ${e.loc.lineNumber}` : 'xml', expected: 'valid against the XSD', actual: 'invalid',
+            message: `${e.loc?.lineNumber ? `line ${e.loc.lineNumber}: ` : ''}${e.message}`, type: 'xml',
+        }));
+        if (!result.valid && !errors.length) errors.push({ path: 'xml', expected: 'valid against the XSD', actual: 'invalid', message: String(result.rawOutput || 'XSD validation failed').trim(), type: 'xml' });
+        return { valid: result.valid, errors };
     }
 
-    private validateAgainstDtd(xmlString: string, dtd: string): { valid: boolean; errors: CSValidationError[] } {
-        // Basic DTD validation
-        // In production, you'd use a proper DTD validator
-        const errors: CSValidationError[] = [];
-
-        CSReporter.debug('DTD validation would be performed here');
-
-        // For now, just check if DTD is provided
-        if (!dtd) {
-            errors.push({
-                path: 'dtd',
-                expected: 'valid DTD',
-                actual: 'empty DTD',
-                message: 'No DTD provided for validation',
-                type: 'xml'
-            });
-        }
-
-        return {
-            valid: errors.length === 0,
-            errors
-        };
+    /** DTD validation is not available (the libxml2 build has no DTD validation): an error, never a silent pass. */
+    private validateAgainstDtd(_xmlString: string, _dtd: string): { valid: boolean; errors: CSValidationError[] } {
+        return { valid: false, errors: [{ path: 'dtd', expected: 'DTD validation', actual: 'not supported', message: 'DTD validation is not supported: validate against an XSD instead (response body should match XML schema in "<file>.xsd").', type: 'xml' }] };
     }
 
     public expectXPath(xpath: string, value?: string): CSXMLValidationConfig {

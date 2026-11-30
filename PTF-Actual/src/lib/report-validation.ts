@@ -8,3 +8,4 @@
  */
 
 export * from '../report-validation/index';
+export * from '../report-validation/compare/index';

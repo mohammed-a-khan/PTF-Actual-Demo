@@ -205,6 +205,17 @@ export class CSVisualBaselineStore {
             : mean + k * stddev;  // Hamming distance: anything above is suspicious
     }
 
+    /**
+     * Forget a snapshot's learned scores (its baseline was replaced: scores against the old picture do not
+     * describe the new one's noise). Works whether or not learning is switched on.
+     */
+    public reset(snapshotName: string): void {
+        const store = this.ensureDataStore();
+        let changed = false;
+        for (const k of Object.keys(store.entries)) if (k.startsWith(`${snapshotName}__`)) { delete store.entries[k]; changed = true; }
+        if (changed) { this.dirty = true; this.flush(); }
+    }
+
     /** Inspection helper for reports. */
     public snapshot(): BaselineDataStore {
         return JSON.parse(JSON.stringify(this.ensureDataStore())) as BaselineDataStore;

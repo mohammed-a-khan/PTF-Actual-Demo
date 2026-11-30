@@ -5,6 +5,8 @@ import * as http from 'http';
 import * as https from 'https';
 import { CSProxyConfig } from '../types/CSApiTypes';
 import { CSReporter } from '../../reporter/CSReporter';
+import { SocksProxyAgent } from 'socks-proxy-agent';
+import { connectThroughProxy, ProxyServer, ProxyTunnelAgent, ProxyTunnelHttpAgent, viaProxy } from './CSProxyTunnel';
 
 export interface CSProxyRule {
     pattern: string | RegExp;
@@ -16,6 +18,9 @@ export interface CSProxyAuth {
     username: string;
     password: string;
     type?: 'basic' | 'digest' | 'ntlm';
+    /** NTLM: the Windows domain (or the user as DOMAIN\\user). */
+    domain?: string;
+    workstation?: string;
 }
 
 export interface CSAdvancedProxyConfig extends CSProxyConfig {
@@ -243,142 +248,68 @@ export class CSProxyManager {
         return this.defaultProxy;
     }
 
+    /** A proxy's sign-in for the tunnel (Basic, NTLM or Digest; see CSProxyTunnel). */
+    private tunnelProxy(p: CSAdvancedProxyConfig): ProxyServer {
+        const auth = p.auth as (CSProxyAuth & { domain?: string; workstation?: string }) | undefined;
+        return {
+            host: p.host, port: p.port, timeoutMs: p.timeout,
+            ...(auth ? { auth: { type: auth.type || 'basic', username: auth.username, password: auth.password, domain: auth.domain, workstation: auth.workstation } } : {}),
+        };
+    }
+
+    private agentFor(p: CSAdvancedProxyConfig, kind: 'https' | 'http' | 'socks'): http.Agent {
+        const key = `${kind}|${p.protocol ?? 'http'}://${p.auth ? `${p.auth.username}@` : ''}${p.host}:${p.port}`;
+        let a = this.connectionCache.get(key) as http.Agent | undefined;
+        if (!a) {
+            if (kind === 'socks') {
+                const scheme = p.protocol === 'socks4' ? 'socks4' : 'socks5';
+                const cred = p.auth ? `${encodeURIComponent(p.auth.username)}:${encodeURIComponent(p.auth.password)}@` : '';
+                a = new SocksProxyAgent(`${scheme}://${cred}${p.host}:${p.port}`) as unknown as http.Agent;
+            } else {
+                const opts = { keepAlive: p.keepAlive !== false, ...(p.maxSockets ? { maxSockets: p.maxSockets } : {}), ...(p.rejectUnauthorized === false ? { rejectUnauthorized: false } : {}) };
+                a = kind === 'https' ? new ProxyTunnelAgent(this.tunnelProxy(p), opts) : new ProxyTunnelHttpAgent(this.tunnelProxy(p), opts);
+            }
+            this.connectionCache.set(key, a);
+        }
+        return a;
+    }
+
+    /**
+     * Send a request through the proxy: https:// through a CONNECT tunnel (TLS to the server), http:// forwarded to
+     * the proxy (or tunnelled when the proxy needs NTLM / Digest), SOCKS through socks-proxy-agent. The proxy's
+     * sign-in: Basic, NTLM or Digest. `proxy`: the request's own proxy (a step), else the configured one for the URL.
+     * Returns false when the URL goes direct.
+     */
+    public route(targetUrl: string, requestOptions: http.RequestOptions, proxy?: CSProxyConfig): boolean {
+        this.ensureInitialized();
+        const p = (proxy as CSAdvancedProxyConfig | undefined) ?? this.getProxyForUrl(targetUrl);
+        if (!p) return false;
+        if (p.protocol === 'socks' || p.protocol === 'socks4' || p.protocol === 'socks5') {
+            requestOptions.agent = this.agentFor(p, 'socks');
+            return true;
+        }
+        const isHttps = new URL(targetUrl).protocol === 'https:';
+        const via = viaProxy(targetUrl, this.tunnelProxy(p), { https: isHttps ? this.agentFor(p, 'https') as https.Agent : undefined, http: !isHttps ? this.agentFor(p, 'http') : undefined });
+        if (via.agent) requestOptions.agent = via.agent;
+        else {
+            // Forwarded: to the proxy, with the full address; its own connection pool.
+            requestOptions.agent = undefined;
+            requestOptions.hostname = via.hostname; requestOptions.port = via.port; requestOptions.path = via.path;
+            requestOptions.headers = { ...(requestOptions.headers || {}), ...(via.headers || {}), ...(p.headers || {}) };
+        }
+        return true;
+    }
+
+    /** An agent for `targetUrl` through its proxy (https: a tunnel; http: a tunnel too), or a direct agent. */
     public createProxyAgent(targetUrl: string, options?: http.RequestOptions): http.Agent | https.Agent {
         this.ensureInitialized();
         const proxyConfig = this.getProxyForUrl(targetUrl);
-
-        if (!proxyConfig) {
-            // No proxy needed, return standard agent
-            const parsed = new URL(targetUrl);
-            return parsed.protocol === 'https:'
-                ? new https.Agent(options as any)
-                : new http.Agent(options as any);
-        }
-
-        // Create proxy agent based on proxy type
-        return this.createProxyAgentForConfig(proxyConfig, targetUrl, options);
+        const isHttps = new URL(targetUrl).protocol === 'https:';
+        if (!proxyConfig) return isHttps ? new https.Agent(options as any) : new http.Agent(options as any);
+        if (proxyConfig.protocol === 'socks' || proxyConfig.protocol === 'socks4' || proxyConfig.protocol === 'socks5') return this.agentFor(proxyConfig, 'socks');
+        return this.agentFor(proxyConfig, isHttps ? 'https' : 'http');
     }
 
-    private createProxyAgentForConfig(
-        proxyConfig: CSAdvancedProxyConfig,
-        targetUrl: string,
-        options?: http.RequestOptions
-    ): http.Agent | https.Agent {
-        const cacheKey = `${proxyConfig.host}:${proxyConfig.port}:${proxyConfig.protocol}`;
-
-        // Check cache
-        if (this.connectionCache.has(cacheKey)) {
-            return this.connectionCache.get(cacheKey);
-        }
-
-        let agent: http.Agent | https.Agent;
-
-        if (proxyConfig.protocol === 'socks' || proxyConfig.protocol === 'socks5') {
-            agent = this.createSocksAgent(proxyConfig, targetUrl, options);
-        } else if (proxyConfig.tunnel) {
-            agent = this.createTunnelAgent(proxyConfig, targetUrl, options);
-        } else {
-            agent = this.createHttpProxyAgent(proxyConfig, targetUrl, options);
-        }
-
-        // Cache the agent
-        this.connectionCache.set(cacheKey, agent);
-
-        return agent;
-    }
-
-    private createHttpProxyAgent(
-        proxyConfig: CSAdvancedProxyConfig,
-        targetUrl: string,
-        options?: http.RequestOptions
-    ): http.Agent | https.Agent {
-        const parsed = new URL(targetUrl);
-        const isHttps = parsed.protocol === 'https:';
-
-        const agentOptions: https.AgentOptions = {
-            ...options,
-            host: proxyConfig.host,
-            port: proxyConfig.port,
-            path: targetUrl,
-            rejectUnauthorized: proxyConfig.rejectUnauthorized !== false,
-            keepAlive: proxyConfig.keepAlive,
-            keepAliveMsecs: proxyConfig.keepAliveMsecs,
-            maxSockets: proxyConfig.maxSockets,
-            maxFreeSockets: proxyConfig.maxFreeSockets
-        };
-
-        // Add proxy authentication
-        if (proxyConfig.auth) {
-            const authHeader = this.createAuthHeader(proxyConfig.auth);
-            (agentOptions as any).headers = {
-                ...(agentOptions as any).headers,
-                'Proxy-Authorization': authHeader
-            };
-        }
-
-        return isHttps
-            ? new https.Agent(agentOptions)
-            : new http.Agent(agentOptions);
-    }
-
-    private createTunnelAgent(
-        proxyConfig: CSAdvancedProxyConfig,
-        targetUrl: string,
-        options?: http.RequestOptions
-    ): https.Agent {
-        // Implement HTTP CONNECT tunneling for HTTPS through HTTP proxy
-        const agent = new https.Agent({
-            ...options,
-            proxy: {
-                host: proxyConfig.host,
-                port: proxyConfig.port,
-                headers: {}
-            }
-        } as any);
-
-        // Add proxy authentication
-        if (proxyConfig.auth) {
-            const authHeader = this.createAuthHeader(proxyConfig.auth);
-            (agent as any).proxy.headers['Proxy-Authorization'] = authHeader;
-        }
-
-        return agent;
-    }
-
-    private createSocksAgent(
-        proxyConfig: CSAdvancedProxyConfig,
-        targetUrl: string,
-        options?: http.RequestOptions
-    ): http.Agent | https.Agent {
-        // SOCKS proxy implementation
-        // In production, you'd use a library like socks-proxy-agent
-        CSReporter.warn('SOCKS proxy support requires additional implementation');
-
-        // Fallback to standard agent
-        const parsed = new URL(targetUrl);
-        return parsed.protocol === 'https:'
-            ? new https.Agent(options as any)
-            : new http.Agent(options as any);
-    }
-
-    private createAuthHeader(auth: CSProxyAuth): string {
-        switch (auth.type) {
-            case 'basic':
-            default:
-                const credentials = Buffer.from(`${auth.username}:${auth.password}`).toString('base64');
-                return `Basic ${credentials}`;
-
-            case 'digest':
-                // Digest authentication requires challenge-response
-                CSReporter.warn('Digest proxy authentication requires challenge-response implementation');
-                return '';
-
-            case 'ntlm':
-                // NTLM authentication requires multi-step negotiation
-                CSReporter.warn('NTLM proxy authentication requires negotiation implementation');
-                return '';
-        }
-    }
 
     public async loadPacScript(pacUrl: string): Promise<void> {
         try {
@@ -466,37 +397,17 @@ export class CSProxyManager {
         return availableProxies[index];
     }
 
-    public async testProxy(proxyConfig: CSAdvancedProxyConfig, testUrl: string = 'http://www.google.com'): Promise<boolean> {
-        return new Promise((resolve) => {
-            const options: http.RequestOptions = {
-                host: proxyConfig.host,
-                port: proxyConfig.port,
-                path: testUrl,
-                method: 'HEAD',
-                timeout: proxyConfig.timeout || 5000
-            };
-
-            if (proxyConfig.auth) {
-                options.headers = {
-                    'Proxy-Authorization': this.createAuthHeader(proxyConfig.auth)
-                };
-            }
-
-            const req = http.request(options, (res) => {
-                resolve(res.statusCode !== undefined && res.statusCode < 500);
-            });
-
-            req.on('error', () => {
-                resolve(false);
-            });
-
-            req.on('timeout', () => {
-                req.destroy();
-                resolve(false);
-            });
-
-            req.end();
-        });
+    /** Whether the proxy lets us through to testUrl's host (a CONNECT tunnel with the proxy's sign-in). */
+    public async testProxy(proxyConfig: CSAdvancedProxyConfig, testUrl: string = 'https://www.example.com'): Promise<boolean> {
+        const u = new URL(testUrl);
+        try {
+            const socket = await connectThroughProxy({ ...this.tunnelProxy(proxyConfig), timeoutMs: proxyConfig.timeout || 5000 }, u.hostname, Number(u.port) || (u.protocol === 'https:' ? 443 : 80));
+            socket.destroy();
+            return true;
+        } catch (e) {
+            CSReporter.debug(`Proxy test failed: ${(e as Error).message}`);
+            return false;
+        }
     }
 
     public clearCache(): void {

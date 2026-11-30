@@ -9,6 +9,10 @@ import { CSRecordMatcher, RecordMatchConfig, DatasetMatchResult } from '../../ap
 import { CSFieldMapper, FieldMapping } from '../../api/comparison/CSFieldMapper';
 import { CSReporter } from '../../reporter/CSReporter';
 import { CSPlaceholderResolver } from '../../api/templates/CSPlaceholderResolver';
+import { CSJsonPath } from '../../api/utils/CSJsonPath';
+import { DatabaseContext } from '../../database/context/DatabaseContext';
+import { CSConfigurationManager } from '../../core/CSConfigurationManager';
+import { CSBDDContext } from '../../bdd/CSBDDContext';
 
 /**
  * Database-API Integration Step Definitions
@@ -37,6 +41,40 @@ export class CSDatabaseAPISteps {
         this.placeholderResolver = new CSPlaceholderResolver();
     }
 
+    /**
+     * The connection the steps use: the one "user connects to … database" made active, else one named
+     * "default", else the only open one.
+     */
+    private connection(): { db: CSDatabase; name: string } {
+        const active = DatabaseContext.getInstance().getActiveConnectionName();
+        for (const name of [active, 'default']) {
+            if (!name) continue;
+            try { return { db: this.dbManager.getConnection(name), name }; } catch { /* not opened through the manager */ }
+        }
+        throw new Error('No database connection: connect first (user connects to "ALIAS" database, with DB_ALIAS_* in the configuration).');
+    }
+
+    /** A DB_QUERY_<name> of the project (with or without the prefix), else the text itself (SQL). */
+    private namedQuery(query: string): string {
+        const q = query.trim();
+        if (!/^[A-Za-z_][\w]*$/.test(q)) return query;
+        const key = /^DB_QUERY_/i.test(q) ? q : `DB_QUERY_${q}`;
+        const sql = CSConfigurationManager.getInstance().get(key);
+        return sql ? String(sql) : query;
+    }
+
+    /** The rows of a stored result, for the comparison steps that read db.query.<name>. */
+    private keepRows(name: string, rows: any[]): void {
+        try { CSBDDContext.getInstance().setVariable(`db.query.${name}`, rows); } catch { /* no scenario context */ }
+    }
+
+    /** A path in the response: a JSON path ($.a[0].b, filters) or dot parts (a.b); one match is that value. */
+    private atPath(data: any, path: string): any {
+        const r = CSJsonPath.query(data, path.trim().startsWith('$') ? path : `$.${path}`);
+        if (r.multi) return r.values.length === 1 ? r.values[0] : r.values.length ? r.values : undefined;
+        return r.values.length ? r.values[0] : undefined;
+    }
+
     private resolveWithContext(template: string): string {
         const apiContext = this.apiContextManager.getCurrentContext();
         const variables = apiContext.getAllVariables();
@@ -56,20 +94,21 @@ export class CSDatabaseAPISteps {
     @CSBDDStepDef('I execute query {string} and store results as {string}')
     async executeQueryAndStore(query: string, resultName: string): Promise<void> {
         try {
-            // Resolve placeholders in query (${variableName})
-            const resolvedQuery = this.resolveWithContext(query);
+            // A DB_QUERY_<name> of the project, or SQL; placeholders (${variableName}) resolved
+            const resolvedQuery = this.resolveWithContext(this.namedQuery(query));
 
             CSReporter.info(`Executing SQL query: ${resultName}`);
             CSReporter.debug(`Query: ${resolvedQuery}`);
 
             // Get default database connection
-            const db = this.dbManager.getConnection('default');
+            const { db, name: connectionName } = this.connection();
             const resultSet = await db.execute(resolvedQuery);
 
             // Store in cache
+            this.keepRows(resultName, resultSet.rows);
             this.queryCache.storeResultSet(resultName, resultSet, {
                 query: resolvedQuery,
-                connectionName: 'default'
+                connectionName
             });
 
             CSReporter.pass(`Query executed and stored as '${resultName}': ${resultSet.rowCount} rows`);
@@ -100,17 +139,19 @@ export class CSDatabaseAPISteps {
             });
 
             CSReporter.info(`Executing parameterized SQL query: ${resultName}`);
+            query = this.namedQuery(query);
             CSReporter.debug(`Query: ${query}`);
             CSReporter.debug(`Parameters: ${JSON.stringify(params)}`);
 
-            const db = this.dbManager.getConnection('default');
+            const { db, name: connectionName } = this.connection();
             const resultSet = await db.execute(query, params);
 
             // Store in cache
+            this.keepRows(resultName, resultSet.rows);
             this.queryCache.storeResultSet(resultName, resultSet, {
                 query,
                 parameters: params,
-                connectionName: 'default'
+                connectionName
             });
 
             CSReporter.pass(`Parameterized query executed: ${resultSet.rowCount} rows`);
@@ -124,34 +165,29 @@ export class CSDatabaseAPISteps {
      * Execute stored procedure with data table parameters
      *
      * @example
-     * Given I execute stored procedure "GetUserDetails" with parameters:
-     *   | userId        | 12345 |
+     * Given I execute stored procedure "GetUserDetails" and store as "userDetails" with parameters:
+     *   | userId         | 12345 |
      *   | includeHistory | true  |
-     * And store as "userDetails"
+     * (each row: the parameter's name and its value, or only the value; in order)
      */
-    @CSBDDStepDef('I execute stored procedure {string} with parameters: {dataTable} and store as {string}')
-    async executeStoredProcedure(
+    @CSBDDStepDef('I execute stored procedure {string} and store as {string} with parameters:')
+    async executeStoredProcedureStep(procedureName: string, resultName: string, parameters: any): Promise<void> {
+        await this.executeStoredProcedure(procedureName, parameters, resultName);
+    }
+
+    private async executeStoredProcedure(
         procedureName: string,
-        parameters: Array<{[key: string]: string}>,
+        parameters: any,
         resultName: string
     ): Promise<void> {
         try {
-            // Convert data table to parameter array
-            const params: any[] = [];
-            parameters.forEach(row => {
-                const key = Object.keys(row)[0];
-                let value: any = row[key];
-
-                // Try to resolve as variable
-                value = this.resolveWithContext(String(value));
-
-                params.push(value);
-            });
+            // The table's rows in order: the value (the last cell of a row), {{variables}} filled in
+            const params: any[] = tableRows(parameters).map(row => this.resolveWithContext(String(row[row.length - 1] ?? '')));
 
             CSReporter.info(`Executing stored procedure: ${procedureName}`);
             CSReporter.debug(`Parameters: ${JSON.stringify(params)}`);
 
-            const db = this.dbManager.getConnection('default');
+            const { db, name: connectionName } = this.connection();
 
             // Build CALL statement
             const placeholders = params.map(() => '?').join(', ');
@@ -160,10 +196,11 @@ export class CSDatabaseAPISteps {
             const resultSet = await db.execute(callStatement, params);
 
             // Store in cache
+            this.keepRows(resultName, resultSet.rows);
             this.queryCache.storeResultSet(resultName, resultSet, {
                 query: callStatement,
                 parameters: params,
-                connectionName: 'default'
+                connectionName
             });
 
             CSReporter.pass(`Stored procedure executed: ${resultSet.rowCount} rows`);
@@ -236,24 +273,13 @@ export class CSDatabaseAPISteps {
      *   | first_name | firstName |
      *   | last_name  | lastName  |
      */
-    @CSBDDStepDef('I validate response path {string} against query result {string} with mapping: {dataTable}')
+    @CSBDDStepDef('I validate response path {string} against query result {string} with mapping:')
     async validateResponseWithFieldMapping(
         responsePath: string,
         queryResultName: string,
-        mappingTable: Array<{[key: string]: string}>
+        mappingTable: any
     ): Promise<void> {
-        // Convert data table to field mappings
-        const mappings: FieldMapping[] = [];
-
-        mappingTable.forEach(row => {
-            const entries = Object.entries(row);
-            if (entries.length === 2) {
-                mappings.push({
-                    source: entries[0][1],  // DB field
-                    target: entries[1][1]   // API field
-                });
-            }
-        });
+        const mappings = fieldMappings(mappingTable);
 
         await this.validateWithMapping(responsePath, queryResultName, null, mappings);
     }
@@ -282,24 +308,14 @@ export class CSDatabaseAPISteps {
      *   | user_id    | id        |
      *   | first_name | firstName |
      */
-    @CSBDDStepDef('I validate response path {string} against query result {string} using key {string} with mapping: {dataTable}')
+    @CSBDDStepDef('I validate response path {string} against query result {string} using key {string} with mapping:')
     async validateResponseWithKeyAndMapping(
         responsePath: string,
         queryResultName: string,
         keyField: string,
-        mappingTable: Array<{[key: string]: string}>
+        mappingTable: any
     ): Promise<void> {
-        const mappings: FieldMapping[] = [];
-
-        mappingTable.forEach(row => {
-            const entries = Object.entries(row);
-            if (entries.length === 2) {
-                mappings.push({
-                    source: entries[0][1],
-                    target: entries[1][1]
-                });
-            }
-        });
+        const mappings = fieldMappings(mappingTable);
 
         await this.validateWithMapping(responsePath, queryResultName, keyField, mappings);
     }
@@ -340,24 +356,18 @@ export class CSDatabaseAPISteps {
             ? JSON.parse(response.body)
             : response.body;
 
-        const responsePath = responseField.split('.');
-        let responseValue: any = responseData;
-
-        for (const segment of responsePath) {
-            if (responseValue && typeof responseValue === 'object') {
-                responseValue = responseValue[segment];
-            } else {
-                throw new Error(`Response path '${responseField}' not found`);
-            }
+        const responseValue = this.atPath(responseData, responseField);
+        if (responseValue === undefined) {
+            throw new Error(`Response path '${responseField}' not found`);
         }
 
         const dbValue = dbRow[dbField];
 
-        // Compare values (string comparison)
+        // Compare values: numbers as numbers, a database date with a response date, else the text
         const responseStr = String(responseValue).trim();
-        const dbStr = String(dbValue).trim();
+        const dbStr = dbValue instanceof Date ? dbValue.toISOString() : String(dbValue).trim();
 
-        if (responseStr !== dbStr) {
+        if (!new CSRecordMatcher({ trimValues: true, caseSensitive: true, treatNullAsEmpty: true }).valuesEqual(dbValue, responseValue)) {
             CSReporter.error(
                 `Field validation failed:\n` +
                 `  Response field '${responseField}': ${responseStr}\n` +
@@ -388,7 +398,7 @@ export class CSDatabaseAPISteps {
             CSReporter.info(`Checking data existence in table: ${tableName}`);
             CSReporter.debug(`WHERE clause: ${resolvedWhere}`);
 
-            const db = this.dbManager.getConnection('default');
+            const { db, name: connectionName } = this.connection();
             const resultSet = await db.execute(query);
 
             if (resultSet.rows.length === 0) {
@@ -414,14 +424,13 @@ export class CSDatabaseAPISteps {
      * Check if stored procedure with parameters returns data
      *
      * @example
-     * Then I check if stored procedure "CheckOrderExists" with parameters:
+     * Then I check if stored procedure "CheckOrderExists" returns data with parameters:
      *   | orderId | 12345 |
-     * Returns data
      */
-    @CSBDDStepDef('I check if stored procedure {string} with parameters: {dataTable} returns data')
+    @CSBDDStepDef('I check if stored procedure {string} returns data with parameters:')
     async checkStoredProcedureReturnsData(
         procedureName: string,
-        parameters: Array<{[key: string]: string}>
+        parameters: any
     ): Promise<void> {
         try {
             // Execute stored procedure
@@ -477,15 +486,9 @@ export class CSDatabaseAPISteps {
             ? JSON.parse(response.body)
             : response.body;
 
-        const pathSegments = responsePath.split('.');
-        let apiRecords: any = responseData;
-
-        for (const segment of pathSegments) {
-            if (apiRecords && typeof apiRecords === 'object') {
-                apiRecords = apiRecords[segment];
-            } else {
-                throw new Error(`Response path '${responsePath}' not found`);
-            }
+        let apiRecords: any = this.atPath(responseData, responsePath);
+        if (apiRecords === undefined) {
+            throw new Error(`Response path '${responsePath}' not found`);
         }
 
         if (!Array.isArray(apiRecords)) {
@@ -533,6 +536,14 @@ export class CSDatabaseAPISteps {
             );
         }
 
+        // The values of each matched record: the mapped fields (else the fields both have)
+        const differences = matcher.fieldDifferences(matchResult, dbRecordsToMatch, apiRecords,
+            fieldMappings && fieldMappings.length ? fieldMappings.map((m) => m.target) : undefined,
+            (r, i) => (keyField && r[keyField] !== undefined ? `${keyField} ${JSON.stringify(r[keyField])}` : `record ${i + 1}`));
+        if (differences.length) {
+            throw new Error(`Validation failed: ${differences.length} difference(s) with the database:\n  ${differences.join('\n  ')}`);
+        }
+
         CSReporter.pass(
             `✓ All ${matchResult.matchedCount} record(s) validated successfully`
         );
@@ -575,4 +586,16 @@ export class CSDatabaseAPISteps {
             }
         });
     }
+}
+
+/** The rows of a step's table (a DataTable, or rows already as arrays). */
+function tableRows(table: any): string[][] {
+    if (!table) return [];
+    const rows = typeof table.raw === 'function' ? table.raw() : table;
+    return Array.isArray(rows) ? rows.map((r: any) => (Array.isArray(r) ? r.map((c: any) => String(c ?? '').trim()) : Object.values(r).map((c: any) => String(c ?? '').trim()))) : [];
+}
+
+/** A mapping table: each row | database column | response field |. */
+function fieldMappings(table: any): FieldMapping[] {
+    return tableRows(table).filter((r) => r.length >= 2 && r[0] && r[1]).map((r) => ({ source: r[0], target: r[1] }));
 }

@@ -16,6 +16,7 @@ interface ChartData {
 
 interface ChartDataset {
     label?: string;
+    /** In a line chart a null value is a gap (nothing measured), not a 0. */
     data: number[];
     backgroundColor?: string | string[];
     borderColor?: string | string[];
@@ -172,6 +173,25 @@ class CSChart {
             xAxisExtra = 30 + layout.extraBottomPadding;
         }
 
+        // A line chart's y-axis labels (and its title) are drawn left of the plot: keep room for them,
+        // and for the first x label (centred, or rotated to the left), so neither is cut at the edge.
+        let gutter = 0;
+        if (this.type === 'line') {
+            this.ctx.save();
+            const y = this.options.scales?.y || {};
+            const max = typeof y.max === 'number' ? y.max : Math.max(1, ...this.data.datasets.flatMap((d) => d.data.filter((v) => typeof v === 'number')));
+            const axis = CSChart.axisSteps(max);
+            this.ctx.font = '11px Arial';
+            let widest = 0;
+            for (let i = 0; i <= axis.lines; i++) widest = Math.max(widest, this.ctx.measureText(axis.label((max * i) / axis.lines) + (y.suffix || '')).width);
+            this.ctx.font = '10px Arial';
+            const first = this.data.labels[0] ? this.ctx.measureText(String(this.data.labels[0]).slice(0, 15)).width : 0;
+            this.ctx.restore();
+            const firstNeeds = this.data.labels.length > 5 ? first * Math.cos(Math.PI / 6) : first / 2;
+            gutter = Math.max(widest + 12 + (y.title?.text ? 16 : 0), firstNeeds) - padding + 8;
+            gutter = Math.max(0, Math.ceil(gutter));
+        }
+
         // Calculate chart area based on legend position
         if (legendPosition === 'right') {
             this.chartArea = {
@@ -200,6 +220,7 @@ class CSChart {
                 height: legendHeight,
             };
         }
+        if (gutter) { this.chartArea.x += gutter; this.chartArea.width -= gutter; }
     }
 
     private setupEventListeners(): void {
@@ -547,18 +568,36 @@ class CSChart {
     private renderLineChart(): void {
         const datasets = this.data.datasets;
         const pointCount = this.data.labels.length;
-        const pointSpacing = pointCount > 1 ? this.chartArea.width / (pointCount - 1) : this.chartArea.width;
+        const pointSpacing = pointCount > 1 ? this.chartArea.width / (pointCount - 1) : 0;
+        const xOf = (index: number) => (pointCount > 1 ? this.chartArea.x + index * pointSpacing : this.chartArea.x + this.chartArea.width / 2);
+        const yScale = this.options.scales?.y || {};
+        const suffix: string = yScale.suffix || '';
+        // The plot's baseline is the grid's (drawGrid): values map onto the same lines as the axis labels.
+        const plotHeight = this.chartArea.height - 40;
+        const baseY = this.chartArea.y + plotHeight;
+        const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-        // Find max values for each y-axis
+        // Find max values for each y-axis (a fixed max, e.g. 100 for a percentage, wins)
         const maxValues: Record<string, number> = {};
         datasets.forEach(dataset => {
             const yAxisId = dataset.yAxisID || 'y';
-            const maxVal = Math.max(...dataset.data);
+            const maxVal = Math.max(0, ...dataset.data.filter(isNum));
             maxValues[yAxisId] = Math.max(maxValues[yAxisId] || 0, maxVal);
         });
+        if (typeof yScale.max === 'number') maxValues['y'] = yScale.max;
 
         // Draw grid for primary axis
-        this.drawGrid(maxValues['y'] || 100);
+        this.drawGrid(maxValues['y'] || 100, suffix);
+        if (yScale.title?.text) {
+            this.ctx.save();
+            this.ctx.fillStyle = this.themeColor('--text-secondary', '#666');
+            this.ctx.font = '11px Arial';
+            this.ctx.textAlign = 'center';
+            this.ctx.translate(12, this.chartArea.y + plotHeight / 2);
+            this.ctx.rotate(-Math.PI / 2);
+            this.ctx.fillText(String(yScale.title.text), 0, 0);
+            this.ctx.restore();
+        }
 
         // Draw secondary y-axis if needed
         const hasSecondaryAxis = Object.keys(maxValues).length > 1;
@@ -567,73 +606,63 @@ class CSChart {
         }
 
         // Draw each dataset
-        datasets.forEach((dataset, datasetIndex) => {
+        datasets.forEach((dataset) => {
             const yAxisId = dataset.yAxisID || 'y';
             const maxValue = maxValues[yAxisId] || 100; // Prevent division by zero
 
-            // Calculate points
-            const points: Array<{x: number, y: number, originalY: number}> = [];
-            dataset.data.forEach((value, index) => {
-                const animatedValue = value * this.animationProgress;
-                const x = this.chartArea.x + index * pointSpacing;
-                const y = this.chartArea.y + this.chartArea.height - 60 - (animatedValue / maxValue) * (this.chartArea.height - 80);
-                points.push({
+            // Points; a missing value (null: nothing was measured) is a gap, never drawn as 0.
+            const segments: Array<Array<{ x: number; y: number; originalY: number }>> = [[]];
+            (dataset.data as Array<number | null>).forEach((value, index) => {
+                if (!isNum(value)) { if (segments[segments.length - 1].length) segments.push([]); return; }
+                const x = xOf(index);
+                segments[segments.length - 1].push({
                     x,
-                    y,
-                    originalY: this.chartArea.y + this.chartArea.height - 60 - (value / maxValue) * (this.chartArea.height - 80)
+                    y: baseY - ((value * this.animationProgress) / maxValue) * plotHeight,
+                    originalY: baseY - (value / maxValue) * plotHeight,
                 });
             });
 
-            // Draw line
-            this.ctx.beginPath();
-            this.ctx.strokeStyle = dataset.borderColor as string || '#3b82f6';
-            this.ctx.lineWidth = dataset.borderWidth || 2;
-
-            points.forEach((point, index) => {
-                if (index === 0) {
-                    this.ctx.moveTo(point.x, point.y);
-                } else {
-                    // Apply tension for smooth curves
-                    if (dataset.tension && dataset.tension > 0 && index > 0) {
-                        const cp1x = points[index - 1].x + pointSpacing * dataset.tension;
-                        const cp1y = points[index - 1].y;
-                        const cp2x = point.x - pointSpacing * dataset.tension;
-                        const cp2y = point.y;
-                        this.ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, point.x, point.y);
+            for (const points of segments.filter((p) => p.length)) {
+                this.ctx.beginPath();
+                this.ctx.strokeStyle = dataset.borderColor as string || '#3b82f6';
+                this.ctx.lineWidth = dataset.borderWidth || 2;
+                points.forEach((point, index) => {
+                    if (index === 0) { this.ctx.moveTo(point.x, point.y); return; }
+                    const prev = points[index - 1];
+                    if (dataset.tension && dataset.tension > 0) {
+                        const dx = (point.x - prev.x) * dataset.tension;
+                        this.ctx.bezierCurveTo(prev.x + dx, prev.y, point.x - dx, point.y, point.x, point.y);
                     } else {
                         this.ctx.lineTo(point.x, point.y);
                     }
-                }
-            });
-
-            this.ctx.stroke();
-
-            // Fill area under line if specified
-            if (dataset.fill) {
-                this.ctx.lineTo(points[points.length - 1].x, this.chartArea.y + this.chartArea.height - 40);
-                this.ctx.lineTo(points[0].x, this.chartArea.y + this.chartArea.height - 40);
-                this.ctx.closePath();
-                this.ctx.fillStyle = dataset.backgroundColor as string || 'rgba(59, 130, 246, 0.1)';
-                this.ctx.fill();
-            }
-
-            // Draw points (only after animation)
-            if (this.animationProgress >= 1) {
-                points.forEach((point, index) => {
-                    this.ctx.beginPath();
-                    this.ctx.arc(point.x, point.originalY, 4, 0, Math.PI * 2);
-                    this.ctx.fillStyle = dataset.borderColor as string || '#3b82f6';
-                    this.ctx.fill();
-                    this.ctx.strokeStyle = '#fff';
-                    this.ctx.lineWidth = 2;
-                    this.ctx.stroke();
                 });
+                this.ctx.stroke();
+
+                if (dataset.fill && points.length > 1) {
+                    this.ctx.lineTo(points[points.length - 1].x, baseY);
+                    this.ctx.lineTo(points[0].x, baseY);
+                    this.ctx.closePath();
+                    this.ctx.fillStyle = dataset.backgroundColor as string || 'rgba(59, 130, 246, 0.1)';
+                    this.ctx.fill();
+                }
+
+                if (this.animationProgress >= 1) {
+                    points.forEach((point) => {
+                        this.ctx.beginPath();
+                        this.ctx.arc(point.x, point.originalY, 4, 0, Math.PI * 2);
+                        this.ctx.fillStyle = dataset.borderColor as string || '#3b82f6';
+                        this.ctx.fill();
+                        this.ctx.strokeStyle = '#fff';
+                        this.ctx.lineWidth = 2;
+                        this.ctx.stroke();
+                    });
+                }
             }
         }); // End datasets.forEach
 
-        // Draw labels with rotation to prevent overlap
+        // The x labels, just under the axis (rotated when there are many)
         this.data.labels.forEach((label, index) => {
-            const x = this.chartArea.x + index * pointSpacing;
+            const x = xOf(index);
             this.ctx.fillStyle = this.themeColor('--text-secondary', '#666');
             this.ctx.font = '10px Arial';
 
@@ -642,10 +671,9 @@ class CSChart {
                 return;
             }
 
-            // Rotate labels if there are more than 5
             if (this.data.labels.length > 5) {
                 this.ctx.save();
-                this.ctx.translate(x, this.chartArea.y + this.chartArea.height + 5);
+                this.ctx.translate(x, baseY + 10);
                 this.ctx.rotate(-Math.PI / 6);
                 this.ctx.textAlign = 'right';
                 const truncatedLabel = label.length > 12 ? label.substring(0, 12) + '...' : label;
@@ -654,7 +682,7 @@ class CSChart {
             } else {
                 this.ctx.textAlign = 'center';
                 const truncatedLabel = label.length > 15 ? label.substring(0, 15) + '...' : label;
-                this.ctx.fillText(truncatedLabel, x, this.chartArea.y + this.chartArea.height + 15);
+                this.ctx.fillText(truncatedLabel, x, baseY + 16);
             }
         });
     }
@@ -683,20 +711,31 @@ class CSChart {
         this.ctx.stroke();
 
         // Draw scale labels
-        const steps = 5;
+        const axis = CSChart.axisSteps(maxValue);
+        const steps = axis.lines;
         for (let i = 0; i <= steps; i++) {
             const y = this.chartArea.y + (i / steps) * (this.chartArea.height - 60);
-            const value = Math.round(maxValue * (1 - i / steps));
+            const value = axis.label(maxValue * (1 - i / steps));
 
             this.ctx.fillStyle = this.themeColor('--text-secondary', '#666');
             this.ctx.font = '10px Arial';
             this.ctx.textAlign = 'left';
-            this.ctx.fillText(value.toString(), x + 5, y + 3);
+            this.ctx.fillText(value, x + 5, y + 3);
         }
     }
 
-    private drawGrid(maxValue: number): void {
-        const gridLines = 5;
+    /** Axis steps without repeated labels: a small whole maximum gets one line per unit; otherwise five lines,
+     *  with one decimal when a step is less than one (0, 0.4, 0.8 … not 0, 0, 1, 1). */
+    private static axisSteps(maxValue: number): { lines: number; label: (v: number) => string } {
+        if (Number.isInteger(maxValue) && maxValue > 0 && maxValue <= 5) return { lines: maxValue, label: (v) => String(Math.round(v)) };
+        const lines = 5;
+        const fine = maxValue / lines < 1;
+        return { lines, label: (v) => (fine ? String(Math.round(v * 10) / 10) : String(Math.round(v))) };
+    }
+
+    private drawGrid(maxValue: number, suffix = ''): void {
+        const axis = CSChart.axisSteps(maxValue);
+        const gridLines = axis.lines;
 
         for (let i = 0; i <= gridLines; i++) {
             const y = this.chartArea.y + (this.chartArea.height - 40) * (1 - i / gridLines);
@@ -714,11 +753,11 @@ class CSChart {
             this.ctx.setLineDash([]);
 
             // Draw y-axis label
-            const value = Math.round((maxValue * i) / gridLines);
+            const value = axis.label((maxValue * i) / gridLines) + suffix;
             this.ctx.fillStyle = this.themeColor('--text-secondary', '#666');
             this.ctx.font = '11px Arial';
             this.ctx.textAlign = 'right';
-            this.ctx.fillText(value.toString(), this.chartArea.x - 10, y + 3);
+            this.ctx.fillText(value, this.chartArea.x - 10, y + 3);
         }
 
         // Draw axes
@@ -1058,10 +1097,11 @@ class CSChart {
                 }
             }
         } else if (this.type === 'line') {
-            const pointSpacing = this.chartArea.width / (this.data.labels.length - 1);
+            const n = this.data.labels.length;
+            const pointSpacing = n > 1 ? this.chartArea.width / (n - 1) : 0;
 
-            for (let i = 0; i < this.data.labels.length; i++) {
-                const pointX = this.chartArea.x + i * pointSpacing;
+            for (let i = 0; i < n; i++) {
+                const pointX = n > 1 ? this.chartArea.x + i * pointSpacing : this.chartArea.x + this.chartArea.width / 2;
                 if (Math.abs(x - pointX) < 15) {
                     return i;
                 }

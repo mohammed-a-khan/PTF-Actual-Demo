@@ -84,7 +84,7 @@ export class CSDBUtils {
      * @returns Resolved SQL string
      * @private
      */
-    private static resolveQuery(alias: string, sqlOrQueryKey: string): string {
+    private static resolveQuery(alias: string, sqlOrQueryKey: string, cfg?: CSConfigurationManager): string {
         CSReporter.debug(`[resolveQuery] CALLED with sqlOrQueryKey: ${sqlOrQueryKey.substring(0, 100)}`);
 
         // If it looks like a SQL query (starts with SQL keywords or contains spaces), return as-is
@@ -118,11 +118,12 @@ export class CSDBUtils {
         if (!this.config) {
             this.initialize();
         }
+        const config = cfg ?? this.config;
 
-        const query = this.config.get(queryKey);
+        const query = config.get(queryKey);
 
         // Get total config keys count for diagnostics
-        const allKeys = Array.from(this.config.getAll().keys());
+        const allKeys = Array.from(config.getAll().keys());
         const totalKeys = allKeys.length;
         const queryKeys = allKeys.filter(k => k.startsWith('DB_QUERY_'));
 
@@ -193,6 +194,28 @@ export class CSDBUtils {
             CSReporter.error(`CSDBUtils.executeQuery failed: ${(error as Error).message}`);
             throw error;
         }
+    }
+
+    /**
+     * A query's SQL as a step runs it: SQL as it is, or a DB_QUERY_<NAME> setting of the run's configuration, or of
+     * another environment's (see CSConfigurationManager.forEnvironment).
+     */
+    public static async resolveQueryFor(sqlOrQueryKey: string, environment?: string): Promise<string> {
+        this.initialize();
+        const cfg = environment ? await CSConfigurationManager.forEnvironment(environment) : undefined;
+        return this.resolveQuery('', sqlOrQueryKey, cfg);
+    }
+
+    /**
+     * Run a query on a connection of another environment of the project (its DB_<ALIAS>_* settings; a DB_QUERY_<NAME>
+     * is that environment's too). The run's own environment: as executeQuery.
+     */
+    public static async executeQueryIn(alias: string, sql: string, environment: string, params?: any[]): Promise<ResultSet> {
+        this.initialize();
+        const db = await this.dbManager.connectionFor(alias, environment);
+        const resolved = await this.resolveQueryFor(sql, environment);
+        CSReporter.debug(`Executing query on ${alias} in ${environment}: ${resolved.substring(0, 100)}${resolved.length > 100 ? '...' : ''}`);
+        return db.query(resolved, params);
     }
 
     /**

@@ -679,7 +679,9 @@ export class CSMongoDBAdapter extends CSDatabaseAdapter {
         
         if (trimmedQuery.startsWith('{')) {
             try {
-                return JSON.parse(trimmedQuery);
+                const parsed = JSON.parse(trimmedQuery);
+                // { "ping": 1 }, { "listCollections": 1 }: a database command (an object with an operation is a parsed command).
+                return parsed && typeof parsed === 'object' && typeof parsed.operation === 'string' ? parsed : { operation: 'runCommand', query: parsed };
             } catch {
             }
         }

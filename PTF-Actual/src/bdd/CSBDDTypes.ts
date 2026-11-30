@@ -31,6 +31,8 @@ export interface ParsedBackground{
 export interface ParsedStep{
     keyword: string;
     text: string;
+    /** Line of the step in its feature file (1-based), for breakpoints and reports. */
+    line?: number;
     dataTable?: any[][];
     docString?: string;
 }

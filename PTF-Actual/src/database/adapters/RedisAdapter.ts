@@ -972,7 +972,9 @@ export class CSRedisAdapter extends CSDatabaseAdapter {
             case 'BITOP': return await client.bitOp(args[0] as any, args[1], args.slice(2));
             
             default:
-                throw new Error(`Unsupported Redis command: ${cmd}`);
+                // Any other command (FCALL / FCALL_RO of Redis 7 functions, EVALSHA, module commands…): sent as written.
+                if (!/^[A-Z][A-Z0-9_.|-]{0,63}$/.test(cmd)) throw new Error(`Invalid Redis command: ${cmd}`);
+                return await (client as any).sendCommand([cmd, ...args.map(String)]);
         }
     }
 

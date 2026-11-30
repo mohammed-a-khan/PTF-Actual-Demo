@@ -58,6 +58,7 @@ export async function startV6Server(): Promise<void> {
         if (!primitive) {
             return {
                 isError: true,
+                content: [{ type: 'text', text: `Unknown tool: ${name}` }],
                 structuredContent: { error: { code: 'unknown-tool', message: `Unknown tool: ${name}` } },
             } as unknown as { structuredContent: unknown };
         }
@@ -67,13 +68,19 @@ export async function startV6Server(): Promise<void> {
             invocationId,
             elicit,
         });
+        // The result as text too: clients that read only "content" (many agent hosts) otherwise see nothing.
         if (!result.ok) {
+            const error = { code: result.error, issues: result.issues ?? [] };
             return {
                 isError: true,
-                structuredContent: { error: { code: result.error, issues: result.issues ?? [] } },
+                content: [{ type: 'text', text: JSON.stringify({ error }, null, 1).slice(0, 200_000) }],
+                structuredContent: { error },
             } as unknown as { structuredContent: unknown };
         }
-        return { structuredContent: { result: result.output } } as unknown as { structuredContent: unknown };
+        return {
+            content: [{ type: 'text', text: JSON.stringify(result.output, null, 1).slice(0, 200_000) }],
+            structuredContent: { result: result.output },
+        } as unknown as { structuredContent: unknown };
     });
 
     const transport = new StdioServerTransport();

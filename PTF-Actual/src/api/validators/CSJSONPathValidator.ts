@@ -1,5 +1,6 @@
 import { CSResponse, CSValidationResult, CSValidationError } from '../types/CSApiTypes';
 import { CSReporter } from '../../reporter/CSReporter';
+import { CSJsonPath } from '../utils/CSJsonPath';
 
 export interface CSJSONPathValidationConfig {
     path: string;
@@ -81,7 +82,11 @@ export class CSJSONPathValidator {
         errors: CSValidationError[],
         warnings: string[]
     ): void {
-        const extracted = this.extractPath(data, config.path);
+        const all = this.extractPath(data, config.path);
+        // A path that can select several values ([*], .., a filter): one match is checked as that value
+        // ($.items[?(@.sku=='B2')].qty should be 5); several stay a list (counts, lengths, contains).
+        const multi = CSJsonPath.query(data, config.path).multi;
+        const extracted = multi && Array.isArray(all) && all.length === 1 && !Array.isArray(config.value) ? all[0] : all;
 
         // Exists validation
         if (config.exists === true) {
@@ -178,18 +183,20 @@ export class CSJSONPathValidator {
 
         // Length validation (for strings and arrays)
         if (config.length) {
-            const length = Array.isArray(extracted)
-                ? extracted.length
-                : typeof extracted === 'string'
-                    ? extracted.length
+            const listed = multi ? (all ?? []) : extracted;
+            const length = Array.isArray(listed)
+                ? listed.length
+                : typeof listed === 'string'
+                    ? listed.length
                     : 0;
 
             this.validateRange(length, config.length, 'length', config.path, errors);
         }
 
         // Count validation (for arrays)
-        if (config.count && Array.isArray(extracted)) {
-            this.validateRange(extracted.length, config.count, 'count', config.path, errors);
+        const counted = multi ? (all ?? []) : extracted;
+        if (config.count && Array.isArray(counted)) {
+            this.validateRange(counted.length, config.count, 'count', config.path, errors);
         }
 
         // Type validation
@@ -224,239 +231,12 @@ export class CSJSONPathValidator {
     }
 
     private extractPath(data: any, path: string): any {
-        // Normalize path - ensure it starts with $
-        if (!path.startsWith('$')) {
-            path = '$.' + path;
+        try {
+            return CSJsonPath.value(data, path);
+        } catch (e) {
+            CSReporter.debug(`JSON path ${path}: ${(e as Error).message}`);
+            throw e;
         }
-
-        // Special case for root
-        if (path === '$') {
-            return data;
-        }
-
-        // Parse the path
-        const segments = this.parsePath(path);
-        let current = data;
-
-        CSReporter.debug(`Extracting path ${path}, segments: ${JSON.stringify(segments)}`);
-        CSReporter.debug(`Starting with data: ${JSON.stringify(current).substring(0, 100)}`)
-
-        for (const segment of segments) {
-            if (current === null || current === undefined) {
-                CSReporter.debug(`Current is null/undefined at segment ${JSON.stringify(segment)}`);
-                return undefined;
-            }
-
-            CSReporter.debug(`Processing segment: ${JSON.stringify(segment)}, current value type: ${typeof current}`);
-
-            if (segment.type === 'property') {
-                current = current[segment.value];
-                CSReporter.debug(`After property access '${segment.value}': ${JSON.stringify(current).substring(0, 100)}`);
-            } else if (segment.type === 'index') {
-                if (Array.isArray(current)) {
-                    const index = parseInt(segment.value);
-                    current = index < 0
-                        ? current[current.length + index]
-                        : current[index];
-                } else {
-                    return undefined;
-                }
-            } else if (segment.type === 'wildcard') {
-                if (Array.isArray(current)) {
-                    return current;
-                } else if (typeof current === 'object' && current !== null) {
-                    return Object.values(current);
-                }
-                return undefined;
-            } else if (segment.type === 'recursive') {
-                // Recursive descent
-                const results = this.recursiveSearch(current, segment.value);
-                return results.length === 1 ? results[0] : results;
-            } else if (segment.type === 'filter') {
-                if (Array.isArray(current)) {
-                    current = this.applyFilter(current, segment.value);
-                } else {
-                    return undefined;
-                }
-            } else if (segment.type === 'slice') {
-                if (Array.isArray(current)) {
-                    const parts = segment.value.split(':');
-                    const start = parts[0] ? parseInt(parts[0]) : undefined;
-                    const end = parts[1] ? parseInt(parts[1]) : undefined;
-                    const step = parts[2] ? parseInt(parts[2]) : 1;
-                    current = this.sliceArray(current, start, end, step);
-                } else {
-                    return undefined;
-                }
-            }
-        }
-
-        return current;
-    }
-
-    private parsePath(path: string): Array<{ type: string; value: string }> {
-        const segments: Array<{ type: string; value: string }> = [];
-
-        // Remove leading $. or $
-        path = path.replace(/^\$\.?/, '');
-
-        // First handle bracket notation and then split remaining parts by dots
-        const tokens: string[] = [];
-        let current = '';
-        let inBracket = false;
-
-        for (let i = 0; i < path.length; i++) {
-            const char = path[i];
-            const nextChar = path[i + 1];
-
-            if (char === '[') {
-                if (current) {
-                    // Split any accumulated path by dots before bracket
-                    tokens.push(...current.split('.').filter(t => t));
-                    current = '';
-                }
-                inBracket = true;
-                current = char;
-            } else if (char === ']') {
-                current += char;
-                tokens.push(current);
-                current = '';
-                inBracket = false;
-                // Skip the dot after bracket if present
-                if (nextChar === '.') {
-                    i++;
-                }
-            } else if (char === '.' && !inBracket) {
-                if (current) {
-                    tokens.push(current);
-                    current = '';
-                }
-            } else {
-                current += char;
-            }
-        }
-
-        if (current) {
-            // Split any remaining path by dots
-            tokens.push(...current.split('.').filter(t => t));
-        }
-
-        for (const token of tokens) {
-            if (!token) continue;
-
-            if (token === '*') {
-                segments.push({ type: 'wildcard', value: '*' });
-            } else if (token.startsWith('..')) {
-                segments.push({ type: 'recursive', value: token.substring(2) });
-            } else if (token.startsWith('[') && token.endsWith(']')) {
-                const content = token.substring(1, token.length - 1);
-
-                if (content === '*') {
-                    segments.push({ type: 'wildcard', value: '*' });
-                } else if (content.startsWith('?')) {
-                    segments.push({ type: 'filter', value: content });
-                } else if (content.includes(':')) {
-                    segments.push({ type: 'slice', value: content });
-                } else if (/^-?\d+$/.test(content)) {
-                    segments.push({ type: 'index', value: content });
-                } else if (content.startsWith("'") && content.endsWith("'")) {
-                    segments.push({ type: 'property', value: content.slice(1, -1) });
-                } else {
-                    segments.push({ type: 'property', value: content });
-                }
-            } else {
-                // Regular property
-                segments.push({ type: 'property', value: token });
-            }
-        }
-
-        return segments;
-    }
-
-    private recursiveSearch(obj: any, property: string): any[] {
-        const results: any[] = [];
-
-        const search = (current: any): void => {
-            if (current === null || current === undefined) {
-                return;
-            }
-
-            if (typeof current === 'object') {
-                if (property in current) {
-                    results.push(current[property]);
-                }
-
-                for (const key in current) {
-                    if (current.hasOwnProperty(key)) {
-                        search(current[key]);
-                    }
-                }
-            }
-        };
-
-        search(obj);
-        return results;
-    }
-
-    private applyFilter(array: any[], filter: string): any[] {
-        // Simple filter implementation
-        // Format: [?(@.property == value)] or [?(@.property > value)]
-        const match = filter.match(/\?\(@\.(\w+)\s*(==|!=|>|<|>=|<=)\s*(.+)\)/);
-
-        if (!match) {
-            return array;
-        }
-
-        const [, property, operator, valueStr] = match;
-        let value: any = valueStr;
-
-        // Try to parse value
-        if (valueStr === 'true') value = true;
-        else if (valueStr === 'false') value = false;
-        else if (valueStr === 'null') value = null;
-        else if (/^-?\d+$/.test(valueStr)) value = parseInt(valueStr);
-        else if (/^-?\d+\.\d+$/.test(valueStr)) value = parseFloat(valueStr);
-        else if (valueStr.startsWith('"') && valueStr.endsWith('"')) {
-            value = valueStr.slice(1, -1);
-        }
-
-        return array.filter(item => {
-            const itemValue = item[property];
-
-            switch (operator) {
-                case '==': return itemValue == value;
-                case '!=': return itemValue != value;
-                case '>': return itemValue > value;
-                case '<': return itemValue < value;
-                case '>=': return itemValue >= value;
-                case '<=': return itemValue <= value;
-                default: return false;
-            }
-        });
-    }
-
-    private sliceArray(array: any[], start?: number, end?: number, step: number = 1): any[] {
-        const result: any[] = [];
-        const length = array.length;
-
-        // Handle negative indices
-        const actualStart = start === undefined
-            ? 0
-            : start < 0
-                ? Math.max(0, length + start)
-                : start;
-
-        const actualEnd = end === undefined
-            ? length
-            : end < 0
-                ? Math.max(0, length + end)
-                : Math.min(end, length);
-
-        for (let i = actualStart; i < actualEnd; i += step) {
-            result.push(array[i]);
-        }
-
-        return result;
     }
 
     private validateRange(

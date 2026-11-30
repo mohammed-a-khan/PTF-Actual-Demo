@@ -1,3 +1,4 @@
+import { CSJsonPath } from '../utils/CSJsonPath';
 import { OutgoingHttpHeaders } from 'http';
 import { CSRequestOptions, CSResponse, CSAuthConfig, CSProxyConfig, CSCookie, CSRequestInfo } from '../types/CSApiTypes';
 import { CSReporter } from '../../reporter/CSReporter';
@@ -5,7 +6,8 @@ import { CSReporter } from '../../reporter/CSReporter';
 export class CSApiContext {
     public id: string;
     public name: string;
-    public baseUrl: string;
+    /** The base URL as set (it may hold {{variable}}s: see baseUrl). */
+    private baseUrlTemplate: string = '';
     public headers: OutgoingHttpHeaders;
     public auth?: CSAuthConfig;
     public proxy?: CSProxyConfig;
@@ -31,6 +33,21 @@ export class CSApiContext {
         this.metadata = {};
         this.responseAliases = new Map();
         this.extractedData = new Map();
+    }
+
+    /**
+     * The base URL with its {{variable}}s filled in from the context's variables when it is read (a variable set or
+     * saved after the base URL counts). A variable not set yet stays as {{name}}.
+     */
+    public get baseUrl(): string {
+        return this.baseUrlTemplate.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (m, n: string) => {
+            const v = this.variables?.get(n);
+            return v === undefined || v === null ? m : String(v);
+        });
+    }
+
+    public set baseUrl(url: string) {
+        this.baseUrlTemplate = url ?? '';
     }
 
     public setVariable(key: string, value: any): void {
@@ -251,36 +268,7 @@ export class CSApiContext {
     }
 
     private extractJsonPath(data: any, jsonPath: string): any {
-        const path = jsonPath.substring(2);
-        const parts = path.split(/\.|\[|\]/).filter(p => p);
-        let value = data;
-
-        for (const part of parts) {
-            if (value === null || value === undefined) {
-                return undefined;
-            }
-
-            if (part === '*') {
-                if (Array.isArray(value)) {
-                    const results: any[] = [];
-                    for (const item of value) {
-                        if (item !== null && item !== undefined) {
-                            results.push(item);
-                        }
-                    }
-                    value = results;
-                } else if (typeof value === 'object') {
-                    value = Object.values(value);
-                }
-            } else if (/^\d+$/.test(part)) {
-                const index = parseInt(part);
-                value = Array.isArray(value) ? value[index] : undefined;
-            } else {
-                value = value[part];
-            }
-        }
-
-        return value;
+        return CSJsonPath.value(data, jsonPath);
     }
 
     public mergeOptions(options: CSRequestOptions): CSRequestOptions {
@@ -314,7 +302,7 @@ export class CSApiContext {
     }
 
     public clone(): CSApiContext {
-        const cloned = new CSApiContext(this.name + '_clone', this.baseUrl);
+        const cloned = new CSApiContext(this.name + '_clone', this.baseUrlTemplate);
 
         cloned.headers = { ...this.headers };
         cloned.auth = this.auth ? { ...this.auth } : undefined;
@@ -335,7 +323,7 @@ export class CSApiContext {
         return {
             id: this.id,
             name: this.name,
-            baseUrl: this.baseUrl,
+            baseUrl: this.baseUrlTemplate,
             headers: this.headers,
             auth: this.auth,
             proxy: this.proxy,

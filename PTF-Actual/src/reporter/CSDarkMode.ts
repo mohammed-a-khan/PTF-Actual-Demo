@@ -150,9 +150,10 @@ export function generateDarkModeCSS(dark: DarkThemeOverrides = CS_DEFAULT_DARK_O
     return `
     /* v1.42.0 — Phase 4a dark mode */
 
-    /* Auto: follow system preference when user hasn't toggled. */
+    /* A dark computer, before the toggle script has set data-theme (and never when Light is chosen:
+       an empty [data-theme="light"] rule cannot undo these, so Light on a dark computer was half dark). */
     @media (prefers-color-scheme: dark) {
-        :root {${tokens}
+        :root:not([data-theme="light"]) {${tokens}
         }
     }
 
@@ -160,12 +161,6 @@ export function generateDarkModeCSS(dark: DarkThemeOverrides = CS_DEFAULT_DARK_O
     [data-theme="dark"] {${tokens}
     }
 
-    /* Explicit light — manual toggle even if system is dark. */
-    [data-theme="light"] {
-        /* Reverts to the defaults already in :root. Listed empty so
-           the rule's specificity matches [data-theme="dark"] and
-           wins the cascade when the user picks "light". */
-    }
 
     /* Theme-toggle button — pinned in the header. Sun glyph in
        light mode, moon glyph in dark, "Auto" in system mode. */
@@ -223,7 +218,8 @@ export function renderThemeToggleButton(): string {
 /**
  * Runtime JS that:
  *   - Reads `localStorage.csReportTheme` on load (`light` | `dark` | `auto`)
- *   - Sets `data-theme` on `<html>` accordingly (or removes it for `auto`)
+ *   - Sets `data-theme` on `<html>` to the chosen theme; `auto` resolves to the
+ *     computer's light/dark setting and follows it when it changes
  *   - Updates the button's icon + label to match
  *   - Cycles light → dark → auto on click
  *   - All keyed off the `#theme-toggle` element so it no-ops when the
@@ -249,11 +245,17 @@ export function generateThemeToggleJS(): string {
             }
             function apply(mode) {
                 var root = document.documentElement;
+                // "Auto" resolves to the computer's light/dark setting and sets
+                // data-theme to it, so every [data-theme="dark"] rule applies in
+                // Auto too (without it some tiles stayed white with pale text).
+                var resolved = mode;
                 if (mode === 'auto') {
-                    root.removeAttribute('data-theme');
-                } else {
-                    root.setAttribute('data-theme', mode);
+                    var dark = false;
+                    try { dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { /* */ }
+                    resolved = dark ? 'dark' : 'light';
                 }
+                root.setAttribute('data-theme', resolved);
+                root.setAttribute('data-theme-mode', mode);
                 // Notify canvas charts (which bake colours at draw time) so
                 // they can re-render with the new theme's palette.
                 try {
@@ -276,6 +278,15 @@ export function generateThemeToggleJS(): string {
 
             // Apply persisted choice as early as possible.
             apply(readMode());
+            // In Auto, follow the computer when it switches between light and dark.
+            try {
+                if (window.matchMedia) {
+                    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+                    var onChange = function() { if (readMode() === 'auto') apply('auto'); };
+                    if (mq.addEventListener) mq.addEventListener('change', onChange);
+                    else if (mq.addListener) mq.addListener(onChange);
+                }
+            } catch (e) { /* */ }
 
             // Wire the button after DOM is ready.
             function bind() {

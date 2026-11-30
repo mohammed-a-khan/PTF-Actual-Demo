@@ -15,7 +15,72 @@ import { CSReporter } from '../reporter/CSReporter';
 import { CSConfigurationManager } from './CSConfigurationManager';
 import type { ParsedFeature } from '../bdd/CSBDDTypes'
 
-export type StepGroup = 'common' | 'api' | 'database' | 'soap' | 'browser' | 'ai' | 'auth' | 'report-validation';
+export type StepGroup = 'common' | 'api' | 'database' | 'soap' | 'browser' | 'ai' | 'auth'
+    | 'visual' | 'accessibility' | 'performance' | 'report-validation' | 'flaky';
+
+/**
+ * Step groups loaded when a feature uses one of their steps (or MODULES names them): their step patterns are read
+ * from the files without loading them. Module detection cannot tell from a scenario that it checks visuals,
+ * accessibility, a PDF report or performance, so before, these steps were never loaded ("Step definition not found").
+ */
+export const ON_DEMAND_GROUPS: StepGroup[] = ['visual', 'accessibility', 'performance', 'report-validation', 'flaky'];
+/** MODULES names of the on-demand groups. */
+const ON_DEMAND_MODULES: Record<string, StepGroup> = {
+    visual: 'visual', accessibility: 'accessibility', a11y: 'accessibility', performance: 'performance',
+    'report-validation': 'report-validation', pdf: 'report-validation', reports: 'report-validation', flaky: 'flaky',
+};
+
+/** The step patterns written in a step file's source or compiled JavaScript (decorators and registrations). */
+export function stepPatternsInSource(content: string): string[] {
+    const out: string[] = [];
+    // @CSBDDStepDef('…'), (0, X.CSBDDStepDef)('…'), @Then('…'), (0, X.Then)("…"), registerStepDefinition('…')
+    const re = /(?:CSBDDStepDef|Given|When|Then|And|But|registerStepDefinition)\)?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*[,)]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content)) !== null) out.push(m[2].replace(/\\(['"`\\])/g, '$1'));
+    return out;
+}
+
+/** A step pattern ({string}, {int}, {float}, {word}, other {…}) as a regular expression over step text. */
+export function stepPatternRegex(pattern: string): RegExp | null {
+    try {
+        if (pattern.startsWith('^') || pattern.endsWith('$')) return new RegExp(pattern);
+        const esc = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/\\\{string\\\}/g, '(?:"[^"]*"|\'[^\']*\')')
+            .replace(/\\\{int\\\}/g, '-?\\d+')
+            .replace(/\\\{float\\\}/g, '[+-]?\\d*\\.?\\d+')
+            .replace(/\\\{word\\\}/g, '\\S+')
+            .replace(/\\\{[^}]*\\\}/g, '.*?');
+        return new RegExp(`^${esc}$`);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Every step text of the features (backgrounds, scenarios, rules). A Scenario Outline step is filled in with its
+ * examples' rows (as it runs); without rows (an external data source), its <placeholders> become a number and a
+ * quoted text, so a step taking either still matches its pattern.
+ */
+export function featureStepTexts(features: ParsedFeature[]): string[] {
+    const out = new Set<string>();
+    for (const f of features) {
+        for (const st of f.background?.steps ?? f.backgroundSteps?.steps ?? []) out.add(st.text);
+        for (const sc of [...(f.scenarios ?? []), ...(f.rules ?? []).flatMap((r) => r.scenarios ?? [])]) {
+            const headers = sc.examples?.headers ?? [], rows = (sc.examples?.rows ?? []).slice(0, 20);
+            for (const st of sc.steps ?? []) {
+                if (!/<[^<>]+>/.test(st.text)) { out.add(st.text); continue; }
+                for (const row of rows) out.add(st.text.replace(/<([^<>]+)>/g, (m, h) => { const i = headers.indexOf(h); return i >= 0 && row[i] !== undefined ? String(row[i]) : m; }));
+                if (!rows.length) { out.add(st.text.replace(/<[^<>]+>/g, '1')); out.add(st.text.replace(/<[^<>]+>/g, '"x"')); }
+            }
+        }
+    }
+    return [...out];
+}
+
+/** Whether a step already has a definition (the project's, or a loaded group's). */
+function defined(text: string): boolean {
+    try { return !!require('../bdd/CSBDDDecorators').findStepDefinition(text); } catch { return false; }
+}
 
 export class CSStepLoader {
     private static instance: CSStepLoader;
@@ -144,29 +209,6 @@ export class CSStepLoader {
             }
         }
 
-        // Report-validation steps are ALWAYS loaded unconditionally, like ai and auth.
-        //
-        // They cannot be reached any other way. A consumer project's STEP_DEFINITIONS_PATH
-        // resolves against ITS OWN tree, so the framework's own step files only ever load
-        // through this loader — and the group list below is derived from module detection,
-        // which knows about browser/api/database/soap and nothing else. Report validation
-        // drives no browser, no API and (for PDF-vs-PDF parity) no database, so it detected
-        // as "browser" and its steps were never required: "step definition not found" with
-        // no path setting able to fix it.
-        //
-        // Cost of loading it eagerly is one require of one file whose only side effect is
-        // decorator registration; pdfjs is imported dynamically at first use, not here.
-        if (!this.loadedGroups.has('report-validation')) {
-            try {
-                const rvLoaded = await this.loadStepGroup('report-validation');
-                if (rvLoaded.length > 0) {
-                    CSReporter.debug(`[StepLoader] Report-validation steps loaded: ${rvLoaded.length} file(s)`);
-                }
-            } catch (error: any) {
-                CSReporter.debug(`[StepLoader] Report-validation steps not available: ${error.message}`);
-            }
-        }
-
         // Check if framework steps should be loaded based on STEP_DEFINITIONS_PATH
         const stepPaths = this.config.get('STEP_DEFINITIONS_PATH', '');
 
@@ -195,6 +237,7 @@ export class CSStepLoader {
             if (moduleList.includes('api')) groupsToLoad.push('api');
             if (moduleList.includes('database') || moduleList.includes('db')) groupsToLoad.push('database');
             if (moduleList.includes('soap')) groupsToLoad.push('soap');
+            for (const m of moduleList) { const g = ON_DEMAND_MODULES[m]; if (g && !groupsToLoad.includes(g)) groupsToLoad.push(g); }
         } else {
             // Auto-detect based on requirements
             // Always load common steps for browser/UI tests or when no specific module is detected
@@ -204,6 +247,8 @@ export class CSStepLoader {
             if (requirements.database) groupsToLoad.push('database');
             if (requirements.soap) groupsToLoad.push('soap');
         }
+        // Visual, accessibility, PDF report, performance and flaky steps: when a feature uses one of them.
+        if (features?.length) for (const g of this.groupsUsedBy(features, groupsToLoad)) if (!groupsToLoad.includes(g)) groupsToLoad.push(g);
 
         // Filter out already loaded groups
         const newGroups = groupsToLoad.filter(g => !this.loadedGroups.has(g));
@@ -224,6 +269,71 @@ export class CSStepLoader {
         const duration = Date.now() - startTime;
         const workerId = process.env.WORKER_ID ? `Worker ${process.env.WORKER_ID}` : 'Main';
         CSReporter.info(`[${workerId}] ✅ Loaded ${filesLoaded.length} framework step files in ${duration}ms`);
+    }
+
+    private patternCache = new Map<StepGroup, Array<{ pattern: string; re: RegExp }>>();
+
+    /**
+     * The on-demand groups (not loaded yet) whose steps the features use: a step matching a pattern of the group
+     * that the groups loaded (or about to be) do not define too (the performance group repeats an API step).
+     */
+    private groupsUsedBy(features: ParsedFeature[], alsoLoading: StepGroup[] = []): StepGroup[] {
+        if (ON_DEMAND_GROUPS.every((g) => this.loadedGroups.has(g))) return [];
+        // Once per feature (a feature's scenarios ask again): the steps that have no definition yet.
+        const one = features.length === 1 ? features[0] : null;
+        let texts = one ? this.undefinedTexts.get(one) : undefined;
+        if (!texts) {
+            texts = featureStepTexts(features).filter((t) => !defined(t));
+            if (one) this.undefinedTexts.set(one, texts);
+        }
+        texts = texts.filter((t) => !defined(t));
+        if (!texts.length) return [];
+        const patternsOf = new Set<string>();
+        for (const g of new Set<StepGroup>([...this.loadedGroups, ...alsoLoading])) for (const p of this.groupPatterns(g)) patternsOf.add(p.pattern);
+        return ON_DEMAND_GROUPS.filter((g) => !this.loadedGroups.has(g) && !alsoLoading.includes(g)
+            && texts!.some((t) => this.groupPatterns(g).some((p) => !patternsOf.has(p.pattern) && p.re.test(t))));
+    }
+    /**
+     * Whether the features' steps include a visual or accessibility check: they look at the page, so the
+     * browser is needed whatever module detection makes of the other steps.
+     */
+    public usesPageChecks(features: ParsedFeature[]): boolean {
+        const texts = featureStepTexts(features);
+        return (['visual', 'accessibility'] as StepGroup[]).some((g) => texts.some((t) => this.groupPatterns(g).some((p) => p.re.test(t))));
+    }
+
+    /** Per feature: its step texts without a definition when it was first looked at. */
+    private undefinedTexts = new WeakMap<ParsedFeature, string[]>();
+
+    /**
+     * Load the visual, accessibility, PDF report, performance and flaky steps these features use (a parallel
+     * worker's later scenarios: the framework groups are loaded with its first one).
+     */
+    public async loadStepsUsedBy(features: ParsedFeature[]): Promise<void> {
+        const stepPaths = this.config.get('STEP_DEFINITIONS_PATH', '');
+        if (!(stepPaths.includes('node_modules') && stepPaths.includes('cs-playwright-test-framework'))) return;
+        const groups = this.groupsUsedBy(features);
+        if (!groups.length) return;
+        CSReporter.info(`[StepLoader] Loading framework step groups: ${groups.join(', ')}`);
+        for (const g of groups) await this.loadStepGroup(g);
+    }
+
+    /** The step patterns of a group's files (read, not loaded). */
+    private groupPatterns(group: StepGroup): Array<{ pattern: string; re: RegExp }> {
+        const cached = this.patternCache.get(group);
+        if (cached) return cached;
+        const out: Array<{ pattern: string; re: RegExp }> = [];
+        const dir = [path.join(this.frameworkRoot, 'dist', 'steps', group), path.join(this.frameworkRoot, 'src', 'steps', group)].find((d) => fs.existsSync(d));
+        if (dir) {
+            for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (!e.isFile() || !this.isStepFile(e.name)) continue;
+                try {
+                    for (const p of stepPatternsInSource(fs.readFileSync(path.join(dir, e.name), 'utf-8'))) { const re = stepPatternRegex(p); if (re) out.push({ pattern: p, re }); }
+                } catch { /* unreadable: its steps are not offered */ }
+            }
+        }
+        this.patternCache.set(group, out);
+        return out;
     }
 
     /**

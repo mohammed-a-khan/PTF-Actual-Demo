@@ -64,6 +64,9 @@ export class CSLoadGenerator {
             }
         };
 
+        // Every virtual user sends real requests: without a target there is nothing to measure.
+        CSLoadGenerator.requestFor(scenarioConfig);
+
         this.activeTests.set(testId, execution);
 
         try {
@@ -76,6 +79,8 @@ export class CSLoadGenerator {
 
             // Execute load pattern
             await this.executeLoadPattern(testId, scenarioConfig.loadConfig);
+            // Requests in flight at the end are answered and counted (the server served them).
+            await this.waitForVirtualUsersToStop(testId);
 
             execution.status = 'completed';
             CSReporter.info(`Load execution completed for test: ${testId}`);
@@ -414,7 +419,7 @@ export class CSLoadGenerator {
                     const requestStartTime = Date.now();
                     execution.metrics.requestsSent++;
 
-                    await this.executeRequest(testId, execution.scenarioConfig.requestTemplate);
+                    await this.executeRequest(execution.scenarioConfig);
 
                     const responseTime = Date.now() - requestStartTime;
                     totalResponseTime += responseTime;
@@ -447,21 +452,31 @@ export class CSLoadGenerator {
         }
     }
 
-    private async executeRequest(testId: string, requestTemplate?: RequestTemplate): Promise<any> {
-        if (!requestTemplate) {
-            // Default request for basic load testing
-            return await this.sleep(100 + Math.random() * 200); // Simulate 100-300ms response
+    /**
+     * The request each virtual user sends: the scenario's request template, at its URL or else the target URL
+     * (PERFORMANCE_TARGET_URL / "I set the target URL to …"); GET when no method is set.
+     */
+    static requestFor(cfg: PerformanceScenarioConfig): RequestTemplate {
+        const usable = (u?: string) => !!u && /^https?:\/\/[^\s/]+/i.test(u.trim());
+        const t = cfg.requestTemplate;
+        const url = usable(t?.url) ? t!.url.trim() : usable(cfg.targetEndpoint) ? cfg.targetEndpoint!.trim() : '';
+        if (!url) {
+            throw new Error(`No target URL for the performance test "${cfg.name}" (got "${t?.url || cfg.targetEndpoint || ''}"): set PERFORMANCE_TARGET_URL in the configuration, or use "I set the target URL to \"https://…\"".`);
         }
+        return { ...(t ?? {}), method: t?.method ?? 'GET', url };
+    }
 
-        // Use API client to execute actual HTTP request
+    /** One real request; HTTP 4xx / 5xx count as failures. */
+    private async executeRequest(cfg: PerformanceScenarioConfig): Promise<any> {
+        const t = CSLoadGenerator.requestFor(cfg);
         const response = await this.apiClient.request({
-            method: requestTemplate.method,
-            url: requestTemplate.url,
-            headers: requestTemplate.headers,
-            body: requestTemplate.body,
-            timeout: requestTemplate.timeout || 30000
+            method: t.method,
+            url: t.url,
+            headers: t.headers,
+            body: t.body,
+            timeout: t.timeout || 30000
         });
-
+        if (response.status >= 400) throw new Error(`HTTP ${response.status}`);
         return response;
     }
 

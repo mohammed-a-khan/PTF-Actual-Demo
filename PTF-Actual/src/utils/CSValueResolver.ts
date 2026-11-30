@@ -36,7 +36,7 @@ export class CSValueResolver {
                 // Register decrypted value for masking in reports
                 CSSecretMasker.getInstance().registerDecryptedValue(decrypted);
             } else {
-                CSReporter.warn(`Failed to decrypt value, using original`);
+                CSReporter.warn(`Failed to decrypt value, using original: ${this.encryptionUtil.decryptProblem(value) ?? 'unknown reason'}`);
             }
         }
 

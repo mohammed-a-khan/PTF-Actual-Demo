@@ -145,13 +145,16 @@ export class CSReportAggregator {
                             typeof log === 'string' ? log : `[${log.level || 'INFO'}] ${log.message || log}`
                         ),
                         actions: step.actions || [],
-                        screenshot: step.screenshot
+                        screenshot: step.screenshot,
+                        ...(step.aiData ? { aiData: step.aiData } : {})
                     })),
                     duration: scenario.duration || 0,
                     startTime: scenario.startTime || new Date(),
                     endTime: scenario.endTime || new Date(),
                     workerId: scenario.workerId || 1,  // Add worker ID for timeline
-                    testData: this.maskTestData(scenario.testData)  // Add test data with secrets masked
+                    testData: this.maskTestData(scenario.testData),  // Add test data with secrets masked
+                    retries: scenario.retries ?? 0,  // Failed attempts before the final one
+                    flaky: !!scenario.flaky  // Passed only after a retry
                 })),
                 startTime: new Date(Date.now() - totalDuration),
                 endTime: new Date(),
@@ -193,12 +196,7 @@ export class CSReportAggregator {
             await CSHtmlReportGenerator.generateReport(worldClassSuite, reportsDir);
             // CSHtmlReportGenerator already logs the message
 
-            // Generate other report types if needed
-            const reportTypes = this.config.get('REPORT_TYPES', 'html').split(',');
-            if (reportTypes.includes('junit')) {
-                // TODO: Add JUnit report generation
-                CSReporter.debug('JUnit report generation not yet implemented for parallel execution');
-            }
+            // JUnit (REPORT_TYPES=...,junit) is written by the HTML report generator above, for parallel runs too.
 
             CSReporter.info(`✅ Parallel execution report generated successfully`);
 

@@ -339,18 +339,15 @@ export class CSElementResolver {
 
     // Create element by role
     public createByRole(role: string, options?: { name?: string; exact?: boolean }): CSWebElement {
-        let selector = `[role="${role}"]`;
-        
-        if (options?.name) {
-            if (options.exact) {
-                selector += `[aria-label="${options.name}"]`;
-            } else {
-                selector += `[aria-label*="${options.name}"]`;
-            }
-        }
+        // Role and accessible name as Playwright computes them (a <button>Pay</button> has role button, name Pay),
+        // not only elements with explicit role / aria-label attributes.
+        // Without a name: elements with that role attribute, as before.
+        const locator = options?.name !== undefined
+            ? { role: `${role}[name="${options.name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"${options.exact ? 's' : ''}]` }
+            : { css: `[role="${role}"]` };
 
         return new CSWebElement({
-            css: selector,
+            ...locator,
             description: `Element with role: ${role}${options?.name ? ` and name: ${options.name}` : ''}`,
             timeout: this.config.getNumber('DEFAULT_TIMEOUT', 10000)
         });

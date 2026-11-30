@@ -33,6 +33,21 @@ export class CSDatabaseManager {
         }
     }
 
+    /**
+     * A connection of another environment of the project (DB_<ALIAS>_* as that environment's configuration has
+     * them): kept as "<ALIAS>@<environment>" and closed with the others. The run's own environment: the usual one.
+     */
+    async connectionFor(alias: string, environment: string): Promise<CSDatabase> {
+        const cfg = await CSConfigurationManager.forEnvironment(environment);
+        if (cfg === this.configManager) {
+            try { return this.getConnection(alias); } catch { return this.createConnection(alias); }
+        }
+        const key = `${alias.toUpperCase()}@${environment}`;
+        const had = this.databases.get(key);
+        if (had) return had;
+        return this.createConnection(key, this.getDefaultConfig(alias, cfg));
+    }
+
     getConnection(alias: string): CSDatabase {
         const database = this.databases.get(alias);
         if (!database) {
@@ -74,35 +89,43 @@ export class CSDatabaseManager {
         return Array.from(this.databases.values())[0];
     }
 
-    private getDefaultConfig(alias: string): DatabaseConfig {
+    private getDefaultConfig(alias: string, configManager: CSConfigurationManager = this.configManager): DatabaseConfig {
         const upperAlias = alias.toUpperCase();
 
         // Check if Windows Authentication is enabled
-        const trustedConnection = this.configManager.get(`DB_${upperAlias}_TRUSTED_CONNECTION`);
+        const trustedConnection = configManager.get(`DB_${upperAlias}_TRUSTED_CONNECTION`);
         const useTrustedConnection = String(trustedConnection) === 'true';
 
+        // Redis: the database number is optional (0) and so are credentials; MongoDB: credentials only when the server asks.
+        const dbType = String(configManager.get(`DB_${upperAlias}_TYPE`, 'sqlserver') || 'sqlserver').toLowerCase();
+        const noSql = dbType === 'redis' || dbType === 'mongodb';
         const config: DatabaseConfig = {
-            type: this.configManager.get(`DB_${upperAlias}_TYPE`, 'sqlserver') as any,
-            host: this.configManager.get(`DB_${upperAlias}_HOST`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_HOST is missing`); })(),
-            port: this.configManager.getNumber(`DB_${upperAlias}_PORT`),
-            database: this.configManager.get(`DB_${upperAlias}_DATABASE`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_DATABASE is missing`); })(),
-            connectionTimeout: this.configManager.getNumber(`DB_${upperAlias}_CONNECTION_TIMEOUT`, 60000),
-            queryTimeout: this.configManager.getNumber(`DB_${upperAlias}_REQUEST_TIMEOUT`, 15000),
-            poolMax: this.configManager.getNumber(`DB_${upperAlias}_POOL_MAX`, 10),
-            poolMin: this.configManager.getNumber(`DB_${upperAlias}_POOL_MIN`, 0),
-            poolIdleTimeout: this.configManager.getNumber(`DB_${upperAlias}_POOL_IDLE_TIMEOUT`, 30000)
+            type: configManager.get(`DB_${upperAlias}_TYPE`, 'sqlserver') as any,
+            host: configManager.get(`DB_${upperAlias}_HOST`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_HOST is missing`); })(),
+            port: configManager.getNumber(`DB_${upperAlias}_PORT`),
+            database: configManager.get(`DB_${upperAlias}_DATABASE`) || (dbType === 'redis' ? '0' : (() => { throw new Error(`Required configuration DB_${upperAlias}_DATABASE is missing`); })()),
+            connectionTimeout: configManager.getNumber(`DB_${upperAlias}_CONNECTION_TIMEOUT`, 60000),
+            queryTimeout: configManager.getNumber(`DB_${upperAlias}_REQUEST_TIMEOUT`, 15000),
+            poolMax: configManager.getNumber(`DB_${upperAlias}_POOL_MAX`, 10),
+            poolMin: configManager.getNumber(`DB_${upperAlias}_POOL_MIN`, 0),
+            poolIdleTimeout: configManager.getNumber(`DB_${upperAlias}_POOL_IDLE_TIMEOUT`, 30000)
         };
 
         // Username and password are only required when NOT using Windows Authentication
-        if (!useTrustedConnection) {
-            config.username = this.configManager.get(`DB_${upperAlias}_USERNAME`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_USERNAME is missing`); })();
-            config.password = this.configManager.get(`DB_${upperAlias}_PASSWORD`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_PASSWORD is missing`); })();
+        if (noSql) {
+            const username = configManager.get(`DB_${upperAlias}_USERNAME`);
+            const password = configManager.get(`DB_${upperAlias}_PASSWORD`);
+            if (username) config.username = username;
+            if (password) config.password = password;
+        } else if (!useTrustedConnection) {
+            config.username = configManager.get(`DB_${upperAlias}_USERNAME`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_USERNAME is missing`); })();
+            config.password = configManager.get(`DB_${upperAlias}_PASSWORD`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_PASSWORD is missing`); })();
         } else {
             // For Windows Integrated Authentication:
             // - If USERNAME/PASSWORD are provided → use NTLM auth with domain credentials
             // - If USERNAME/PASSWORD are NOT provided → use Trusted_Connection (current Windows user)
-            const username = this.configManager.get(`DB_${upperAlias}_USERNAME`);
-            const password = this.configManager.get(`DB_${upperAlias}_PASSWORD`);
+            const username = configManager.get(`DB_${upperAlias}_USERNAME`);
+            const password = configManager.get(`DB_${upperAlias}_PASSWORD`);
 
             if (username) {
                 config.username = username;
@@ -115,8 +138,8 @@ export class CSDatabaseManager {
 
         // Add SQL Server-specific options if present
         const additionalOptions: Record<string, any> = {};
-        const encrypt = this.configManager.get(`DB_${upperAlias}_ENCRYPT`);
-        const trustServerCert = this.configManager.get(`DB_${upperAlias}_TRUST_SERVER_CERTIFICATE`);
+        const encrypt = configManager.get(`DB_${upperAlias}_ENCRYPT`);
+        const trustServerCert = configManager.get(`DB_${upperAlias}_TRUST_SERVER_CERTIFICATE`);
 
         if (encrypt !== undefined) {
             additionalOptions.encrypt = String(encrypt) === 'true';

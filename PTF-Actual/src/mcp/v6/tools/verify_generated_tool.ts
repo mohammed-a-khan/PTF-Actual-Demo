@@ -178,6 +178,11 @@ registerPrimitive({
             scenarioQualityFindings.push(...auditFeatureFileFormatting(ctx.workspaceRoot));
             scenarioQualityFindings.push(...auditHardcodedRecordIdInNavigate(ctx.workspaceRoot));
             scenarioQualityFindings.push(...auditAcInteractionCoverage(scenarios, ctx.workspaceRoot));
+            walk(testRoot, (abs) => {
+                if (!/\.steps\.ts$/.test(abs)) return;
+                if (input.touchedFiles.length > 0 && !input.touchedFiles.some((t) => abs.replace(/\\/g, '/').includes(t.replace(/\\/g, '/')))) return;
+                scenarioQualityFindings.push(...unimplementedStepBodies(fs.readFileSync(abs, 'utf-8'), path.relative(ctx.workspaceRoot, abs).replace(/\\/g, '/')));
+            });
         } catch { /* ignore */ }
 
         const ffTyped = frameworkFindings as Array<{ severity: string; file?: string }>;
@@ -1153,4 +1158,33 @@ function auditAcInteractionCoverage(scenarios: ScenarioBlock[], workspaceRoot: s
         }
     }
     return findings;
+}
+
+/**
+ * Step definitions whose body does nothing yet: empty, only comments, or a "TODO" (scaffolded and never
+ * written). Such a step passes without testing anything, so a check (Then) like this is an error.
+ */
+export function unimplementedStepBodies(content: string, file: string): Array<{ file: string; line: number; scenario: string; kind: string; severity: string; detail: string; hint: string }> {
+    const out: Array<{ file: string; line: number; scenario: string; kind: string; severity: string; detail: string; hint: string }> = [];
+    const re = /@CSBDDStepDef\(\s*(['"`])((?:\\.|(?!\1).)*)\1[^)]*\)\s*(?:public\s+|private\s+)?(?:async\s+)?\w+\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content))) {
+        // The body: up to its matching brace.
+        let depth = 1, i = re.lastIndex;
+        while (i < content.length && depth > 0) { if (content[i] === '{') depth++; else if (content[i] === '}') depth--; i++; }
+        const body = content.slice(re.lastIndex, i - 1);
+        const code = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').trim();
+        const todo = /\bTODO\b/.test(body);
+        const assertion = /^(then|should|verify|i should|.* should )/i.test(m[2]) || /\bshould\b|\bverify\b/i.test(m[2]);
+        if (code && !todo) continue;
+        const onlyWait = /^await\s+this\.\w+(\.\w+)*\.waitForVisible\([^)]*\);?$/.test(code) || /^await\s+this\.\w+\.navigate\([^)]*\);?$/.test(code);
+        if (code && !onlyWait && !todo) continue;
+        out.push({
+            file, line: content.slice(0, m.index).split('\n').length, scenario: '',
+            kind: 'step-body-not-implemented', severity: assertion || !code ? 'error' : 'warning',
+            detail: `Step "${m[2]}" ${todo ? 'is still a TODO' : 'has an empty body'}: it passes without ${assertion ? 'checking' : 'doing'} anything.`,
+            hint: assertion ? 'Write the check (CSExpect / CSAssert on the page object\'s element), or remove the step.' : 'Write the interaction on the page object\'s element (click, fill, select, …).',
+        });
+    }
+    return out;
 }

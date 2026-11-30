@@ -3,6 +3,7 @@ import { CSReporter } from '../reporter/CSReporter';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import * as fs from 'fs';
 import * as path from 'path';
+import { recordRunResult } from '../reporter/CSRunRecords';
 import {
     AriaSnapshotOptions,
     AccessibilityViolation,
@@ -49,6 +50,11 @@ export class CSAriaSnapshotTesting {
      * Captures the aria snapshot of the full page or a specific element.
      * Returns the YAML string representation of the aria tree.
      */
+    /** A path relative to the project folder, with forward slashes. */
+    private relative(p: string): string {
+        return path.relative(process.cwd(), p).split(path.sep).join('/');
+    }
+
     public async captureAriaSnapshot(page: Page, options: AriaSnapshotOptions = {}): Promise<string> {
         CSReporter.startStep('Capturing aria snapshot');
 
@@ -115,10 +121,15 @@ export class CSAriaSnapshotTesting {
 
             // If no baseline exists or auto-update is on, save and pass
             if (!fs.existsSync(baselinePath) || this.autoUpdate) {
+                const created = !fs.existsSync(baselinePath);
                 fs.writeFileSync(baselinePath, currentSnapshot, 'utf8');
-                const message = !fs.existsSync(baselinePath)
-                    ? `Baseline created: ${snapshotName}`
+                const message = created
+                    ? `Baseline created: ${snapshotName} (review it: it passed without a comparison)`
                     : `Baseline updated: ${snapshotName}`;
+                // A baseline that matched before: its earlier difference file no longer applies.
+                const stale = baselinePath.replace('.yaml', '.actual.yaml');
+                if (fs.existsSync(stale)) fs.unlinkSync(stale);
+                recordRunResult('accessibility', snapshotName, { check: 'aria-snapshot', passed: true, baselineCreated: created, baselineUpdated: !created, baseline: this.relative(baselinePath) });
 
                 CSReporter.info(message);
                 CSReporter.endStep('pass');
@@ -145,16 +156,22 @@ export class CSAriaSnapshotTesting {
                     : `Aria snapshot differs from baseline: ${snapshotName} (${differences.length} difference(s))`
             };
 
+            const actualPath = baselinePath.replace('.yaml', '.actual.yaml');
             if (passed) {
+                // The earlier difference file belongs to a run that no longer differs.
+                if (fs.existsSync(actualPath)) fs.unlinkSync(actualPath);
                 CSReporter.info(result.message);
                 CSReporter.endStep('pass');
             } else {
                 // Save the actual snapshot for debugging
-                const actualPath = baselinePath.replace('.yaml', '.actual.yaml');
                 fs.writeFileSync(actualPath, currentSnapshot, 'utf8');
                 CSReporter.warn(result.message);
                 CSReporter.endStep('fail');
             }
+            recordRunResult('accessibility', snapshotName, {
+                check: 'aria-snapshot', passed, differences: result.differences ?? [], url: page.url(),
+                baseline: this.relative(baselinePath), ...(passed ? {} : { actual: this.relative(actualPath) }),
+            });
 
             return result;
         } catch (error: any) {
@@ -175,6 +192,9 @@ export class CSAriaSnapshotTesting {
             const baselinePath = this.getBaselinePath(snapshotName);
 
             fs.writeFileSync(baselinePath, snapshot, 'utf8');
+            // A difference from an earlier comparison no longer applies to the new baseline.
+            const actualPath = baselinePath.replace('.yaml', '.actual.yaml');
+            if (fs.existsSync(actualPath)) fs.unlinkSync(actualPath);
 
             CSReporter.info(`Aria baseline updated: ${baselinePath}`);
             CSReporter.endStep('pass');
@@ -215,6 +235,7 @@ export class CSAriaSnapshotTesting {
             passes = this.countPasses(lines, violations);
 
             const url = page.url();
+            recordRunResult('accessibility', 'violations', { check: 'violations', passed: violations.length === 0, url, violations, passes, summary: this.buildSummary(violations, passes) });
             const report: AccessibilityReport = {
                 url,
                 timestamp: new Date(),

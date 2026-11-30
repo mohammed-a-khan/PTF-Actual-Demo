@@ -47,18 +47,16 @@ import { detectChartRegions, removeChartItems } from './layout/CSChartRegionDete
 import {
     linesToTableRows,
     shouldMergeAcrossPages,
-    shouldMergeAcrossPagesEx,
     stitchMultiLineCells,
     extractGroupLabelIfHeader,
 } from './layout/CSCellStitcher';
 import { detectColumns } from './layout/CSColumnDetector';
-import { clusterLines, repairStaggeredColumns } from './layout/CSLineClusterer';
+import { clusterLines } from './layout/CSLineClusterer';
 import { segmentPages } from './layout/CSPageSegmenter';
 import { detectSectionHeaders, type SectionHeaderCandidate } from './layout/CSSectionDetector';
-import { resolveTableHeaders, splitBandsAroundUnfilledColumns } from './layout/CSTableHeaderResolver';
+import { resolveTableHeaders } from './layout/CSTableHeaderResolver';
 import { tagTotalRows } from './layout/CSTotalRowTagger';
 import { extractToc, findTocEntryLines } from './layout/CSTocExtractor';
-import { validateAndRepairSections } from './CSAnalyzedSectionValidator';
 
 /**
  * Full Layer-2 analysis. Given the raw pages from Layer 1, returns an `AnalyzedReport`
@@ -111,9 +109,7 @@ export function analyzeReport(pages: PageContent[], opts: LayoutAnalyzerOptions 
     }
 
     // 4. Cross-page section merging.
-    const mergedSectionsRaw = mergeCrossPageSections(analyzedPages, opts);
-    const mergedSectionsValidated = validateAndRepairSections(mergedSectionsRaw, { debug: opts.debugCrossPageMerge });
-    const mergedSections = stripLeftoverHeaderRows(mergedSectionsValidated);
+    const mergedSections = mergeCrossPageSections(analyzedPages, opts);
 
     return {
         pageCount: pages.length,
@@ -121,103 +117,6 @@ export function analyzeReport(pages: PageContent[], opts: LayoutAnalyzerOptions 
         toc,
         mergedSections,
     };
-}
-
-function stripLeftoverHeaderRows(sections: AnalyzedSection[]): AnalyzedSection[] {
-    const keep = (rows: TableRow[], columns: AnalyzedSection['columns']): TableRow[] =>
-        rows.filter(
-            (r) =>
-                !isRowJustHeaderTextAnalyzer(r.cells, columns) &&
-                !isHeadingByColumnCoverageAnalyzer(r, rows, columns.length),
-        );
-    for (const sec of sections) {
-        sec.tableRows = keep(sec.tableRows, sec.columns);
-        if (Array.isArray(sec.subTables)) {
-            for (const st of sec.subTables) st.tableRows = keep(st.tableRows, st.columns);
-        }
-    }
-    return sections;
-}
-
-/** Fewest columns a table needs before "covers every column" means anything. */
-const MIN_HEADING_COVERAGE_COLUMNS = 2;
-/** Fewest other rows needed before they can establish what a column holds. */
-const MIN_HEADING_EVIDENCE_ROWS = 3;
-/** Share of rows that must fill a column before it counts as one the table uses. */
-const MIN_COLUMN_FILL_RATIO = 0.6;
-
-/**
- * Is this row the table's heading, rather than one of its rows?
- *
- * A heading that fails to resolve stays among the rows, and the obvious signals miss it: its
- * labels are column names nowhere when the grid has been squeezed into another table's bands,
- * and its position is not fixed — it follows whatever preamble the section carries, so it is
- * neither first nor last.
- *
- * Its SHAPE is what holds. A heading names every column the table uses and carries no figure at
- * all. A group label is the opposite — it names one thing and leaves the rest of the row empty —
- * so it survives, which matters because deleting it loses real content. The table must itself
- * hold figures, so a genuinely textual grid is never judged by this.
- */
-function isHeadingByColumnCoverageAnalyzer(row: TableRow, rows: TableRow[], width: number): boolean {
-    if (width < MIN_HEADING_COVERAGE_COLUMNS) return false;
-    const others = rows.filter((r) => r !== row);
-    if (others.length < MIN_HEADING_EVIDENCE_ROWS) return false;
-    const filled = (r: TableRow, c: number): boolean => String((r.cells ?? [])[c] ?? '').trim() !== '';
-
-    for (let c = 0; c < width; c++) {
-        if (filled(row, c) && looksLikeFigure(String((row.cells ?? [])[c]))) return false;
-    }
-    const dataColumns: number[] = [];
-    for (let c = 0; c < width; c++) {
-        if (others.filter((r) => filled(r, c)).length >= others.length * MIN_COLUMN_FILL_RATIO) {
-            dataColumns.push(c);
-        }
-    }
-    if (dataColumns.length < MIN_HEADING_COVERAGE_COLUMNS) return false;
-    if (!dataColumns.every((c) => filled(row, c))) return false;
-    return dataColumns.some((c) => {
-        const values = others.map((r) => (r.cells ?? [])[c]).filter((v) => String(v ?? '').trim() !== '');
-        return values.length >= MIN_HEADING_EVIDENCE_ROWS && values.every((v) => looksLikeFigure(String(v)));
-    });
-}
-
-/** A number, a currency amount, a percentage or a date — anything a heading would not be. */
-function looksLikeFigure(value: string): boolean {
-    const s = value.trim();
-    if (s.length === 0) return false;
-    if (/^[-+(]?[$£€¥]?[\d,. ]+%?\)?$/.test(s) && /\d/.test(s)) return true;
-    return /^\d{1,4}[/-]\d{1,2}[/-]\d{1,4}$/.test(s);
-}
-
-function isRowJustHeaderTextAnalyzer(cells: (string | null)[], columns: AnalyzedSection['columns']): boolean {
-    if (!cells || !columns || columns.length === 0) return false;
-    const norm = (v: string): string => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    let matches = 0;
-    let filled = 0;
-    for (let i = 0; i < cells.length && i < columns.length; i++) {
-        const c = cells[i];
-        if (c == null || String(c).trim().length === 0) continue;
-        filled++;
-        const cellNorm = norm(String(c));
-        const headerNorm = norm(String(columns[i].header ?? ''));
-        if (headerNorm.length > 0 && cellNorm === headerNorm) matches++;
-    }
-    if (filled === 0) return false;
-    if (matches / filled >= 0.6) return true;
-    // A heading that landed under a column it does not name is still a heading. Position is
-    // only disregarded when EVERY populated cell is one of this table's headings, so a data row
-    // repeating a single label is untouched.
-    const headings = new Set(
-        columns.map((c) => norm(String(c.header ?? ''))).filter((h) => h.length > 0),
-    );
-    if (headings.size === 0 || filled < 2) return false;
-    let anywhere = 0;
-    for (const c of cells) {
-        if (c == null || String(c).trim().length === 0) continue;
-        if (headings.has(norm(String(c)))) anywhere++;
-    }
-    return anywhere === filled;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,32 +235,9 @@ function analyzeOnePage(
             const above = nextHeader ? midY > nextHeader.line.y : true;
             return below && above;
         });
-        const splitGroups = maybeSplitByItemCount(sectionLines);
-        const analyzedGroups = splitGroups.map((groupLines, sg) =>
-            analyzeSectionRegion(
-                pageNumber,
-                sg === 0 ? header.title : '(anonymous)',
-                header.line.y,
-                groupLines,
-                sg === 0 ? sectionCharts : [],
-                opts,
-                sectionCandidates,
-            ),
+        sections.push(
+            analyzeSectionRegion(pageNumber, header.title, header.line.y, sectionLines, sectionCharts, opts, sectionCandidates),
         );
-        // The section title sits at the top, so the leading group inherits it. When that group is
-        // the section's summary block (balances, a ratio against its threshold) rather than a
-        // table, the section ends up named after its preamble while the rows that matter land
-        // under a synthesised "(anonymous)" title — so a lookup by title finds a section with no
-        // data in it, and the preamble machinery that exists to compare those very figures is
-        // starved. Re-read the section whole in that case; `recoverHeaderRowFromData` then finds
-        // the header below the block and keeps the figures as `preambleText`.
-        if (splitLostTheTable(analyzedGroups)) {
-            sections.push(
-                analyzeSectionRegion(pageNumber, header.title, header.line.y, sectionLines, sectionCharts, opts, sectionCandidates),
-            );
-        } else {
-            sections.push(...analyzedGroups);
-        }
     }
 
     return {
@@ -378,302 +254,6 @@ function analyzeOnePage(
  * multi-level headers, converts lines to rows, tags group headers + totals, then stitches
  * multi-line cells.
  */
-/**
- * Split a section's lines into groups when it visually contains two disjoint tables:
- * a compliance/summary table (few columns) stacked above a detail table (many columns),
- * or vice versa. Detection is heuristic — cluster consecutive lines by their item-count
- * band, then split whenever the band changes and there's a vertical gap larger than 2×
- * the median inter-line spacing. Returns the original single group when no clean split
- * is found (default behaviour). Prevents CSColumnDetector from voting one column
- * skeleton over two tables and producing garbage bands.
- */
-function maybeSplitByItemCount(lines: LogicalLine[]): LogicalLine[][] {
-    if (lines.length < 4) return [lines];
-    const sorted = [...lines].sort((a, b) => b.y - a.y);
-    const counts = sorted.map((l) => l.items.length);
-    const gaps: number[] = [];
-    for (let i = 1; i < sorted.length; i++) gaps.push(Math.abs(sorted[i - 1].y - sorted[i].y));
-    if (gaps.length === 0) return [lines];
-    const sortedGaps = [...gaps].sort((a, b) => a - b);
-    const medianGap = sortedGaps[Math.floor(sortedGaps.length / 2)] || 0;
-    if (medianGap <= 0) return [lines];
-    let bestSplit = -1;
-    let bestScore = 0;
-    for (let i = 1; i < sorted.length - 1; i++) {
-        const gap = Math.abs(sorted[i - 1].y - sorted[i].y);
-        if (gap < medianGap * 1.0) continue;
-        const upperCounts = counts.slice(0, i);
-        const lowerCounts = counts.slice(i);
-        const upperMode = mode(upperCounts);
-        const lowerMode = mode(lowerCounts);
-        if (upperMode === lowerMode) continue;
-        if (upperMode < 2 || lowerMode < 2) continue;
-        if (Math.abs(upperMode - lowerMode) < 2) continue;
-        // The cut must land where the row shape actually changes, not inside a run of identical
-        // rows. `upperMode` is taken over the whole upper group, so a data row or two dragged
-        // above the boundary leaves it unchanged — and since an ordinary row pitch clears the gap
-        // test, every boundary inside the grid is a candidate whose score rises with the number
-        // of rows below it. The row immediately above the cut is what tells the two apart.
-        if (Math.abs(counts[i - 1] - lowerMode) <= 1) continue;
-        const upperMatch = upperCounts.filter((c) => Math.abs(c - upperMode) <= 1).length;
-        const lowerMatch = lowerCounts.filter((c) => Math.abs(c - lowerMode) <= 1).length;
-        if (upperMatch < 1 || lowerMatch < 2) continue;
-        const stackedCompliance = upperCounts.length < 3 && upperMode <= 4 && lowerMode >= 6;
-        const score = gap / medianGap + upperMatch + lowerMatch + (stackedCompliance ? 5 : 0);
-        if (score > bestScore) {
-            bestScore = score;
-            bestSplit = i;
-        }
-    }
-    if (bestSplit >= 0) {
-        return [sorted.slice(0, bestSplit), sorted.slice(bestSplit)];
-    }
-    const accepted = (index: number): boolean => index > 0;
-    const headerBasedSplit = findHeaderRowSplit(sorted, counts, medianGap);
-    if (accepted(headerBasedSplit)) {
-        return [sorted.slice(0, headerBasedSplit), sorted.slice(headerBasedSplit)];
-    }
-    const rollingSplit = findRollingModeSplit(sorted, counts, medianGap);
-    if (accepted(rollingSplit)) {
-        return [sorted.slice(0, rollingSplit), sorted.slice(rollingSplit)];
-    }
-    const xSignatureSplit = findXSignatureSplit(sorted, medianGap);
-    if (accepted(xSignatureSplit)) {
-        return [sorted.slice(0, xSignatureSplit), sorted.slice(xSignatureSplit)];
-    }
-    const transitionSplit = findItemCountTransitionSplit(sorted, counts, medianGap);
-    if (accepted(transitionSplit)) {
-        return [sorted.slice(0, transitionSplit), sorted.slice(transitionSplit)];
-    }
-    return [lines];
-}
-
-/**
- * Did the split take the section's table apart instead of separating two tables?
- *
- * A summary block is label/value pairs with nothing naming its columns, so header resolution
- * leaves every band unlabelled. A genuinely stacked second table — the compliance-above-detail
- * layout this split exists for — carries its own column headings, which is what tells the two
- * apart; row counts do not, since both sit above a longer grid.
- */
-function splitLostTheTable(groups: AnalyzedSection[]): boolean {
-    if (groups.length < 2) return false;
-    const [leading, ...rest] = groups;
-    if (leading.tableRows.length === 0) return true;
-    const named = (section: AnalyzedSection): boolean =>
-        section.columns.some((c) => (c.header ?? '').trim().length > 0);
-    if (named(leading)) return false;
-    // Something below it names its columns: the leading group is the block above the table.
-    if (rest.some(named)) return true;
-    // Nothing anywhere resolved a single column heading. Splitting a section into two tables is
-    // only meaningful when there ARE two tables, and a table announces itself by naming its
-    // columns; where nothing does, this is one block of label-and-value pairs whose rows simply
-    // taper as the left-hand pairs run out before the right-hand ones. Item counts read that
-    // taper as a second table, and wherever the cut falls it strands half the pairs under a
-    // synthesised title — so the figures on that side are never found under the section that
-    // names them. Reading the block whole is what keeps the pairs together.
-    if (!groups.some(named)) return true;
-    // Nothing anywhere names a column, and the leading group's rows are all label text with no
-    // figures in them — those rows ARE the heading the groups below are missing. This is a
-    // heading wrapped over several lines, which the split read as a narrow table stacked on a
-    // wide one. Judging it here, on the analysed groups, rather than on the raw lines matters:
-    // the same line shapes also occur where a split is genuinely needed, and vetoing the split
-    // up front loses those sections entirely.
-    return rowsAreAllHeadingText(leading);
-}
-
-/** Do these rows carry only column labels — short text, no figures — and so name a table? */
-function rowsAreAllHeadingText(section: AnalyzedSection): boolean {
-    if (section.tableRows.length === 0) return false;
-    for (const row of section.tableRows) {
-        let labels = 0;
-        for (const cell of row.cells) {
-            const text = (cell ?? '').trim();
-            if (text.length === 0) continue;
-            if (/\d/.test(text)) return false;
-            if (text.length <= 40) labels++;
-        }
-        if (labels < 2) return false;
-    }
-    return true;
-}
-
-
-/**
- * A genuine "two tables stacked on one page" boundary always has visible whitespace between
- * the tables. That is the only signal separating it from an ordinary multi-line wrapped row,
- * whose lines sit closer together than the normal row pitch. Every fallback split-finder must
- * reject a candidate whose gap is tighter than the section's median inter-line gap, or it
- * severs a wrapped row across two independently-processed chunks — which from a pure
- * item-count view looks exactly like a short description line beside a numbers-only line.
- */
-function gapAt(sortedLines: LogicalLine[], index: number): number {
-    if (index <= 0 || index >= sortedLines.length) return Infinity;
-    return Math.abs(sortedLines[index - 1].y - sortedLines[index].y);
-}
-
-function findItemCountTransitionSplit(sortedLines: LogicalLine[], counts: number[], medianGap: number): number {
-    if (counts.length < 4) return -1;
-    for (let i = 1; i < counts.length - 1; i++) {
-        const leftLast = counts[i - 1];
-        const rightFirst = counts[i];
-        if (Math.abs(rightFirst - leftLast) < 3) continue;
-        let rightConsistent = 0;
-        for (let j = i; j < counts.length; j++) {
-            if (Math.abs(counts[j] - rightFirst) <= 1) rightConsistent++;
-            else break;
-        }
-        if (rightConsistent < 2) continue;
-        const isHeaderLikeAtI = looksLikeColumnHeaderRow(sortedLines[i]);
-        const isHeaderLikeAtIm1 = looksLikeColumnHeaderRow(sortedLines[i - 1]);
-        if (!isHeaderLikeAtI && !isHeaderLikeAtIm1) continue;
-        if (gapAt(sortedLines, i) < medianGap * 0.8) continue;
-        return i;
-    }
-    return -1;
-}
-
-/** Points within which two runs count as sitting in the same column. */
-const COLUMN_BUCKET_POINTS = 12;
-
-/**
- * Does the line at `index` occupy a column the rows above it do not use?
- *
- * `looksLikeColumnHeaderRow` asks only whether a line is short text with no figures, and an
- * ordinary data row can be exactly that — a group label above its members, or a row whose only
- * numeric columns are ones this report never populates. Treating one as the heading of a second
- * table cuts the grid in two and leaves everything below it under a synthesised title that no
- * lookup by section name reaches, so those rows are dropped from the comparison while the run
- * still reports the section as present.
- *
- * What separates them is that a second table brings its own columns. A candidate whose runs all
- * sit where the rows above already print is one of those rows; and if a repeated heading really
- * does line up with the table above, then it is that same table continuing and not splitting is
- * right either way.
- */
-function startsNewColumnLayout(sortedLines: LogicalLine[], index: number): boolean {
-    if (index <= 0 || index >= sortedLines.length) return false;
-    const bucketOf = (x: number): number => Math.round(x / COLUMN_BUCKET_POINTS);
-    const above = new Set<number>();
-    for (let i = 0; i < index; i++) {
-        for (const it of sortedLines[i].items ?? []) {
-            if ((it.str ?? '').trim().length === 0) continue;
-            above.add(bucketOf(it.x));
-        }
-    }
-    for (const it of sortedLines[index].items ?? []) {
-        if ((it.str ?? '').trim().length === 0) continue;
-        const bucket = bucketOf(it.x);
-        if (!above.has(bucket) && !above.has(bucket - 1) && !above.has(bucket + 1)) return true;
-    }
-    return false;
-}
-
-function findHeaderRowSplit(sortedLines: LogicalLine[], counts: number[], medianGap: number): number {
-    const headerIndices: number[] = [];
-    for (let i = 0; i < sortedLines.length; i++) {
-        if (looksLikeColumnHeaderRow(sortedLines[i])) headerIndices.push(i);
-    }
-    if (headerIndices.length >= 2) {
-        const firstHeader = headerIndices[0];
-        const secondHeader = headerIndices[1];
-        if (
-            secondHeader - firstHeader >= 1 &&
-            sortedLines.length - secondHeader >= 2 &&
-            gapAt(sortedLines, secondHeader) >= medianGap * 0.8 &&
-            startsNewColumnLayout(sortedLines, secondHeader)
-        ) {
-            return secondHeader;
-        }
-    }
-    if (headerIndices.length >= 1) {
-        const firstHeader = headerIndices[0];
-        if (firstHeader === 0 && sortedLines.length >= 4) {
-            const headerCount = counts[firstHeader];
-            const rest = counts.slice(firstHeader + 1);
-            for (let split = firstHeader + 2; split < sortedLines.length - 1; split++) {
-                const upper = counts.slice(0, split);
-                const lower = counts.slice(split);
-                if (lower.length < 2 || upper.length < 2) continue;
-                const upperMode = mode(upper);
-                const lowerMode = mode(lower);
-                if (Math.abs(upperMode - lowerMode) >= 2 && upperMode >= 2 && lowerMode >= 2) {
-                    const upperMatch = upper.filter((c) => Math.abs(c - upperMode) <= 1).length;
-                    const lowerMatch = lower.filter((c) => Math.abs(c - lowerMode) <= 1).length;
-                    if (upperMatch >= 1 && lowerMatch >= 2 && gapAt(sortedLines, split) >= medianGap * 0.8) return split;
-                }
-            }
-            void headerCount;
-            void rest;
-        }
-    }
-    return -1;
-}
-
-function findRollingModeSplit(sortedLines: LogicalLine[], counts: number[], medianGap: number): number {
-    if (counts.length < 5) return -1;
-    const window = 3;
-    const rollingModes: number[] = [];
-    for (let i = 0; i <= counts.length - window; i++) {
-        rollingModes.push(mode(counts.slice(i, i + window)));
-    }
-    for (let i = 1; i < rollingModes.length; i++) {
-        if (Math.abs(rollingModes[i] - rollingModes[i - 1]) >= 2) {
-            const split = i + Math.floor(window / 2);
-            if (split >= 2 && split <= sortedLines.length - 2 && gapAt(sortedLines, split) >= medianGap * 0.8) return split;
-        }
-    }
-    return -1;
-}
-
-function looksLikeColumnHeaderRow(line: LogicalLine): boolean {
-    const items = line.items ?? [];
-    if (items.length < 3) return false;
-    let shortTextCount = 0;
-    let numericCount = 0;
-    for (const it of items) {
-        const s = (it.str ?? '').trim();
-        if (!s) continue;
-        if (/^[-+]?\d[\d.,%$/-]*$/.test(s)) numericCount++;
-        else if (s.length <= 30 && /^[A-Za-z]/.test(s)) shortTextCount++;
-    }
-    if (numericCount > 0) return false;
-    return shortTextCount >= Math.min(3, items.filter((it) => (it.str ?? '').trim().length > 0).length);
-}
-
-function findXSignatureSplit(sortedLines: LogicalLine[], medianGap: number): number {
-    const signatures = sortedLines.map((l) => {
-        const xs = (l.items ?? [])
-            .map((it) => Math.round(it.x / 30))
-            .filter((_, idx, arr) => idx === arr.indexOf(_));
-        return xs.sort((a, b) => a - b).join(',');
-    });
-    for (let i = 2; i < sortedLines.length - 2; i++) {
-        const gap = Math.abs(sortedLines[i - 1].y - sortedLines[i].y);
-        if (gap < medianGap * 0.8) continue;
-        const upperSigs = new Set(signatures.slice(0, i).filter((s) => s));
-        const lowerSigs = new Set(signatures.slice(i).filter((s) => s));
-        if (upperSigs.size === 0 || lowerSigs.size === 0) continue;
-        let overlap = 0;
-        for (const s of upperSigs) if (lowerSigs.has(s)) overlap++;
-        const minSize = Math.min(upperSigs.size, lowerSigs.size);
-        if (overlap === 0 && minSize >= 1) return i;
-    }
-    return -1;
-}
-
-function mode(values: number[]): number {
-    if (values.length === 0) return 0;
-    const counts = new Map<number, number>();
-    for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
-    let best = values[0];
-    let bestCount = 0;
-    for (const [v, c] of counts) {
-        if (c > bestCount) { best = v; bestCount = c; }
-    }
-    return best;
-}
-
 function analyzeSectionRegion(
     pageNumber: number,
     title: string,
@@ -695,12 +275,6 @@ function analyzeSectionRegion(
             startPage: pageNumber,
         };
     }
-
-    // A grid whose right-hand columns were printed a row out of step with its left-hand ones
-    // clusters into diagonal lines: its left-hand headings never become headings, and every
-    // figure is read against the neighbouring row. Put those cells back on the row they were
-    // printed for before anything reads them.
-    lines = repairStaggeredColumns(lines, { headerFontRatio: opts.sectionHeaderFontRatio });
 
     // Column detection over ALL lines in the section. If it returns [] we have no
     // tabular content — everything is free text.
@@ -725,10 +299,6 @@ function analyzeSectionRegion(
     // the section-detector's "shape" signal (bold/all-caps) OR whose items span all the
     // detected column bands. Below the header rows, the remaining lines are data.
     const { headerRows, dataLines } = splitHeaderAndData(lines, columns);
-    // A column the report prints but never fills has no values to form a band from, so its
-    // heading is absorbed by the neighbouring band and takes that column's name down with it.
-    // Give it a band of its own, cutting only where no value sits so nothing moves column.
-    splitBandsAroundUnfilledColumns(columns, headerRows, dataLines);
     resolveTableHeaders(columns, headerRows);
 
     // Data lines → TableRows.
@@ -787,8 +357,6 @@ function analyzeSectionRegion(
             preambleText = preambleAbove(lines, recovered.headerY, recovered.headerLines);
         }
     }
-
-    rows = dropHeaderEchoRows(columns, rows);
 
     // Reindex after stitching so rowIndex reflects the final visible order.
     rows.forEach((r, i) => (r.rowIndex = i + 1));
@@ -959,31 +527,6 @@ function isTocEntryLine(
 ): boolean {
     if (!tocEntryYBuckets || tocEntryYBuckets.size === 0) return false;
     return tocEntryYBuckets.has(Math.round(candidate.line.y / TOC_Y_TOLERANCE));
-}
-
-/**
- * Drop a row that is a verbatim copy of the table's own column headers.
- *
- * A fragmented or realigned section can leave its header line classified as data. It then
- * reaches row comparison as a record, matching nothing on the other side and reporting as a
- * difference that no one can act on.
- */
-function dropHeaderEchoRows(columns: ColumnBand[], rows: TableRow[]): TableRow[] {
-    const norm = (v: string): string => v.toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const headers = columns.map((c) => (c.header ? norm(c.header) : ''));
-    if (headers.filter(Boolean).length < 2) return rows;
-
-    return rows.filter((row) => {
-        let matched = 0;
-        for (let ci = 0; ci < row.cells.length; ci++) {
-            const cell = row.cells[ci];
-            if (cell === null || cell.trim().length === 0) continue;
-            const header = headers[ci];
-            if (!header || norm(cell) !== header) return true; // a real value — keep the row
-            matched++;
-        }
-        return matched < 2; // every filled cell echoed its header
-    });
 }
 
 /**
@@ -1260,120 +803,32 @@ function mergeCrossPageSections(
 ): AnalyzedSection[] {
     if (pages.length === 0) return [];
     const stitchAcrossPages = opts.stitchCrossPageTables !== false;
-    // 20pt tolerance for the anonymous-continuation merge check. Column band
-    // start positions are computed from midpoints between adjacent columns'
-    // text extents; those midpoints flex with cell content between pages, so
-    // a strict 5pt tolerance (used by shouldMergeAcrossPages for the same-
-    // title case) rejects legitimate continuations. 20pt still safely rejects
-    // unrelated tables that happen to share a column count.
-    const bandTolerance = 60;
-    const isAnonymous = (t: string): boolean => /^\s*\(?anonymous\)?\s*$/i.test(t ?? '');
-    const columnBandsMatch = (a: AnalyzedSection['columns'], b: AnalyzedSection['columns']): boolean => {
-        if (!a || !b || a.length === 0 || a.length !== b.length) return false;
-        for (let i = 0; i < a.length; i++) {
-            if (Math.abs(a[i].start - b[i].start) > bandTolerance) return false;
-        }
-        return true;
-    };
-    const columnHeadersCompatible = (a: AnalyzedSection['columns'], b: AnalyzedSection['columns']): boolean => {
-        if (!a || !b || a.length === 0 || a.length !== b.length) return false;
-        for (let i = 0; i < a.length; i++) {
-            const ha = (a[i].header ?? '').trim().toLowerCase();
-            const hb = (b[i].header ?? '').trim().toLowerCase();
-            if (!ha || !hb) continue;
-            if (ha !== hb) return false;
-        }
-        return true;
-    };
-    const synthesiseTitleFromColumns = (sec: AnalyzedSection): string | null => {
-        const headers = (sec.columns ?? [])
-            .map((c) => (c.header ?? '').trim())
-            .filter((h) => h.length > 0);
-        if (headers.length === 0) return null;
-        const take = headers.slice(0, 3);
-        return `[cols] ${take.join(' | ')}`;
-    };
     const merged: AnalyzedSection[] = [];
-    const debug = opts.debugCrossPageMerge === true || process.env.CS_LAYOUT_DEBUG === '1';
-    const dbg = (msg: string): void => {
-        if (debug) {
-            // eslint-disable-next-line no-console
-            console.log(`[mergeCrossPageSections] ${msg}`);
-        }
-    };
     for (let p = 0; p < pages.length; p++) {
         for (const section of pages[p].sections) {
             const last = merged[merged.length - 1];
-            // "(anonymous)" is a placeholder, not a recurring title — two anonymous fragments
-            // sharing that literal string is no evidence they are the same table continuing.
-            // Header compatibility between two blank-header fragments is near-vacuous (an
-            // empty header always "matches"), so without this guard unrelated content merges
-            // across a page boundary purely because both landed in the anonymous bucket.
-            const lastIsAnonymous = !!last && isAnonymous(last.title);
-            const sameTitleDecision =
-                stitchAcrossPages && last && !lastIsAnonymous
-                    ? shouldMergeAcrossPagesEx(
-                        { title: last.title, bands: last.columns },
-                        { title: section.title, bands: section.columns },
-                        bandTolerance,
-                    )
-                    : { merge: false, requiresRealign: false };
-            const sameTitleMerge = sameTitleDecision.merge;
-            const anonContinuationMerge =
+            if (
                 stitchAcrossPages &&
-                !!last &&
-                !lastIsAnonymous &&
-                !sameTitleMerge &&
-                isAnonymous(section.title) &&
-                columnBandsMatch(last.columns, section.columns) &&
-                columnHeadersCompatible(last.columns, section.columns);
-            if (debug && last && isAnonymous(section.title)) {
-                const prevStarts = (last.columns ?? []).map((c) => Math.round(c.start));
-                const nextStarts = (section.columns ?? []).map((c) => Math.round(c.start));
-                const prevHeaders = (last.columns ?? []).map((c) => (c.header ?? '').trim());
-                const nextHeaders = (section.columns ?? []).map((c) => (c.header ?? '').trim());
-                const countMatch = (last.columns?.length ?? 0) === (section.columns?.length ?? 0);
-                const bandsMatch = columnBandsMatch(last.columns, section.columns);
-                const headersOk = columnHeadersCompatible(last.columns, section.columns);
-                dbg(
-                    `anonymous candidate on page ${p + 1} vs prev "${last.title}": ` +
-                    `countMatch=${countMatch} (prev=${last.columns?.length ?? 0} next=${section.columns?.length ?? 0}), ` +
-                    `bandsMatch=${bandsMatch} (prevStarts=[${prevStarts.join(',')}] nextStarts=[${nextStarts.join(',')}]), ` +
-                    `headersOk=${headersOk} (prevHeaders=[${prevHeaders.map((h) => `"${h}"`).join(',')}] nextHeaders=[${nextHeaders.map((h) => `"${h}"`).join(',')}]) => ` +
-                    `merged=${anonContinuationMerge}`,
-                );
-            }
-            if (debug && last && sameTitleMerge && sameTitleDecision.requiresRealign) {
-                const prevStarts = (last.columns ?? []).map((c) => Math.round(c.start));
-                const nextStarts = (section.columns ?? []).map((c) => Math.round(c.start));
-                dbg(
-                    `same-title realign on page ${p + 1} for "${last.title}": ` +
-                    `reason=${sameTitleDecision.reason}, ` +
-                    `prev=${last.columns?.length ?? 0}cols starts=[${prevStarts.join(',')}], ` +
-                    `next=${section.columns?.length ?? 0}cols starts=[${nextStarts.join(',')}]`,
-                );
-            }
-            if (sameTitleMerge || anonContinuationMerge) {
+                last &&
+                shouldMergeAcrossPages(
+                    { title: last.title, bands: last.columns },
+                    { title: section.title, bands: section.columns },
+                )
+            ) {
+                // Absorb this page's rows into the previous section's row list.
                 last.spansToNextPage = true;
-                last.endPage = section.startPage ?? last.endPage ?? last.startPage;
-                const needsRealign = sameTitleMerge && sameTitleDecision.requiresRealign;
                 const startRowIndex = last.tableRows.length;
-                if (needsRealign) {
-                    const realigned = realignRowsToAccumulator(section, last, bandTolerance);
-                    for (const row of realigned) {
-                        row.rowIndex = startRowIndex + row.rowIndex;
-                        last.tableRows.push(row);
-                    }
-                } else {
-                    for (const row of section.tableRows) {
-                        row.rowIndex = startRowIndex + row.rowIndex;
-                        last.tableRows.push(row);
-                    }
+                for (const row of section.tableRows) {
+                    row.rowIndex = startRowIndex + row.rowIndex;
+                    last.tableRows.push(row);
                 }
+                // Merge chart regions + free text too.
                 last.charts.push(...section.charts);
                 last.freeText.push(...section.freeText);
                 continue;
             }
+            // Deep-ish clone so downstream mutations to `merged[]` don't corrupt the
+            // per-page arrays (the section mapper is expected to add more per-row fields).
             merged.push({ ...section });
         }
     }
@@ -1381,138 +836,10 @@ function mergeCrossPageSections(
     // only meaningful for intermediate pages of a multi-page section.
     for (let i = 0; i < merged.length - 1; i++) merged[i].spansToNextPage = merged[i].spansToNextPage;
     if (merged.length > 0) merged[merged.length - 1].spansToNextPage = false;
-
-    // Synthesise a section title for any anonymous section whose column
-    // headers survived. On real reports the running page-title text often
-    // gets stripped by segmentPages as chrome (it repeats identically on
-    // every continuation page), leaving whole sections as `(anonymous)` on
-    // both sides. The reconciler's fuzzy title matcher then fails to pair
-    // "Market Value Detail" (candidate `(anonymous)`) with the same table
-    // on reference (also `(anonymous)`) even though the columns are
-    // identical. A column-header-derived synthetic title like
-    // `[cols] Investment Description | Par / Notional Amount | Market Price`
-    // matches identically on both sides at fuzzy similarity 1.0, so the
-    // reconcile pair up. Prefixed with `[cols]` so it's obvious the title
-    // was synthesised, not read from the PDF.
-    for (const sec of merged) {
-        if (!isAnonymous(sec.title)) continue;
-        const synth = synthesiseTitleFromColumns(sec);
-        if (synth) {
-            dbg(`synthesised title for anonymous section (${sec.tableRows?.length ?? 0} rows): "${synth}"`);
-            sec.title = synth;
-        }
-    }
     return merged;
 }
 
-export function realignRowsToAccumulator(
-    incoming: AnalyzedSection,
-    accumulator: AnalyzedSection,
-    bandTolerance: number,
-): TableRow[] {
-    const accCols = accumulator.columns ?? [];
-    const inCols = incoming.columns ?? [];
-    if (accCols.length === 0 || inCols.length === 0) return incoming.tableRows ?? [];
-    const mapping = buildColumnIndexMapping(inCols, accCols, bandTolerance);
-    if (mapping.every((v) => v === -1)) return incoming.tableRows ?? [];
-    const debug = process.env.CS_LAYOUT_DEBUG === '1';
-    const out: TableRow[] = [];
-    for (const row of incoming.tableRows ?? []) {
-        const cells: (string | null)[] = new Array(accCols.length).fill(null);
-        const cellMeta: (import('./CSReportPdfTypes').CellMeta | null)[] = new Array(accCols.length).fill(null);
-        const srcCells = row.cells ?? [];
-        const srcMeta = row.cellMeta ?? [];
-        for (let i = 0; i < srcCells.length; i++) {
-            const dst = mapping[i];
-            if (dst < 0) continue;
-            const val = srcCells[i];
-            if (val == null || String(val).trim() === '') continue;
-            if (cells[dst] == null || String(cells[dst]).trim() === '') {
-                cells[dst] = val;
-                cellMeta[dst] = srcMeta[i] ?? null;
-            } else {
-                cells[dst] = `${cells[dst]} ${val}`;
-            }
-        }
-        if (isRowJustHeaderText(cells, accCols)) {
-            if (debug) {
-                // eslint-disable-next-line no-console
-                console.log(`[mergeCrossPageSections] dropped leftover header-shaped row in realign for section "${accumulator.title}"`);
-            }
-            continue;
-        }
-        out.push({
-            rowIndex: row.rowIndex,
-            y: row.y,
-            cells,
-            cellMeta,
-            isGroupHeader: row.isGroupHeader,
-            isTotalRow: row.isTotalRow,
-            groupLabel: row.groupLabel,
-        });
-    }
-    return out;
-}
-
-export function isRowJustHeaderText(cells: (string | null)[], cols: ColumnBand[]): boolean {
-    if (!cells || !cols || cells.length === 0) return false;
-    let nonEmpty = 0;
-    let matches = 0;
-    const n = Math.min(cells.length, cols.length);
-    for (let i = 0; i < n; i++) {
-        const v = cells[i];
-        if (v == null || String(v).trim() === '') continue;
-        nonEmpty++;
-        const header = (cols[i]?.header ?? '').trim();
-        if (!header) continue;
-        if (normaliseHeaderText(String(v)) === normaliseHeaderText(header)) matches++;
-    }
-    if (nonEmpty < 2) return false;
-    return matches / nonEmpty >= 0.6;
-}
-
-function normaliseHeaderText(s: string): string {
-    return String(s ?? '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, ' ')
-        .trim();
-}
-
-function buildColumnIndexMapping(
-    inCols: ColumnBand[],
-    accCols: ColumnBand[],
-    bandTolerance: number,
-): number[] {
-    const looseTolerance = Math.max(bandTolerance, 40);
-    const mapping: number[] = new Array(inCols.length).fill(-1);
-    for (let i = 0; i < inCols.length; i++) {
-        const inMid = (inCols[i].start + inCols[i].end) / 2;
-        let bestJ = -1;
-        let bestDist = Infinity;
-        for (let j = 0; j < accCols.length; j++) {
-            if (inMid >= accCols[j].start - looseTolerance && inMid <= accCols[j].end + looseTolerance) {
-                const accMid = (accCols[j].start + accCols[j].end) / 2;
-                const dist = Math.abs(inMid - accMid);
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    bestJ = j;
-                }
-            }
-        }
-        if (bestJ < 0) {
-            const inHeader = (inCols[i].header ?? '').trim().toLowerCase();
-            if (inHeader) {
-                for (let j = 0; j < accCols.length; j++) {
-                    const accHeader = (accCols[j].header ?? '').trim().toLowerCase();
-                    if (accHeader && accHeader === inHeader) { bestJ = j; break; }
-                }
-            }
-        }
-        mapping[i] = bestJ;
-    }
-    return mapping;
-}
-
+/** Emit a synthetic section for a page that has only charts + no text sections. */
 function emptySectionWithCharts(
     pageNumber: number,
     charts: import('./CSReportPdfTypes').ChartRegion[],

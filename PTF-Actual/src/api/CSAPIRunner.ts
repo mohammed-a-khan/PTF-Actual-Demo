@@ -1,6 +1,7 @@
 import { CSAPIClient } from './CSAPIClient';
 import { CSRequestOptions, CSResponse, CSApiChain, CSChainStep } from './types/CSApiTypes';
 import { CSReporter } from '../reporter/CSReporter';
+import { CSAPIValidator } from './CSAPIValidator';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 
 export class CSAPIRunner {
@@ -134,8 +135,12 @@ export class CSAPIRunner {
             throw new Error(`Response '${config.responseId}' not found for validation`);
         }
 
-        // TODO: Implement validation when validator classes are ready
-        CSReporter.debug(`Validation step executed for response: ${config.responseId}`);
+        // The validations, with the framework's validators (status, headers, JSON path, schema, XML…).
+        const result = await new CSAPIValidator().validate(response, config.validations || []);
+        if (!result.valid) {
+            throw new Error(`Validation of '${config.responseId}' failed: ${(result.errors || []).map((e: any) => e.message).join('; ') || result.message || 'invalid'}`);
+        }
+        CSReporter.debug(`Validation step passed for response: ${config.responseId}`);
 
         return null;
     }

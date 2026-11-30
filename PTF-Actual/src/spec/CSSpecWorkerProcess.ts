@@ -8,17 +8,8 @@
 // Register ts-node before any other imports if needed
 if (process.env.TS_NODE_TRANSPILE_ONLY === 'true') {
     try {
-        require('ts-node').register({
-            transpileOnly: true,
-            compilerOptions: {
-                module: 'commonjs',
-                target: 'es2017',
-                esModuleInterop: true,
-                skipLibCheck: true,
-                experimentalDecorators: true,
-                emitDecoratorMetadata: true
-            }
-        });
+        // Once per process: the worker may have been started with -r ts-node/register
+        require('../utils/CSTsNode').registerTsNodeOnce();
     } catch (e) {
         // ts-node already registered
     }

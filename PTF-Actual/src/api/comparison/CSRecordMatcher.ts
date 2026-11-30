@@ -346,6 +346,23 @@ export class CSRecordMatcher {
         if (value1 === null || value2 === null) return false;
         if (value1 === undefined || value2 === undefined) return false;
 
+        // Numbers as numbers ("1.50" from a database equals 1.5 in a response)
+        const num = (v: any) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v)) ? Number(v) : null);
+        const n1 = num(value1), n2 = num(value2);
+        if (n1 !== null && n2 !== null) return Math.abs(n1 - n2) < 1e-9;
+
+        // A database date with a date of the response: the day when one side is a date only, else the moment
+        if (value1 instanceof Date || value2 instanceof Date) {
+            const other = value1 instanceof Date ? value2 : value1;
+            const d = (value1 instanceof Date ? value1 : value2) as Date;
+            const pad = (x: number) => String(x).padStart(2, '0');
+            if (typeof other === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(other.trim())) {
+                return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === other.trim();
+            }
+            const t = other instanceof Date ? other.getTime() : Date.parse(String(other));
+            return !isNaN(t) && t === d.getTime();
+        }
+
         // Convert to strings for comparison
         let str1 = String(value1);
         let str2 = String(value2);
@@ -363,6 +380,31 @@ export class CSRecordMatcher {
         }
 
         return str1 === str2;
+    }
+
+    /** Whether two values are the same (as the matcher compares them). */
+    public valuesEqual(value1: any, value2: any): boolean {
+        return this.areValuesEqual(value1, value2);
+    }
+
+    /**
+     * The field differences of the matched records: each compared field (the given ones, else those both
+     * records have) whose values differ, or that the target record does not have.
+     */
+    public fieldDifferences(result: DatasetMatchResult, sourceRecords: Record<string, any>[], targetRecords: Record<string, any>[], fields?: string[], label: (source: Record<string, any>, index: number) => string = (_s, i) => `record ${i + 1}`): string[] {
+        const out: string[] = [];
+        const show = (v: any) => (v instanceof Date ? v.toISOString() : JSON.stringify(v));
+        result.matches.forEach((match, i) => {
+            if (match.matchedIndex < 0) return;
+            const source = sourceRecords[i], target = targetRecords[match.matchedIndex];
+            const compared = fields && fields.length ? fields : Object.keys(source).filter((f) => f in target);
+            for (const f of compared) {
+                if (!(f in target)) { out.push(`${label(source, i)}: ${f} is missing in the response`); continue; }
+                if (!(f in source)) continue;
+                if (!this.areValuesEqual(source[f], target[f])) out.push(`${label(source, i)}: ${f} is ${show(target[f])} in the response, ${show(source[f])} expected`);
+            }
+        });
+        return out;
     }
 
     /**

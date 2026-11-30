@@ -1,3 +1,4 @@
+import { registerTsNodeOnce } from '../utils/CSTsNode';
 import * as fs from 'fs';
 import * as path from 'path';
 // Lazy load cucumber/gherkin for performance (saves 4s)
@@ -168,21 +169,8 @@ export class CSBDDEngine {
             });
 
             if (hasTsFiles) {
-                // Register ts-node to handle TypeScript files with inline source maps for debugging
-                require('ts-node').register({
-                    transpileOnly: true,
-                    compilerOptions: {
-                        module: 'commonjs',
-                        target: 'es2017',
-                        esModuleInterop: true,
-                        skipLibCheck: true,
-                        experimentalDecorators: true,
-                        emitDecoratorMetadata: true,
-                        sourceMap: true,
-                        inlineSourceMap: true,
-                        inlineSources: true
-                    }
-                });
+                // ts-node (once per process: a second registration compiles files twice and breaks source maps)
+                if (!registerTsNodeOnce()) throw new Error('ts-node is not installed');
                 this.tsNodeRegistered = true;
                 CSReporter.debug('ts-node registered for TypeScript step definition loading with source map support');
             }
@@ -553,6 +541,7 @@ export class CSBDDEngine {
         return (steps || []).map(step => ({
             keyword: step.keyword.trim(),
             text: step.text,
+            ...(step.location?.line ? { line: step.location.line } : {}),
             dataTable: step.dataTable ? this.parseDataTable(step.dataTable) : undefined,
             docString: step.docString ? step.docString.content : undefined
         }));

@@ -101,7 +101,8 @@ registerPrimitive({
         pagesRoot: z.string().default('test'),
         baseUrlOverride: z.string().url().optional(),
         timeoutMs: z.number().int().positive().max(60_000).default(15_000),
-        apply: z.boolean().default(false).describe('If true, calls cs_qa_auto_heal_drift with dryRun:false to apply the heal + open a PR.'),
+        apply: z.boolean().default(false).describe('If true (with confirmed:true after the person saw the preview), calls cs_qa_auto_heal_drift with dryRun:false to apply the heal on a new branch; push:true also pushes and opens a PR.'),
+        push: z.boolean().default(false),
         prTitle: z.string().optional(),
         prDescription: z.string().optional(),
         repositoryId: z.string().optional(),
@@ -235,6 +236,10 @@ registerPrimitive({
             const applyRes = await heal.run(ctx, {
                 driftReport: { liveSelectorDrifts: drifts },
                 dryRun: false,
+                // The heal writes only after the person confirmed the preview (confirmed:true on this call); it
+                // pushes and opens the PR only with push:true.
+                confirmed: (input as unknown as { confirmed?: boolean }).confirmed === true,
+                push: (input as unknown as { push?: boolean }).push === true,
                 autoOpenPr: true,
                 baseBranch: 'main',
                 heals: { sourceSignature: false, acText: false, liveSelector: true },

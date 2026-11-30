@@ -158,12 +158,6 @@ export interface CellMeta {
  * sub-header. Sections that span
  * multiple pages have `spansToNextPage` set so the cross-page merger can join them.
  */
-export interface AnalyzedSubTable {
-    title?: string;
-    columns: ColumnBand[];
-    tableRows: TableRow[];
-}
-
 export interface AnalyzedSection {
     /** As-detected title text. */
     title: string;
@@ -181,17 +175,6 @@ export interface AnalyzedSection {
      * be compared. Empty for an ordinary grid. See `RequiredSectionSpec.summaryFields`.
      */
     preambleText?: string[];
-    /**
-     * The text of every run the analyzer read as a column heading for this section, whether or
-     * not it became a column name.
-     *
-     * A heading that fails to resolve is still a heading, and it lands in the rows as though it
-     * were data. Downstream that is indistinguishable from content — the labels are not column
-     * names anywhere to compare them against, which is exactly the case where a grid is squeezed
-     * into a narrower table's bands and NEITHER side resolves them. Keeping what the analyzer
-     * already knew is what makes those rows recognisable later.
-     */
-    headerTexts?: string[];
     /** Chart regions detected within this section — kept for debug/evidence; NOT used for data compare. */
     charts: ChartRegion[];
     /**
@@ -201,15 +184,6 @@ export interface AnalyzedSection {
     spansToNextPage: boolean;
     /** 1-indexed page number where this section START appears (may end on a later page). */
     startPage: number;
-    /**
-     * 1-indexed page number of the LAST page merged into this section. Defaults to `startPage`
-     * for a single-page section; a cross-page merge advances it to whichever page's rows were
-     * absorbed most recently. Page-adjacency checks (e.g. orphan-fragment folding) must compare
-     * against this, not `startPage`, or every multi-page section looks arbitrarily far from
-     * content that is actually right after it.
-     */
-    endPage?: number;
-    subTables?: AnalyzedSubTable[];
 }
 
 /**
@@ -285,10 +259,6 @@ export interface LayoutAnalyzerOptions {
     stitchMultiLineCells?: boolean;
     /** Cross-page table continuation on/off. Default true. */
     stitchCrossPageTables?: boolean;
-    /** When true, emit console.log diagnostics for every anonymous-continuation
-     *  merge decision (pass or fail, with band positions and header text).
-     *  Also enabled by setting the env var CS_LAYOUT_DEBUG=1. Default false. */
-    debugCrossPageMerge?: boolean;
     /** Regexes matching section-header text on a per-report basis. Passed in from the spec at run time. */
     sectionHeaderRegexes?: RegExp[];
     /**

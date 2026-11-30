@@ -266,6 +266,23 @@ export class CSAPIResponseValidationSteps {
         }
     }
 
+    /** XSD validation of an XML response (libxml2); the file found as JSON schema files are (TEST_DATA_PATH/api/schemas). */
+    @CSBDDStepDef("response body should match XML schema in {string}")
+    async validateXMLSchema(schemaFile: string): Promise<void> {
+        CSReporter.info(`Validating response body against XML schema: ${schemaFile}`);
+        try {
+            const response = this.getResponse();
+            const schemaPath = this.resolveFilePath(schemaFile);
+            if (!fs.existsSync(schemaPath)) throw new Error(`Schema file not found: ${schemaPath}`);
+            const result = await this.xmlValidator.validate(response, { schema: fs.readFileSync(schemaPath, 'utf8') });
+            if (!result.valid) throw new Error(result.errors?.map((e) => e.message).join('; ') || 'XML schema validation failed');
+            CSReporter.pass('Response body matches the XML schema');
+        } catch (error) {
+            CSReporter.fail(`XML schema validation failed: ${(error as Error).message}`);
+            throw error;
+        }
+    }
+
     @CSBDDStepDef("response body should contain {string}")
     async validateResponseBodyContains(expectedText: string): Promise<void> {
         CSReporter.info(`Validating response body contains: ${expectedText}`);
@@ -369,7 +386,7 @@ export class CSAPIResponseValidationSteps {
             });
 
             if (!result.valid) {
-                throw new Error(result.message || 'XML path validation failed');
+                throw new Error(result.message || result.errors?.map((e) => e.message).join('; ') || 'XML path validation failed');
             }
 
             CSReporter.pass(`XML path ${xmlPath} equals ${interpolatedValue}`);

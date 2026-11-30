@@ -798,6 +798,10 @@ export function generateDashboardCSS(): string {
        but the white icon backdrop needs to flip. */
     [data-theme="dark"] .cs-kpi-icon { background: rgba(255, 255, 255, 0.06); }
     [data-theme="dark"] .cs-kpi[data-tone="neutral"] { background: rgba(255, 255, 255, 0.025); }
+    [data-theme="dark"] .cs-dashboard-state--danger  { color: #fca5a5; }
+    [data-theme="dark"] .cs-dashboard-state--warning { color: #fcd34d; }
+    [data-theme="dark"] .cs-dashboard-state--success { color: #86efac; }
+    [data-theme="dark"] .cs-dashboard-state--danger .cs-dashboard-state-icon  { color: #fca5a5; }
 
     /* ── Responsive collapses ──────────────────────────────────── */
     @media (max-width: 1100px) {
@@ -818,6 +822,8 @@ export function generateDashboardCSS(): string {
 
 function formatDuration(ms: number): string {
     if (!Number.isFinite(ms) || ms <= 0) return '0s';
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
     const totalSec = Math.floor(ms / 1000);
     if (totalSec < 60) return `${totalSec}s`;
     const min = Math.floor(totalSec / 60);

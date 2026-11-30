@@ -2,6 +2,7 @@
 // Lazy load CSBrowserManager to improve startup performance
 // import { CSBrowserManager } from '../browser/CSBrowserManager';
 let CSBrowserManager: any = null;
+import * as path from 'path';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { CSReporter } from '../reporter/CSReporter';
 import { registerStepDefinition } from './CSBDDDecorators';
@@ -247,16 +248,17 @@ export class CSStepRegistry {
         */
     }
 
-    public registerStep(pattern: string | RegExp, handler: Function, timeout?: number, stepClass?: any): void {
+    public registerStep(pattern: string | RegExp, handler: Function, timeout?: number, stepClass?: any, file?: string): void {
         const step: StepDefinition = { pattern, handler, timeout };
         
         // Store the step class if provided
         if (stepClass) {
             (step as any).stepClass = stepClass;
         }
+        if (file) (step as any).file = file;
         
         // Register with our BDD Decorators instead of Cucumber
-        registerStepDefinition(pattern, handler, { timeout, stepClass });
+        registerStepDefinition(pattern, handler, { timeout, stepClass, file });
         
         // Store in registry for tracking
         const key = pattern.toString();
@@ -321,6 +323,29 @@ export class CSStepRegistry {
 }
 
 // Decorator for step definitions
+/**
+ * The file whose class the decorator runs in: the first stack frame outside this file, Node's internals and the
+ * decorator helpers (tslib). Used by test impact analysis to tie a step to its file.
+ */
+/** The framework's own code (dist/ and, through source maps, src/), not the project's step files. */
+const frameworkDirs = ['dist', 'src'].map((d) => path.join(path.resolve(__dirname, '..', '..'), d) + path.sep);
+const inFramework = (f: string) => frameworkDirs.some((d) => f.startsWith(d));
+
+function definingFile(): string | undefined {
+    const stack = new Error().stack ?? '';
+    for (const line of stack.split('\n').slice(1)) {
+        // "at fn (/a/b.ts:3:5)" or "at /a/b.ts:3:5"
+        const l = line.trim();
+        const loc = /\(([^()]+)\)$/.exec(l)?.[1] ?? l.replace(/^at\s+/, '');
+        const m = /^(.*?):\d+:\d+$/.exec(loc);
+        if (!m) continue;
+        const f = m[1].replace(/^file:\/\//, '').trim();
+        if (!f || f === __filename || inFramework(f) || f.startsWith('node:') || /[\\/](tslib|reflect-metadata|ts-node|@swc|esbuild-register)[\\/]/.test(f) || f.includes('internal/')) continue;
+        return f;
+    }
+    return undefined;
+}
+
 export function CSBDDStepDef(description: string, timeout?: number): any {
     return function(target: any, propertyKey: string | symbol | any, descriptor?: PropertyDescriptor): any {
         // Handle both old and new decorator API
@@ -330,8 +355,8 @@ export function CSBDDStepDef(description: string, timeout?: number): any {
         if (!actualDescriptor) return;
 
         const registry = CSStepRegistry.getInstance();
-        // Pass the step class (target.constructor) to the registry
-        registry.registerStep(description, actualDescriptor.value, timeout, target.constructor);
+        // Pass the step class (target.constructor) and the file defining it to the registry
+        registry.registerStep(description, actualDescriptor.value, timeout, target.constructor, definingFile());
 
         return actualDescriptor;
     };

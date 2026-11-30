@@ -112,7 +112,8 @@ export class CSSoapSteps {
             operation: resolvedOperation,
             version: this.currentSoapVersion,
             soapAction: this.currentSoapAction,
-            namespace: this.currentNamespace
+            namespace: this.currentNamespace,
+            ...this.securityOptions()
         };
 
         await this.soapClient.sendRequest(options);
@@ -152,7 +153,8 @@ export class CSSoapSteps {
             parameters,
             version: this.currentSoapVersion,
             soapAction: this.currentSoapAction,
-            namespace: this.currentNamespace
+            namespace: this.currentNamespace,
+            ...this.securityOptions()
         };
 
         await this.soapClient.sendRequest(options);
@@ -169,11 +171,14 @@ export class CSSoapSteps {
 
         const resolvedBody = this.resolveWithContext(requestBody);
 
-        // Send as raw SOAP envelope
-        const response = await this.soapClient.sendRequest({
+        // The body as written: a whole envelope, or the Body's content (wrapped in an envelope)
+        await this.soapClient.sendRequest({
             url: endpoint,
-            operation: '', // Not used for raw body
-            version: this.currentSoapVersion
+            operation: '',
+            body: resolvedBody,
+            version: this.currentSoapVersion,
+            soapAction: this.currentSoapAction,
+            ...this.securityOptions()
         });
 
         CSReporter.pass('SOAP request with custom body sent successfully');
@@ -255,6 +260,23 @@ export class CSSoapSteps {
 
         context.setVariable('ws_security_config', securityConfig);
         CSReporter.debug('WS-Security UsernameToken configured');
+    }
+
+    /**
+     * Sign the next SOAP requests (WS-Security X.509: BinarySecurityToken, Timestamp, signature over Body and
+     * Timestamp). Certificate and key: PEM text, {env:NAME}, or a file (from the project folder or test-data).
+     */
+    @CSBDDStepDef('I sign the SOAP request with certificate {string} and private key {string}')
+    async signSoapRequests(certificate: string, privateKey: string): Promise<void> {
+        const pem = (v: string) => {
+            const value = this.resolveWithContext(v);
+            if (/-----BEGIN /.test(value)) return value;
+            const fs = require('fs'), path = require('path');
+            for (const f of [value, path.join(process.env.TEST_DATA_PATH || 'test-data', value)]) if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8');
+            throw new Error(`Not a PEM value or a file: ${v}`);
+        };
+        this.contextManager.getCurrentContext().setVariable('ws_security_signing', { certificate: pem(certificate), privateKey: pem(privateKey) });
+        CSReporter.debug('WS-Security X.509 signature configured');
     }
 
     @CSBDDStepDef('I add WS-Security Timestamp with TTL {int} seconds')
@@ -664,4 +686,15 @@ export class CSSoapSteps {
 
         CSReporter.pass(`SOAP response time is ${lastResponse.duration}ms (< ${maxDuration}ms)`);
     }
+
+    /** The WS-Security set by earlier steps (UsernameToken, Timestamp, X.509 signature), for the next requests. */
+    private securityOptions(): Partial<SoapRequestOptions> {
+        const context = this.contextManager.getCurrentContext();
+        const user = context.getVariable('ws_security_config') as WsSecurityConfig | undefined;
+        const ts = context.getVariable('ws_security_timestamp') as WsSecurityConfig | undefined;
+        const signing = context.getVariable('ws_security_signing') as SoapRequestOptions['signing'] | undefined;
+        const security: WsSecurityConfig | undefined = user ? { ...user, timestamp: user.timestamp || !!ts, timestampTTL: ts?.timestampTTL ?? user.timestampTTL } : ts;
+        return { ...(security ? { security } : {}), ...(signing ? { signing } : {}) };
+    }
+
 }

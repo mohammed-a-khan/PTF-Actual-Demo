@@ -238,6 +238,26 @@ export class CSPerformanceReporter {
         }
     }
 
+    /** Response time (average, 95%) and active users over the run, as an inline SVG chart (no scripts, prints as is). */
+    private metricsChart(history: PerformanceMetrics[]): string {
+        if (history.length < 2) return '<p><small>Not enough samples for a chart (fewer than two).</small></p>';
+        const W = 900, H = 240, L = 50, R = 50, T = 16, B = 30;
+        const t0 = history[0].timestamp, t1 = history[history.length - 1].timestamp || t0 + 1;
+        const x = (t: number) => L + ((t - t0) / Math.max(1, t1 - t0)) * (W - L - R);
+        const series = [
+            { name: 'Average (ms)', color: '#1a7f37', v: history.map((m) => m.timing.averageResponseTime || 0), right: false },
+            { name: '95% (ms)', color: '#bf8700', v: history.map((m) => m.timing.percentile95 || 0), right: false },
+            { name: 'Active users', color: '#8250df', v: history.map((m) => m.virtualUsers.active || 0), right: true },
+        ];
+        const maxL = Math.max(1, ...series.filter((s) => !s.right).flatMap((s) => s.v));
+        const maxR = Math.max(1, ...series.filter((s) => s.right).flatMap((s) => s.v));
+        const y = (v: number, right: boolean) => T + (1 - v / (right ? maxR : maxL)) * (H - T - B);
+        const lines = series.map((s) => `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${history.map((m, i) => `${x(m.timestamp).toFixed(1)},${y(s.v[i], s.right).toFixed(1)}`).join(' ')}"/>`).join('');
+        const legend = series.map((s, i) => `<g transform="translate(${L + i * 150},${H - 6})"><rect width="10" height="10" y="-9" fill="${s.color}"/><text x="14" font-size="11">${s.name}</text></g>`).join('');
+        const axis = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#d0d7de"/><text x="${L - 6}" y="${T + 4}" font-size="10" text-anchor="end">${Math.round(maxL)} ms</text><text x="${W - R + 6}" y="${T + 4}" font-size="10">${maxR} users</text><text x="${W - R}" y="${H - B + 14}" font-size="10" text-anchor="end">${Math.round((t1 - t0) / 1000)} s</text>`;
+        return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Response time and users over the run">${axis}${lines}${legend}</svg>`;
+    }
+
     private generateHTMLContent(session: PerformanceReportSession, summary: PerformanceSummary): string {
         const duration = ((session.endTime || Date.now()) - session.startTime) / 1000;
 
@@ -359,9 +379,7 @@ export class CSPerformanceReporter {
 
         <div class="section">
             <h2>Performance Charts</h2>
-            <div class="chart-placeholder">
-                <p><small>Chart visualization would be implemented here</small></p>
-            </div>
+            ${this.metricsChart(session.metricsHistory)}
         </div>
 
         <div class="section">

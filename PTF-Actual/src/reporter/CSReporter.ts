@@ -57,7 +57,13 @@ export interface StepAIData {
         originalLocator?: string;
         healedLocator?: string;
         attempts: number;
+        /** The element: its description and where it is declared (page object class and property). */
+        element?: string;
+        pageClass?: string;
+        property?: string;
     };
+    /** Every heal in the step (healing is the last one). */
+    healings?: Array<NonNullable<StepAIData['healing']>>;
     identification?: {
         method: string;
         confidence: number;
@@ -105,49 +111,13 @@ export interface ActionDetail {
     timestamp: string;
 }
 
-interface CSReporterState {
-    results: TestResult[];
-    currentTest: TestResult | null;
-    currentStep: StepResult | null;
-    startTime: number;
-    logBuffer: string[];
-    reportPath: string;
-}
-
-/** Process-wide slot shared by every loaded copy of this module. */
-const CS_REPORTER_STATE = Symbol.for('cs.framework.reporter.state');
-
 export class CSReporter {
-    // Mutable state lives on globalThis, not on the class.
-    //
-    // A run can end up with two copies of this module loaded — the framework running from
-    // dist/ while a step file is loaded from its .ts source through ts-node resolves
-    // '../reporter/CSReporter' to a second, independent class object. Per-class statics
-    // would then split in two: the runner opens a step on one copy while everything the
-    // step reports accumulates on the other, and the report renders with empty Steps tabs.
-    // Anchoring the state to a process-wide slot keeps both copies pointed at one store.
-    private static get state(): CSReporterState {
-        const g = globalThis as { [CS_REPORTER_STATE]?: CSReporterState };
-        let s = g[CS_REPORTER_STATE];
-        if (!s) {
-            s = { results: [], currentTest: null, currentStep: null, startTime: Date.now(), logBuffer: [], reportPath: '' };
-            g[CS_REPORTER_STATE] = s;
-        }
-        return s;
-    }
-
-    private static get results(): TestResult[] { return this.state.results; }
-    private static set results(v: TestResult[]) { this.state.results = v; }
-    private static get currentTest(): TestResult | null { return this.state.currentTest; }
-    private static set currentTest(v: TestResult | null) { this.state.currentTest = v; }
-    private static get currentStep(): StepResult | null { return this.state.currentStep; }
-    private static set currentStep(v: StepResult | null) { this.state.currentStep = v; }
-    private static get startTime(): number { return this.state.startTime; }
-    private static set startTime(v: number) { this.state.startTime = v; }
-    private static get logBuffer(): string[] { return this.state.logBuffer; }
-    private static set logBuffer(v: string[]) { this.state.logBuffer = v; }
-    private static get reportPath(): string { return this.state.reportPath; }
-    private static set reportPath(v: string) { this.state.reportPath = v; }
+    private static results: TestResult[] = [];
+    private static currentTest: TestResult | null = null;
+    private static currentStep: StepResult | null = null;
+    private static startTime: number = Date.now();
+    private static logBuffer: string[] = [];
+    private static reportPath: string = '';
     
     public static initialize(): void {
         const reportDir = './reports';
@@ -199,7 +169,9 @@ export class CSReporter {
     public static endTest(status: 'pass' | 'fail' | 'skip' = 'pass'): void {
         if (this.currentTest) {
             this.currentTest.status = status;
-            this.currentTest.duration = Date.now() - this.startTime;
+            // From this test's own start (the reporter's start would add every earlier test's time).
+            const began = Date.parse(this.currentTest.timestamp);
+            this.currentTest.duration = Date.now() - (Number.isNaN(began) ? this.startTime : began);
             this.results.push(this.currentTest);
             this.log(status.toUpperCase(), `Test completed: ${this.currentTest.name}`);
             this.currentTest = null;
@@ -296,6 +268,7 @@ export class CSReporter {
                 this.currentStep.aiData = {};
             }
             this.currentStep.aiData.healing = healingData;
+            (this.currentStep.aiData.healings ??= []).push(healingData);
             this.debug(`[AI] Healing recorded: ${healingData.success ? 'SUCCESS' : 'FAILED'} using ${healingData.strategy} (${(healingData.confidence * 100).toFixed(1)}% confidence)`);
         }
     }
@@ -452,7 +425,19 @@ export class CSReporter {
             ? Number(process.env.CS_REPORTER_MAX_ACTIONS_PER_STEP)
             : 500;
 
+    /** The secret masker, loaded on first use (it reads the configuration, which logs through here). */
+    private static masker: { maskSecretsInText(t: string): string } | null | undefined;
+    private static masked(message: string): string {
+        if (this.masker === undefined) {
+            try { this.masker = require('../utils/CSSecretMasker').CSSecretMasker.getInstance(); } catch { this.masker = null; } // eslint-disable-line @typescript-eslint/no-var-requires
+        }
+        try { return this.masker ? this.masker.maskSecretsInText(message) : message; } catch { return message; }
+    }
+
     private static log(level: string, message: string): void {
+        // Secrets never reach the console, the log files or the report: decrypted settings, secrets read
+        // from the environment and values typed into password-like fields are registered with the masker.
+        message = this.masked(message);
         const timestamp = new Date().toISOString();
         const logMessage = `[${timestamp}] [${level}] ${message}`;
 

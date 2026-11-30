@@ -18,3 +18,6 @@ export * from './CSAPIAdvancedValidationSteps';
 export * from './CSAPIPollingSteps';
 export * from './CSAPIComparisonSteps';
 export * from './CSAPIDataComparisonSteps';
+export * from './CSWebSocketSteps';
+export * from './CSMessagingSteps';
+export * from './CSApiMockSteps';

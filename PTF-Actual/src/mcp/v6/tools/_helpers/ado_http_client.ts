@@ -245,9 +245,15 @@ export class AdoHttpClient {
         // Only set Content-Type when we're sending a body.
         let bodyBuf: BodyInit | undefined;
         if (body !== undefined && (method === 'POST' || method === 'PATCH' || method === 'PUT')) {
-            requestHeaders['Content-Type'] = contentType;
-            bodyBuf = typeof body === 'string' ? body : JSON.stringify(body);
+            // Bytes (an attachment) are sent as they are; a string or object as text / JSON.
+            const bytes = body instanceof Uint8Array;
+            const given = Object.entries(opts.headers ?? {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
+            requestHeaders['Content-Type'] = bytes ? (given ?? 'application/octet-stream') : (given ?? contentType);
+            bodyBuf = bytes ? (body as unknown as BodyInit) : typeof body === 'string' ? body : JSON.stringify(body);
         }
+        // A request that creates something (a work item, run, attachment) is not repeated after an answer or a
+        // timeout that may mean it was created: only when the server said it did nothing (408, 429, 503).
+        const creates = method === 'POST' && !/\/(wiql|workitemsbatch|query)\b|\/_apis\/test\/results\/query/i.test(url);
         // Always overwrite auth with our canonical value (never let opts.headers leak a PAT).
         requestHeaders.Authorization = this.authHeader;
 
@@ -294,7 +300,7 @@ export class AdoHttpClient {
                 // Non-2xx.
                 lastStatus = status;
                 lastBodyText = await res.text().catch(() => '');
-                if (retryable.has(status) && attempt < maxAttempts) {
+                if (retryable.has(status) && attempt < maxAttempts && (!creates || [408, 429, 503].includes(status))) {
                     const retryAfterMs = this.parseRetryAfterMs(res.headers.get('retry-after'));
                     const waitMs = this.computeBackoffMs(attempt, retryBaseMs, retryCapMs, retryAfterMs);
                     opts.onEvent?.({ kind: 'attempt-retry', method, url, attempt, status, waitMs, reason: retryAfterMs !== null ? 'retry-after-header' : 'exponential-backoff' });
@@ -319,8 +325,9 @@ export class AdoHttpClient {
                 lastError = err;
                 const errName = (err as { name?: string } | null)?.name ?? '';
                 const isAbort = errName === 'AbortError' || errName === 'TimeoutError';
-                // Network / abort / DNS — retry if we have budget.
-                if (attempt < maxAttempts) {
+                // Network / abort / DNS — retry if we have budget (a create only when it never reached the server).
+                const neverSent = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET before/i.test(String((err as { cause?: { code?: string } })?.cause?.code ?? (err as Error)?.message ?? ''));
+                if (attempt < maxAttempts && (!creates || neverSent)) {
                     const waitMs = this.computeBackoffMs(attempt, retryBaseMs, retryCapMs, null);
                     opts.onEvent?.({ kind: 'attempt-retry', method, url, attempt, waitMs, reason: isAbort ? 'timeout' : 'network-error' });
                     await AdoHttpClient.sleep(waitMs);

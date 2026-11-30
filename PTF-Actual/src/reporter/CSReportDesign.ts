@@ -253,6 +253,21 @@ export function generateDesignTokensCSS(): string {
             0 20px 40px rgba(0, 0, 0, 0.35),
             0 0 0 1px rgba(255, 255, 255, 0.08);
 
+        /* Grey scale flipped (light greys become dark ones and the other way round):
+           backgrounds made from the light end (tiles, chips, badges) and text made
+           from the dark end stay readable on the dark surface. */
+        --cs-zinc-50:  #1c2130;
+        --cs-zinc-100: #232a3b;
+        --cs-zinc-200: #2c3446;
+        --cs-zinc-300: #3a4357;
+        --cs-zinc-400: #6b7280;
+        --cs-zinc-500: #9ca3af;
+        --cs-zinc-600: #cbd5e1;
+        --cs-zinc-700: #e2e8f0;
+        --cs-zinc-800: #f1f5f9;
+        --cs-zinc-900: #f8fafc;
+        --cs-zinc-950: #ffffff;
+
         /* Stat-card variants — slightly softer in dark mode so they
            don't punch through the dim surface. */
         --cs-stat-features:    #a78bfa;

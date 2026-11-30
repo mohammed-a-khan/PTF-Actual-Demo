@@ -16,6 +16,7 @@
  */
 
 import * as fs from 'fs';
+import { loadPdfLibrary } from '../CSPdfDocumentProvider';
 
 export interface BarcodeRule {
     /** Assert total barcode count. */
@@ -64,7 +65,7 @@ export async function readBarcodeInventory(pdfPath: string, scale = 3): Promise<
         );
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pdfjs: any = await new Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')();
+    const pdfjs: any = await loadPdfLibrary({ render: true });
     const data = new Uint8Array(fs.readFileSync(pdfPath));
     const doc = await pdfjs.getDocument({ data, verbosity: 0 }).promise;
 

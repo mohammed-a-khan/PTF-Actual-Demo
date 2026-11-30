@@ -19,6 +19,7 @@ interface ADOAttachment {
 import { CSADOConfiguration } from './CSADOConfiguration';
 import { CSADOTagExtractor, ADOMetadata } from './CSADOTagExtractor';
 import { CSReporter } from '../reporter/CSReporter';
+import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { ParsedScenario, ParsedFeature } from '../bdd/CSBDDEngine';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -54,6 +55,8 @@ export class CSADOPublisher {
     private isPublishing: boolean = false;
     private testRunStarted: boolean = false; // Track if test run has been created
     private collectedTestPoints: Set<number> = new Set(); // Collect test points before creating run
+    /** Results published to each test case of each run (several scenarios can publish to one test case). */
+    private caseResults: Map<string, Array<{ scenario: string; outcome: string; errorMessage?: string; stackTrace?: string; duration: number }>> = new Map();
     private debuggedTestPoint: boolean = false; // Flag to avoid logging test point structure multiple times
     private testPlanId?: number; // Track plan ID for test run creation
     private planTestPointsMap: Map<number, Set<number>> = new Map(); // Map plan IDs to their test points
@@ -150,7 +153,7 @@ export class CSADOPublisher {
                 // Find test point for each test case
                 for (const testCaseId of metadata.testCaseIds) {
                     // Azure DevOps test points may have testCase.id, testCaseReference.id, or be under a different property
-                    const testPoint = testPoints.find((tp: any) => {
+                    const matching = testPoints.filter((tp: any) => {
                         // Try various possible locations for test case ID
                         const possibleIds = [
                             tp.testCase?.id,
@@ -173,7 +176,10 @@ export class CSADOPublisher {
                         return matched;
                     });
 
-                    if (testPoint?.id) {
+                    // One test point per configuration of the suite: those of ADO_TEST_CONFIGURATION (names or
+                    // ids, comma-separated), else the first (as before).
+                    const chosen = this.pointsForConfiguration(matching, testCaseId, metadata.testSuiteId);
+                    for (const testPoint of chosen) {
                         this.collectedTestPoints.add(testPoint.id);
 
                         // Track test points by plan ID
@@ -189,8 +195,9 @@ export class CSADOPublisher {
                             }
                         }
 
-                        CSReporter.info(`[ADO] ✓ Collected test point ${testPoint.id} for test case ${testCaseId} (Plan ${metadata.testPlanId})`);
-                    } else {
+                        CSReporter.info(`[ADO] ✓ Collected test point ${testPoint.id} for test case ${testCaseId} (Plan ${metadata.testPlanId}${testPoint.configuration?.name ? `, ${testPoint.configuration.name}` : ''})`);
+                    }
+                    if (!matching.length) {
                         CSReporter.warn(`[ADO] No test point found for test case ${testCaseId} in plan ${metadata.testPlanId}, suite ${metadata.testSuiteId}`);
                         // Log structure of first test point for debugging
                         if (testPoints.length > 0 && !this.debuggedTestPoint) {
@@ -620,7 +627,7 @@ export class CSADOPublisher {
                 };
 
                 // CSReporter.info(`📝 Updating test result with aggregated data from ${iterations.length} iterations`);
-                await this.client.updateTestResult(aggregatedResult, testRun.id);
+                resultIds.push(...await this.client.updateTestResult(this.combinedResult(aggregatedResult, testRun.id, result.scenario.name), testRun.id));
             }
 
             // Calculate aggregated values for summary (already calculated above)
@@ -648,8 +655,8 @@ export class CSADOPublisher {
                     comment: result.comment  // Pass custom comment if provided
                 };
 
-                await this.client.updateTestResult(testResult, testRun.id);
-                resultIds.push(testCaseId);
+                // The run's result ids (not the test case ids): the evidence is attached to them.
+                resultIds.push(...await this.client.updateTestResult(this.combinedResult(testResult, testRun.id, result.scenario.name), testRun.id));
                 CSReporter.info(`[ADO] ✅ Successfully updated test result for test case ${testCaseId} in test run ${testRun.id}`);
             }
         }
@@ -668,182 +675,179 @@ export class CSADOPublisher {
     }
 
     /**
-     * Upload test artifacts to ADO
+     * The test points of a test case to publish to: with several configurations in the suite, the ones named
+     * in ADO_TEST_CONFIGURATION (names or ids, comma-separated); without it, the first one listed.
+     */
+    private pointsForConfiguration(points: any[], testCaseId: number, suiteId?: number): any[] {
+        if (points.length <= 1) return points.filter((p) => p?.id);
+        const wanted = String(CSConfigurationManager.getInstance().get('ADO_TEST_CONFIGURATION', '') || '')
+            .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const configs = points.map((p) => p.configuration?.name ?? p.configuration?.id).filter(Boolean).join(', ');
+        if (!wanted.length) {
+            CSReporter.warn(`[ADO] Test case ${testCaseId} has ${points.length} configurations in suite ${suiteId} (${configs}): publishing to the first only. Set ADO_TEST_CONFIGURATION to choose.`);
+            return [points[0]];
+        }
+        const chosen = points.filter((p) => wanted.includes(String(p.configuration?.name ?? '').toLowerCase()) || wanted.includes(String(p.configuration?.id ?? '')));
+        if (!chosen.length) CSReporter.warn(`[ADO] Test case ${testCaseId}: none of its configurations in suite ${suiteId} (${configs}) is in ADO_TEST_CONFIGURATION; nothing is published for it.`);
+        return chosen;
+    }
+
+    /**
+     * The result of a test case in a run, combined over every scenario that published to it: the worst outcome
+     * (a failure is never replaced by a later pass), the errors of the failed ones, and each scenario's outcome
+     * in the comment. With one scenario, its result as it is.
+     */
+    private combinedResult(result: any, runId: number, scenario: string): any {
+        const key = `${runId}:${result.testCaseId}`;
+        const list = this.caseResults.get(key) ?? [];
+        list.push({ scenario, outcome: result.outcome, errorMessage: result.errorMessage, stackTrace: result.stackTrace, duration: result.duration || 0 });
+        this.caseResults.set(key, list);
+        if (list.length === 1) return result;
+        const rank = (o: string) => ({ Failed: 5, Aborted: 4, Error: 4, Timeout: 4, Blocked: 3, NotExecuted: 2, Passed: 1, NotApplicable: 0 } as Record<string, number>)[o] ?? 2;
+        const worst = list.reduce((a, b) => (rank(b.outcome) > rank(a.outcome) ? b : a));
+        const failed = list.filter((x) => rank(x.outcome) >= 3);
+        CSReporter.info(`[ADO] Test case ${result.testCaseId}: ${list.length} scenarios published to it in this run; its result is ${worst.outcome}`);
+        return {
+            ...result,
+            outcome: worst.outcome,
+            duration: list.reduce((t, x) => t + x.duration, 0),
+            errorMessage: failed.length ? failed.map((x) => `${x.scenario}: ${x.errorMessage ?? x.outcome}`).join('\n').slice(0, 4000) : undefined,
+            stackTrace: failed.find((x) => x.stackTrace)?.stackTrace,
+            comment: `${list.length} scenarios published to this test case:\n${list.map((x) => `- ${x.scenario}: ${x.outcome}`).join('\n')}${result.comment ? `\n\n${result.comment}` : ''}`.slice(0, 8000),
+        };
+    }
+
+    /**
+     * Attach the scenario's evidence to its test results (ADO_UPLOAD_SCREENSHOTS, _VIDEOS, _HAR, _TRACES, _LOGS).
+     * Before, the files were never uploaded (the upload was a stub).
      */
     private async uploadArtifacts(
         runId: number,
         resultIds: number[],
         artifacts: ScenarioResult['artifacts']
     ): Promise<void> {
-        const attachments: ADOAttachment[] = [];
-
-        // Upload screenshots
-        if (this.config.shouldUploadScreenshots() && artifacts?.screenshots) {
-            for (const filePath of artifacts.screenshots) {
-                const attachment = await this.uploadFile(filePath, 'Screenshot');
-                if (attachment) {
-                    attachments.push(attachment);
-                }
-            }
+        const files: Array<{ file: string; type: ADOAttachment['attachmentType'] }> = [];
+        const add = (on: boolean, list: string[] | undefined, type: ADOAttachment['attachmentType']) => { if (on) for (const f of list ?? []) files.push({ file: f, type }); };
+        // Azure DevOps has no "Screenshot" or "Video" attachment type (it refuses them: "Invalid AttachmentType
+        // specified"): images and videos are general attachments, logs are console logs.
+        add(this.config.shouldUploadScreenshots(), artifacts?.screenshots, 'GeneralAttachment');
+        add(this.config.shouldUploadVideos(), artifacts?.videos, 'GeneralAttachment');
+        add(this.config.shouldUploadHar(), artifacts?.har, 'GeneralAttachment');
+        add(this.config.shouldUploadTraces(), artifacts?.traces, 'GeneralAttachment');
+        add(this.config.shouldUploadLogs(), artifacts?.logs, 'ConsoleLog');
+        let uploaded = 0;
+        for (const { file, type } of files) {
+            if (await this.uploadFile(runId, resultIds, file, type)) uploaded++;
         }
-
-        // Upload videos
-        if (this.config.shouldUploadVideos() && artifacts?.videos) {
-            for (const filePath of artifacts.videos) {
-                const attachment = await this.uploadFile(filePath, 'Video');
-                if (attachment) {
-                    attachments.push(attachment);
-                }
-            }
-        }
-
-        // Upload HAR files
-        if (this.config.shouldUploadHar() && artifacts?.har) {
-            for (const filePath of artifacts.har) {
-                const attachment = await this.uploadFile(filePath, 'ConsoleLog');
-                if (attachment) {
-                    attachments.push(attachment);
-                }
-            }
-        }
-
-        // Upload trace files
-        if (this.config.shouldUploadTraces() && artifacts?.traces) {
-            for (const filePath of artifacts.traces) {
-                const attachment = await this.uploadFile(filePath, 'GeneralAttachment');
-                if (attachment) {
-                    attachments.push(attachment);
-                }
-            }
-        }
-
-        // Upload logs
-        if (this.config.shouldUploadLogs() && artifacts?.logs) {
-            for (const filePath of artifacts.logs) {
-                const attachment = await this.uploadFile(filePath, 'ConsoleLog');
-                if (attachment) {
-                    attachments.push(attachment);
-                }
-            }
-        }
-
-        // Attach all files to test results
-        for (const attachment of attachments) {
-            // Attachments are already uploaded, just track them
-        }
-
-        if (attachments.length > 0) {
-            // CSReporter.info(`Uploaded ${attachments.length} attachments for test results`);
-        }
+        if (uploaded) CSReporter.debug(`[ADO] Attached ${uploaded} file(s) to ${resultIds.length} test result(s) of run ${runId}`);
     }
 
-    /**
-     * Upload a single file to ADO
-     */
+    /** Attach one file to the test results (each result gets it). False when it could not be attached. */
     private async uploadFile(
+        runId: number,
+        resultIds: number[],
         filePath: string,
         attachmentType: ADOAttachment['attachmentType']
-    ): Promise<ADOAttachment | null> {
+    ): Promise<boolean> {
         if (!fs.existsSync(filePath)) {
             CSReporter.warn(`File not found for upload: ${filePath}`);
-            return null;
+            return false;
         }
-
+        const max = CSConfigurationManager.getInstance().getNumber('ADO_ATTACHMENT_MAX_MB', 50) * 1024 * 1024;
+        const size = fs.statSync(filePath).size;
+        if (size > max) {
+            CSReporter.warn(`[ADO] ${path.basename(filePath)} (${Math.round(size / 1048576)} MB) is larger than ADO_ATTACHMENT_MAX_MB: not attached`);
+            return false;
+        }
         try {
             const content = fs.readFileSync(filePath);
-            const fileName = path.basename(filePath);
-
-            // Create attachment object
-            const attachment: ADOAttachment = {
-                url: fileName,
-                attachmentType: attachmentType
-            };
-
-            attachment.attachmentType = attachmentType;
-            return attachment;
+            for (const resultId of resultIds) {
+                await this.client.addTestResultAttachment(runId, resultId, path.basename(filePath), content, attachmentType ?? 'GeneralAttachment');
+            }
+            return true;
         } catch (error) {
             CSReporter.warn(`Failed to upload file ${filePath}: ${error}`);
-            return null;
+            return false;
         }
     }
 
+    /** Bugs filed (or found) in this run, by failure signature tag: a failure seen again comments on it. */
+    private bugsThisRun = new Map<string, number>();
+
     /**
-     * Create a bug for failed test
+     * File a bug for a failed test, or, when an open bug already carries the failure's signature tag (filed by
+     * an earlier run, this run, or CS Test Studio's triage), add a comment to it instead of filing a duplicate
+     * (ADO_BUG_DEDUPLICATE, default true). The bug has the repro (HTML), the template's severity, priority,
+     * assignee, area, iteration and tags, the failure's screenshots attached, and a link to the test cases.
      */
     private async createBugForFailure(
         result: ScenarioResult,
         metadata: ADOMetadata
     ): Promise<void> {
         try {
-            const title = this.config.formatBugTitle(
-                result.scenario.name,
-                result.errorMessage
-            );
+            const { failureSignature, signatureTag } = require('../clustering/CSFailureSignature');
+            const signature: string = failureSignature(result.errorMessage || `${result.scenario.name} failed`);
+            const tag: string = signatureTag(signature);
+            const dedupe = CSConfigurationManager.getInstance().getBoolean('ADO_BUG_DEDUPLICATE', true);
 
-            const description = this.formatBugDescription(result, metadata);
-
-            // Upload screenshots as attachments for the bug
-            const attachmentUrls: string[] = [];
-            if (result.artifacts?.screenshots) {
-                for (const screenshot of result.artifacts.screenshots) {
-                    const attachment = await this.uploadFile(screenshot, 'Screenshot');
-                    if (attachment) {
-                        attachmentUrls.push(attachment.url);
-                    }
+            if (dedupe) {
+                const existing = this.bugsThisRun.get(tag) ?? await this.client.findOpenBugWithTag(tag).catch((e: Error) => { CSReporter.warn(`[ADO] Could not look for an open bug of this failure: ${e.message}`); return null; });
+                if (existing) {
+                    this.bugsThisRun.set(tag, existing);
+                    await this.client.addWorkItemComment(existing, this.bugComment(result));
+                    CSReporter.info(`[ADO] Failure already reported as bug ${existing}: comment added (${result.scenario.name})`);
+                    return;
                 }
             }
 
-            // Get bug template configuration
-            const bugTemplate = this.config.getBugTemplate();
-
-            await this.client.createBug({
-                title,
-                description,
-                severity: bugTemplate.severity || '3 - Medium',
-                priority: bugTemplate.priority || 2,
-                assignedTo: bugTemplate.assignedTo
+            const template = this.config.getBugTemplate();
+            const screenshots = (result.artifacts?.screenshots ?? []).filter((f) => fs.existsSync(f)).slice(0, 3);
+            const id = await this.client.createBug({
+                title: this.config.formatBugTitle(result.scenario.name, (result.errorMessage ?? '').split('\n')[0]),
+                reproSteps: this.formatBugDescription(result, metadata, signature),
+                severity: template.severity || '3 - Medium',
+                priority: template.priority || 2,
+                assignedTo: template.assignedTo,
+                areaPath: template.areaPath,
+                iterationPath: template.iterationPath,
+                tags: [...(template.tags ?? []), tag],
+                attachments: screenshots.map((f) => ({ fileName: path.basename(f), content: fs.readFileSync(f) })),
+                testCaseIds: metadata.testCaseIds,
             });
+            if (id) {
+                this.bugsThisRun.set(tag, id);
+                CSReporter.info(`[ADO] Bug ${id} filed for: ${result.scenario.name}`);
+            }
         } catch (error) {
             CSReporter.error(`Failed to create bug for test failure: ${error}`);
         }
     }
 
-    /**
-     * Format bug description
-     */
+    /** "Failed again" comment for a bug the failure was already reported in. */
+    private bugComment(result: ScenarioResult): string {
+        const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return `<p>Failed again on ${esc(new Date().toISOString())}: <b>${esc(result.scenario.name)}</b> (${esc(result.feature.name)})</p>`
+            + (result.errorMessage ? `<pre>${esc(result.errorMessage.split('\n').slice(0, 6).join('\n'))}</pre>` : '');
+    }
+
+    /** The bug's repro steps (HTML: Azure DevOps shows the field as HTML). */
     private formatBugDescription(
         result: ScenarioResult,
-        metadata: ADOMetadata
+        metadata: ADOMetadata,
+        signature?: string
     ): string {
-        const lines: string[] = [
-            `**Test Scenario:** ${result.scenario.name}`,
-            `**Feature:** ${result.feature.name}`,
-            `**Status:** ${result.status}`,
-            `**Duration:** ${result.duration}ms`,
-            ''
+        const esc = (t: string) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const parts: string[] = [
+            `<p><b>Scenario:</b> ${esc(result.scenario.name)}<br><b>Feature:</b> ${esc(result.feature.name)}<br><b>Status:</b> ${esc(result.status)}<br><b>Duration:</b> ${result.duration} ms</p>`,
         ];
-
-        if (metadata.testCaseIds.length > 0) {
-            lines.push(`**Test Cases:** ${metadata.testCaseIds.join(', ')}`);
-        }
-
-        if (result.errorMessage) {
-            lines.push('', '**Error Message:**', '```', result.errorMessage, '```');
-        }
-
-        if (result.stackTrace) {
-            lines.push('', '**Stack Trace:**', '```', result.stackTrace, '```');
-        }
-
-        // Add steps from scenario
+        if (metadata.testCaseIds.length > 0) parts.push(`<p><b>Test cases:</b> ${metadata.testCaseIds.join(', ')}</p>`);
         if (result.scenario.steps && result.scenario.steps.length > 0) {
-            lines.push('', '**Test Steps:**');
-            for (const step of result.scenario.steps) {
-                lines.push(`- ${step.keyword} ${step.text}`);
-            }
+            parts.push(`<p><b>Steps</b></p><ol>${result.scenario.steps.map((s) => `<li>${esc(`${s.keyword} ${s.text}`)}</li>`).join('')}</ol>`);
         }
-
-        return lines.join('\n');
+        if (result.errorMessage) parts.push(`<p><b>Error</b></p><pre>${esc(result.errorMessage)}</pre>`);
+        if (result.stackTrace) parts.push(`<p><b>Stack trace</b></p><pre>${esc(result.stackTrace.split('\n').slice(0, 30).join('\n'))}</pre>`);
+        if (signature) parts.push(`<p><small>Failure signature: ${esc(signature)}</small></p>`);
+        return parts.join('\n');
     }
 
     /**

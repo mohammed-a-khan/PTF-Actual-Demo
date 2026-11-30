@@ -2,6 +2,9 @@ import { CSReporter } from '../../reporter/CSReporter';
 import * as crypto from 'crypto';
 import { URL } from 'url';
 import { OutgoingHttpHeaders } from 'http';
+import * as http from 'http';
+import * as https from 'https';
+import { sigv4 } from './CSHttpChallengeAuth';
 
 export interface CSAWSCredentials {
     accessKeyId: string;
@@ -51,53 +54,13 @@ export class CSAWSSignatureHandler {
         return this.signV4(request);
     }
 
+    /** SigV4 with the shared implementation (auth/CSHttpChallengeAuth.sigv4, checked against the AWS test suite). */
     private signV4(request: CSAWSSignedRequest): CSAWSSignedRequest {
-        const url = new URL(request.url);
-        const datetime = this.getDateTime();
-        const date = datetime.substring(0, 8);
-
-        // Prepare headers
-        const headers: OutgoingHttpHeaders = { ...request.headers };
-        headers['Host'] = url.host;
-        headers['X-Amz-Date'] = datetime;
-
-        if (this.config.credentials.sessionToken) {
-            headers['X-Amz-Security-Token'] = this.config.credentials.sessionToken;
-        }
-
-        // Calculate content hash
-        const payloadHash = this.hashPayload(request.body);
-        headers['X-Amz-Content-Sha256'] = payloadHash;
-
-        // Build canonical request
-        const canonicalRequest = this.buildCanonicalRequest(
-            request.method,
-            url,
-            headers,
-            payloadHash
-        );
-
-        // Build string to sign
-        const credentialScope = `${date}/${this.config.region}/${this.config.service}/aws4_request`;
-        const stringToSign = this.buildStringToSign(datetime, credentialScope, canonicalRequest);
-
-        // Calculate signature
-        const signature = this.calculateSignature(date, stringToSign);
-
-        // Build authorization header
-        const signedHeaders = this.getSignedHeadersString(headers);
-        headers['Authorization'] = this.buildAuthorizationHeader(
-            credentialScope,
-            signedHeaders,
-            signature
-        );
-
-        CSReporter.debug(`AWS Signature V4 generated for ${request.method} ${url.pathname}`);
-
-        return {
-            ...request,
-            headers
-        };
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(request.headers || {})) if (v !== undefined) headers[k] = Array.isArray(v) ? v.join(',') : String(v);
+        const added = sigv4({ method: request.method, url: request.url, headers, body: request.body, accessKeyId: this.config.credentials.accessKeyId, secretAccessKey: this.config.credentials.secretAccessKey, sessionToken: this.config.credentials.sessionToken, region: this.config.region, service: this.config.service });
+        CSReporter.debug(`AWS Signature V4 generated for ${request.method} ${new URL(request.url).pathname}`);
+        return { ...request, headers: { ...request.headers, ...added } };
     }
 
     private signV2(request: CSAWSSignedRequest): CSAWSSignedRequest {
@@ -342,17 +305,32 @@ export class CSAWSSignatureHandler {
         ].join('\n');
     }
 
-    public async assumeRole(roleArn: string, sessionName: string, duration?: number): Promise<CSAWSCredentials> {
-        // This would typically call AWS STS AssumeRole API
-        // For now, this is a placeholder implementation
-        CSReporter.warn('AssumeRole requires AWS SDK implementation');
-
-        return {
-            accessKeyId: 'temporary-access-key',
-            secretAccessKey: 'temporary-secret-key',
-            sessionToken: 'temporary-session-token',
-            region: this.config.region
-        };
+    /**
+     * STS AssumeRole: temporary credentials for a role, signed with these credentials (SigV4). endpoint: the STS
+     * address (default https://sts.amazonaws.com, or https://sts.<region>.amazonaws.com when regional). The new
+     * credentials are returned (and not stored: pass them to updateCredentials to sign with them).
+     */
+    public async assumeRole(roleArn: string, sessionName: string, duration?: number, endpoint?: string): Promise<CSAWSCredentials> {
+        const url = endpoint || 'https://sts.amazonaws.com/';
+        const body = new URLSearchParams({ Action: 'AssumeRole', Version: '2011-06-15', RoleArn: roleArn, RoleSessionName: sessionName, ...(duration ? { DurationSeconds: String(duration) } : {}) }).toString();
+        const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' };
+        Object.assign(headers, sigv4({ method: 'POST', url, headers, body, accessKeyId: this.config.credentials.accessKeyId, secretAccessKey: this.config.credentials.secretAccessKey, sessionToken: this.config.credentials.sessionToken, region: /sts\.([a-z0-9-]+)\.amazonaws/.exec(url)?.[1] || 'us-east-1', service: 'sts' }));
+        const res = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+            const u = new URL(url);
+            const req = (u.protocol === 'http:' ? http : https).request(u, { method: 'POST', headers: { ...headers, 'Content-Length': String(Buffer.byteLength(body)) } }, (r) => {
+                const chunks: Buffer[] = [];
+                r.on('data', (c) => chunks.push(c));
+                r.on('end', () => resolve({ status: r.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') }));
+            });
+            req.on('error', reject);
+            req.end(body);
+        });
+        const tag = (n: string) => new RegExp(`<${n}>([^<]*)</${n}>`).exec(res.text)?.[1];
+        if (res.status !== 200 || !tag('AccessKeyId')) {
+            throw new Error(`AssumeRole ${roleArn} failed (HTTP ${res.status}): ${tag('Message') || res.text.slice(0, 300)}`);
+        }
+        CSReporter.debug(`AssumeRole ${roleArn}: temporary credentials until ${tag('Expiration')}`);
+        return { accessKeyId: tag('AccessKeyId')!, secretAccessKey: tag('SecretAccessKey')!, sessionToken: tag('SessionToken'), region: this.config.region };
     }
 
     public updateCredentials(credentials: Partial<CSAWSCredentials>): void {

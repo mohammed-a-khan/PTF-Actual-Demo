@@ -368,6 +368,13 @@ function healAcTextDrifts(workspaceRoot: string, drifts: AcTextDrift[]): { fixes
                     unhealed.push({ drift: d, reason: `step line has no keyword: "${stepLine}"` });
                     continue;
                 }
+                // A check (Then, or And/But after a Then) is never rewritten: a heal must not change what a test
+                // asserts. It gets a note for a person to reconcile instead.
+                if (isAssertionLine(lines, stepIdx)) {
+                    lines[stepIdx] = `${m[1]}# heal: ADO test case ${d.tcId ?? ''} says "${String(d.ado).replace(/\s+/g, ' ')}" here — this check was not changed; reconcile by hand.` + eol + stepLine;
+                    unhealed.push({ drift: d, reason: 'step-content drift on a check (Then): not rewritten, a note was added' });
+                    continue;
+                }
                 lines[stepIdx] = `${m[1]}# heal: replaced by ADO — was: ${stepLine.trim()}` + eol
                     + `${m[1]}${m[2]} ${d.ado}`;
                 healSummary.push(`step-content @ L${d.scenarioLine}: commented + replaced with ADO action`);
@@ -642,6 +649,8 @@ interface AutoHealInputs {
     prTitle?: string;
     prDescription?: string;
     dryRun: boolean;
+    confirmed?: boolean;
+    push: boolean;
     heals: { sourceSignature: boolean; acText: boolean; liveSelector: boolean };
     orgUrl?: string;
     project?: string;
@@ -746,6 +755,17 @@ async function callCreatePrPrimitive(ctx: PrimitiveContext, params: { repoId: st
 // Zod schema + primitive.
 // =============================================================================
 
+/** True when the step on this line is a check: Then, or And / But following a Then. */
+export function isAssertionLine(lines: string[], idx: number): boolean {
+    for (let i = idx; i >= 0; i--) {
+        const m = /^\s*(Given|When|Then|And|But)\s/.exec(lines[i]);
+        if (!m) { if (/^\s*(Scenario|Scenario Outline|Background|Examples)\s*:/.test(lines[i])) return false; continue; }
+        if (m[1] === 'And' || m[1] === 'But') continue;
+        return m[1] === 'Then';
+    }
+    return false;
+}
+
 const inputSchema = z.object({
     driftReport: z.object({
         sourceSignatureDrifts: z.array(z.any()).optional(),
@@ -758,7 +778,11 @@ const inputSchema = z.object({
     autoOpenPr: z.boolean().default(true),
     prTitle: z.string().optional(),
     prDescription: z.string().optional(),
-    dryRun: z.boolean().default(false),
+    // Safe by default: a preview. Writing files, committing, pushing and opening a PR needs dryRun:false AND
+    // confirmed:true (after a person has seen the preview); pushing needs push:true as well.
+    dryRun: z.boolean().default(true),
+    confirmed: z.boolean().optional(),
+    push: z.boolean().default(false),
     heals: z.object({
         sourceSignature: z.boolean().default(true),
         acText: z.boolean().default(true),
@@ -802,7 +826,7 @@ export const _healInternals = {
 
 registerPrimitive({
     name: 'cs_qa_auto_heal_drift',
-    description: 'Ingest a drift report (from cs_qa_detect_drift or a saved JSON path — else auto-detect), generate per-drift fix hunks, apply them to a new git branch, and open a PR. Real git ops (checkout -b, add, commit, push -u). Real PR via cs_qa_ado_write verb=create-pr — no duplicated PR-create implementation. Real writes via fs.writeFileSync. dryRun=true skips all writes/git/PR but still produces the full fix set in the response so callers can preview. Heals: source-signature (arg-count rewrite + arg-type review + symbol-missing heal-note), ac-text (title rewrite + step-content comment-and-replace + ac-not-covered scaffold), live-selector (swap-to-alternative + narrow-ambiguous + description-heuristic).',
+    description: 'Ingest a drift report (from cs_qa_detect_drift or a saved JSON path — else auto-detect) and generate per-drift fix hunks. By default (dryRun:true) it only previews the full fix set: show it to the person. With dryRun:false AND confirmed:true it writes the files and commits them on a new git branch; push:true also pushes and opens the PR (via cs_qa_ado_write verb=create-pr). A check (Then step) is never rewritten: it gets a note to reconcile by hand. Heals: source-signature (arg-count rewrite + arg-type review + symbol-missing heal-note), ac-text (title rewrite + step-content comment-and-replace + ac-not-covered scaffold), live-selector (swap-to-alternative + narrow-ambiguous + description-heuristic).',
     inputSchema,
     outputSchema,
     run: async (ctx, rawInput) => {
@@ -891,6 +915,14 @@ registerPrimitive({
             };
         }
 
+        if (input.confirmed !== true) {
+            return {
+                ok: true, branchName, driftsProcessed: totalProcessed, driftsFixed, driftsSeeded, driftsSkipped, filesModified,
+                unhealedDrifts: unhealedDrifts.map((u) => ({ drift: u.drift, reason: u.reason })), warnings, dryRun: true,
+                note: 'requiresConfirmation: nothing was written. Show this fix set to the person; re-invoke with dryRun:false and confirmed:true to write and commit on a new branch (push:true to push and open the PR).',
+            };
+        }
+
         if (mergedFixes.size === 0) {
             log.info('auto-heal-nothing-to-fix');
             return {
@@ -959,19 +991,26 @@ registerPrimitive({
         }
         const commitMsg = `auto-heal: ${driftsFixed} drift fix(es) across ${written.length} file(s)`;
         const commit = await gitRun(['commit', '-m', commitMsg]);
-        if (commit.exitCode !== 0) {
-            warnings.push(`git commit failed: ${commit.stderr}`);
-        }
-        // 4d. Push (best-effort; on-prem repos may need -u only on first push).
-        const push = await gitRun(['push', '-u', 'origin', branchName]);
-        if (push.exitCode !== 0) {
-            warnings.push(`git push failed: ${push.stderr}`);
-            log.warn('auto-heal-push-failed', { stderr: push.stderr });
-        }
+        const fail = (note: string) => ({
+            ok: false, branchName, driftsProcessed: totalProcessed, driftsFixed, driftsSeeded, driftsSkipped, filesModified,
+            unhealedDrifts: unhealedDrifts.map((u) => ({ drift: u.drift, reason: u.reason })), warnings, dryRun: false, note,
+        });
+        // A failed step is a failed heal (it used to report ok:true).
+        if (add.exitCode !== 0 || commit.exitCode !== 0) return fail(`The files were written on ${branchName} but not committed: ${(commit.stderr || add.stderr).trim()}`);
+        // 4d. Push only when asked to.
+        let pushed = false;
+        if (input.push) {
+            const push = await gitRun(['push', '-u', 'origin', branchName]);
+            if (push.exitCode !== 0) {
+                log.warn('auto-heal-push-failed', { stderr: push.stderr });
+                return fail(`Committed on ${branchName}, but the push failed: ${push.stderr.trim()}`);
+            }
+            pushed = true;
+        } else warnings.push(`Committed on ${branchName}; not pushed (push:false). Run the affected tests, then push.`);
 
-        // 5. Open PR — delegate to cs_qa_ado_write.
+        // 5. Open PR — delegate to cs_qa_ado_write (only for a pushed branch).
         let prUrl: string | undefined;
-        if (input.autoOpenPr && input.repositoryId) {
+        if (input.autoOpenPr && input.repositoryId && pushed) {
             const title = input.prTitle ?? `auto-heal: ${driftsFixed} drift fix(es)`;
             const desc = input.prDescription ?? buildPrDescription(filesModified, unhealedDrifts);
             const prCall = (input as unknown as AutoHealInputs)._prHook
@@ -985,6 +1024,8 @@ registerPrimitive({
                 });
             if (prCall.url) prUrl = prCall.url;
             if (prCall.note) warnings.push(`PR: ${prCall.note}`);
+        } else if (input.autoOpenPr && input.repositoryId && !pushed) {
+            warnings.push('autoOpenPr: no PR without a push (push:true)');
         } else if (input.autoOpenPr && !input.repositoryId) {
             warnings.push('autoOpenPr requested but no repositoryId provided — skipping PR create');
         }

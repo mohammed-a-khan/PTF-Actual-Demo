@@ -988,12 +988,12 @@ async function createWorkItem(ctx: CreateContext, title: string, descriptionHtml
             value: { rel: 'System.LinkTypes.Hierarchy-Reverse', url: `${orgBase}/_apis/wit/workitems/${ctx.input.linkToStoryId}`, attributes: { comment: 'Explicit link from cs_qa_log_failures_as_bugs input' } },
         });
     }
-    // Linked test cases mined from scenario tags — TestedBy-Reverse points from
-    // the test case to the bug ("tested by" this test).
+    // Linked test cases mined from scenario tags: the bug is "Tested By" the test case (TestedBy-Forward on the
+    // bug), as the framework's CSADOClient.createBug links them.  (Reverse would make the bug "Test" the test case.)
     for (const tcId of linkedTestCaseIds) {
         patch.push({
             op: 'add', path: '/relations/-',
-            value: { rel: 'Microsoft.VSTS.Common.TestedBy-Reverse', url: `${orgBase}/_apis/wit/workitems/${tcId}`, attributes: { comment: 'Failed test case (from @TestCaseId tag)' } },
+            value: { rel: 'Microsoft.VSTS.Common.TestedBy-Forward', url: `${orgBase}/_apis/wit/workitems/${tcId}`, attributes: { comment: 'Failed test case (from @TestCaseId tag)' } },
         });
     }
     // Linked stories mined from @LinkedStory tags.

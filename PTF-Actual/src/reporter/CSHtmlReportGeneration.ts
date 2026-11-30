@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { wantsJUnit, writeJUnitReport } from './CSJUnitReportGenerator';
 import * as path from 'path';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { CSReporter } from './CSReporter';
@@ -98,6 +99,10 @@ interface TestScenario {
     duration?: number;
     startTime?: Date;
     endTime?: Date;
+    /** Failed attempts before the final one (the framework's retry). */
+    retries?: number;
+    /** Passed only after a retry. */
+    flaky?: boolean;
 }
 
 interface TestSuite {
@@ -133,6 +138,8 @@ interface Artifact {
     name: string;
     path: string;
     size: number;
+    /** When the file was last written (videos are matched to scenarios by it). */
+    mtimeMs?: number;
 }
 
 interface Artifacts {
@@ -152,38 +159,6 @@ interface ExecutionHistory {
     skippedScenarios: number;
     duration: number;
     passRate: number;
-}
-
-/**
- * Read the compiled chart library that gets inlined into the HTML report.
- *
- * `__dirname` is `dist/reporter/` for a compiled run but `src/reporter/` under ts-node —
- * and `src/reporter/` holds only the TypeScript source, so the plain
- * `path.join(__dirname, 'CSCustomChartsEmbedded.js')` read threw ENOENT and took the entire
- * report down with it on every ts-node invocation (`npx ts-node src/index.ts --project=...`).
- *
- * Try `__dirname` first (correct for a compiled run), then the `dist` sibling of a `src`
- * layout, then a cwd-relative `dist`. If none resolve, return an empty script rather than
- * failing report generation: a report without charts beats no report at all.
- */
-function readEmbeddedChartLibrary(): string {
-    const candidates = [
-        path.join(__dirname, 'CSCustomChartsEmbedded.js'),
-        path.join(__dirname.replace(/([\\/])src([\\/])/, '$1dist$2'), 'CSCustomChartsEmbedded.js'),
-        path.join(process.cwd(), 'dist', 'reporter', 'CSCustomChartsEmbedded.js'),
-    ];
-    for (const candidate of candidates) {
-        try {
-            if (fs.existsSync(candidate)) return fs.readFileSync(candidate, 'utf8');
-        } catch {
-            // try the next candidate
-        }
-    }
-    CSReporter.warn(
-        'Chart library CSCustomChartsEmbedded.js not found (run `npm run build`) — ' +
-        'report will render without charts.',
-    );
-    return '';
 }
 
 export class CSHtmlReportGenerator {
@@ -244,9 +219,19 @@ export class CSHtmlReportGenerator {
 
     public static async generateReport(suite: TestSuite, outputDir: string): Promise<void> {
         try {
+            // One run duration everywhere (header, dashboard, history): the wall-clock time from the first start
+            // to the last end, of the run and of its scenarios (a scenario's browser may start before the run's
+            // clock and end after it; the sum of step times leaves out hooks, browser start and waits).
+            suite.duration = this.runDuration(suite);
             // Ensure output directory exists
             if (!fs.existsSync(outputDir)) {
                 fs.mkdirSync(outputDir, { recursive: true });
+            }
+
+            // JUnit XML next to the HTML report (REPORT_TYPES includes junit): for PublishTestResults in a pipeline.
+            if (wantsJUnit(this.config.get('REPORT_TYPES', 'html'))) {
+                const file = writeJUnitReport(suite, outputDir);
+                CSReporter.info(`JUnit report generated: ${file}`);
             }
 
             // Save console logs to file
@@ -254,6 +239,7 @@ export class CSHtmlReportGenerator {
 
             // Collect artifacts
             const artifacts = this.collectArtifacts(outputDir);
+            this.attachVideosByTime(suite, artifacts);
 
             // Load and update execution history
             const history = this.loadAndUpdateHistory(suite, outputDir);
@@ -351,13 +337,13 @@ export class CSHtmlReportGenerator {
                     detached: true,
                     stdio: 'ignore',
                     shell: true
-                }).unref();
+                }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             } else if (process.platform === 'darwin') {
                 // macOS
-                spawn('open', [normalizedPath], { detached: true, stdio: 'ignore' }).unref();
+                spawn('open', [normalizedPath], { detached: true, stdio: 'ignore' }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             } else {
                 // Linux
-                spawn('xdg-open', [normalizedPath], { detached: true, stdio: 'ignore' }).unref();
+                spawn('xdg-open', [normalizedPath], { detached: true, stdio: 'ignore' }).on('error', () => { /* no program to open it with: the report is still written */ }).unref();
             }
         } catch (error: any) {
             CSReporter.warn(`Could not auto-open report: ${error.message}`);
@@ -505,6 +491,64 @@ export class CSHtmlReportGenerator {
      * card as standalone clickable links — exactly the screencast bug
      * users have been reporting.
      */
+    /**
+     * A scenario's video is written when its page closes, after the scenario's report data was
+     * made, so scenarios usually have no video of their own. Give each such scenario the videos
+     * written while it ran (from its start until the next scenario starts), so the report shows
+     * the player with the scenario and not only as a file in Artifacts.
+     */
+    private static attachVideosByTime(suite: TestSuite, artifacts: Artifacts): void {
+        const scenarios = ((suite as any).scenarios ?? []) as any[];
+        const time = (v: unknown) => (v ? new Date(v as string).getTime() : NaN);
+        const starts = scenarios.map((sc) => time(sc.startTime)).filter((t) => !Number.isNaN(t)).sort((a, b) => a - b);
+        for (const sc of scenarios) {
+            if (sc.artifacts?.videos?.length) continue;
+            const start = time(sc.startTime);
+            if (Number.isNaN(start)) continue;
+            const end = Number.isNaN(time(sc.endTime)) ? start : time(sc.endTime);
+            const next = starts.find((t) => t > end);
+            const mine = artifacts.videos.filter((v) => v.mtimeMs !== undefined && v.mtimeMs >= start && (next === undefined || v.mtimeMs < next));
+            if (mine.length) sc.artifacts = { ...(sc.artifacts ?? {}), videos: mine.map((v) => v.path) };
+        }
+    }
+
+    /**
+     * Page load, response and network latency times the run measured (a scenario's or step's
+     * `performance` / `metrics` data). Empty lists when nothing was measured.
+     */
+    public static measuredTimings(suite: TestSuite): { pageLoad: number[]; response: number[]; latency: number[] } {
+        const out = { pageLoad: [] as number[], response: [] as number[], latency: [] as number[] };
+        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+        const take = (m: any) => {
+            if (!m || typeof m !== 'object') return;
+            const p = num(m.pageLoadTime ?? m.pageLoad ?? m.loadTime), r = num(m.responseTime ?? m.response), l = num(m.networkLatency ?? m.latency);
+            if (p !== undefined) out.pageLoad.push(p);
+            if (r !== undefined) out.response.push(r);
+            if (l !== undefined) out.latency.push(l);
+        };
+        for (const sc of (suite.scenarios ?? []) as any[]) {
+            take(sc.performance); take(sc.metrics);
+            for (const st of (sc.steps ?? []) as any[]) { take(st.performance); take(st.metrics); }
+        }
+        return out;
+    }
+
+    /** Wall-clock duration of a run in ms: first start to last end of the run and its scenarios. */
+    public static runDuration(suite: TestSuite): number {
+        const t = (v: unknown) => (v ? new Date(v as string).getTime() : NaN);
+        const scenarios = ((suite as any).scenarios ?? []) as any[];
+        const starts = [t((suite as any).startTime), ...scenarios.map((sc) => t(sc.startTime))].filter((x) => !Number.isNaN(x));
+        const ends = [t((suite as any).endTime), ...scenarios.map((sc) => {
+            const e = t(sc.endTime);
+            return !Number.isNaN(e) ? e : (!Number.isNaN(t(sc.startTime)) && typeof sc.duration === 'number' ? t(sc.startTime) + sc.duration : NaN);
+        })].filter((x) => !Number.isNaN(x));
+        const wall = starts.length && ends.length ? Math.max(...ends) - Math.min(...starts) : NaN;
+        const longest = Math.max(0, ...scenarios.map((sc) => (typeof sc.duration === 'number' ? sc.duration : 0)));
+        const given = typeof suite.duration === 'number' ? suite.duration : 0;
+        // Never shorter than the longest scenario (sequential runs) and never less than what the run measured.
+        return Math.max(Number.isFinite(wall) && wall > 0 ? wall : 0, given, longest);
+    }
+
     private static collectArtifacts(outputDir: string): Artifacts {
         const artifacts: Artifacts = {
             screenshots: [],
@@ -560,8 +604,9 @@ export class CSHtmlReportGenerator {
 
                         artifacts[type as keyof Artifacts].push({
                             name: file,
-                            path: relativePath,
-                            size: stats.size
+                            path: relativePath.split(path.sep).join('/'),
+                            size: stats.size,
+                            mtimeMs: stats.mtimeMs
                         });
                         CSReporter.debug(`Added ${type} artifact: ${file} with path: ${relativePath}`);
                     });
@@ -584,7 +629,8 @@ export class CSHtmlReportGenerator {
         let passedSteps = 0;
         let failedSteps = 0;
         let skippedSteps = 0;
-        let totalDuration = 0;
+        let stepTime = 0;      // the sum of the step times
+        let scenarioTime = 0;  // the sum of the scenarios' own times (hooks, waits and retries included)
         let totalFeatures = 0;
         
         const featureStats = new Map<string, any>();
@@ -636,13 +682,16 @@ export class CSHtmlReportGenerator {
             }
 
             // Calculate step statistics
+            let ownSteps = 0;
             scenario.steps.forEach(step => {
                 totalSteps++;
                 if (step.status === 'passed') passedSteps++;
                 else if (step.status === 'failed') failedSteps++;
                 else skippedSteps++;
-                totalDuration += step.duration || 0;
+                ownSteps += step.duration || 0;
             });
+            stepTime += ownSteps;
+            scenarioTime += typeof scenario.duration === 'number' && scenario.duration > 0 ? scenario.duration : ownSteps;
 
             // Track feature statistics
             const featureName = scenario.feature || 'Unknown Feature';
@@ -675,9 +724,13 @@ export class CSHtmlReportGenerator {
         performanceMetrics.slowest.sort((a, b) => b.duration - a.duration);
 
         // Calculate metrics with safe division
-        const avgScenarioTime = suite.scenarios.length > 0 ? totalDuration / suite.scenarios.length : 0;
-        const avgStepTime = totalSteps > 0 ? totalDuration / totalSteps : 0;
-        const stepsPerSecond = totalDuration > 0 ? totalSteps / (totalDuration / 1000) : 0;
+        // The run's time is its wall clock (set from runDuration() before the report is made), never the
+        // sum of the step times (which leaves out hooks, browser start and waits between steps).
+        const runTime = typeof suite.duration === 'number' && suite.duration > 0 ? suite.duration : CSHtmlReportGenerator.runDuration(suite);
+        const totalDuration = runTime;
+        const avgScenarioTime = suite.scenarios.length > 0 ? scenarioTime / suite.scenarios.length : 0;
+        const avgStepTime = totalSteps > 0 ? stepTime / totalSteps : 0;
+        const stepsPerSecond = runTime > 0 ? totalSteps / (runTime / 1000) : 0;
         const scenarioCount = suite.scenarios.length || 1; // Prevent division by zero
 
         return {
@@ -691,6 +744,11 @@ export class CSHtmlReportGenerator {
             skippedSteps,
             totalFeatures,
             totalDuration,
+            /** Wall-clock time of the run (first start to last end), as shown in the header. */
+            runDuration: runTime,
+            /** The sum of the scenarios' own times, and of the step times. */
+            scenarioTime,
+            stepTime,
             avgScenarioTime,
             avgStepTime,
             stepsPerSecond,
@@ -758,6 +816,9 @@ export class CSHtmlReportGenerator {
      */
     private static getEnvironmentInfo(suite?: TestSuite): any {
         const os = require('os');
+        // Parallel or not, and how many workers: from the scenarios' workers (as the Timeline shows them),
+        // not from a flag that sequential runs can carry too.
+        const workerCount = new Set(((suite as any)?.scenarios || []).map((sc: any) => sc.workerId || 1)).size;
         
         return {
             system: {
@@ -785,8 +846,8 @@ export class CSHtmlReportGenerator {
             },
             execution: {
                 // Use suite's parallel metadata if available, otherwise fall back to config
-                parallel: (suite as any)?.parallel || this.config.getBoolean('PARALLEL', false) ? 'Yes' : 'No',
-                maxWorkers: (suite as any)?.workers || this.config.get('WORKERS', '1'),
+                parallel: workerCount > 1 ? 'Yes' : workerCount === 1 ? 'No' : ((suite as any)?.parallel || this.config.getBoolean('PARALLEL', false) ? 'Yes' : 'No'),
+                maxWorkers: workerCount || (suite as any)?.workers || this.config.get('WORKERS', '1'),
                 timeout: this.config.get('TIMEOUT', '30000') + 'ms',
                 networkRecording: this.config.get('HAR_CAPTURE_MODE', 'never') !== 'never' ? 'Enabled' : 'Disabled'
             },
@@ -812,20 +873,25 @@ export class CSHtmlReportGenerator {
         let flakyReportData: any = null;
         try {
             const currentTestNames: string[] = [];
+            const outcomes: Array<{ name: string; status?: string; flaky?: boolean; retries?: number }> = [];
+            const seen = new Set<any>();
+            const note = (sc: any) => { if (sc?.name && !seen.has(sc)) { seen.add(sc); outcomes.push({ name: sc.name, status: sc.status, flaky: sc.flaky, retries: sc.retries }); } };
             // TestSuite has scenarios directly, OR features[].scenarios (professional report format)
             if (suite.scenarios && suite.scenarios.length > 0) {
                 for (const scenario of suite.scenarios) {
                     if (scenario.name) currentTestNames.push(scenario.name);
+                    note(scenario);
                 }
             }
             if ((suite as any).features) {
                 for (const feature of (suite as any).features) {
                     for (const scenario of (feature.scenarios || [])) {
                         if (scenario.name) currentTestNames.push(scenario.name);
+                        note(scenario);
                     }
                 }
             }
-            flakyReportData = collectFlakyData(currentTestNames);
+            flakyReportData = collectFlakyData(currentTestNames, outcomes);
         } catch (e) { /* flaky module not available */ }
 
         // Collect failure-cluster data (gated by FAILURE_CLUSTERING_ENABLED).
@@ -844,9 +910,11 @@ export class CSHtmlReportGenerator {
     <title>CS Playwright Test Automation Report</title>
 
     <!-- External Libraries -->
-    <!-- Custom Chart Library (embedded) -->
+    <!-- Custom Chart Library (embedded). It is compiled as a CommonJS module (the framework also
+         exports CSChart), so it needs an 'exports' object to run in the browser. -->
+    <script>var exports = {};</script>
     <script>
-${readEmbeddedChartLibrary()}
+${fs.readFileSync(path.join(__dirname, 'CSCustomChartsEmbedded.js'), 'utf8')}
     </script>
     <!-- v1.40.0: dayjs CDN scripts removed. The library was loaded for
          two plugin-registration calls that nobody actually invoked.
@@ -999,7 +1067,8 @@ ${readEmbeddedChartLibrary()}
             color: white;
             padding: 0.75rem 2rem;
             box-shadow: 0 4px 20px var(--shadow-lg);
-            height: 80px;
+            /* At least 80px; taller rather than cutting the run's start time at the top. */
+            min-height: 80px;
             display: flex;
             align-items: center;
         }
@@ -1009,7 +1078,8 @@ ${readEmbeddedChartLibrary()}
             margin: 0 auto;
             width: 100%;
             display: grid;
-            grid-template-columns: 200px 1fr 200px;
+            grid-template-columns: 200px 1fr minmax(200px, auto);
+            column-gap: 16px;
             align-items: center;
         }
 
@@ -1032,6 +1102,7 @@ ${readEmbeddedChartLibrary()}
         .header-info {
             justify-self: end;
             text-align: right;
+            white-space: nowrap;  /* "Started: <date>, <time>" on one line */
         }
 
         .header h1 {
@@ -1171,6 +1242,13 @@ ${readEmbeddedChartLibrary()}
         .stat-card.steps .stat-value { color: #ec4899; }
         .stat-card.time .stat-value { color: #14b8a6; }
         .stat-card.stability .stat-value { color: #22c55e; }
+        /* On a light background the bright 500 shades read too faintly (about 2:1): use the 700 shades there. */
+        [data-theme="light"] .stat-card.total .stat-value, [data-theme="light"] .text-info { color: #0369a1; }
+        [data-theme="light"] .stat-card.scenarios .stat-value { color: #0e7490; }
+        [data-theme="light"] .stat-card.time .stat-value { color: #0f766e; }
+        [data-theme="light"] .stat-card.stability .stat-value { color: #15803d; }
+        [data-theme="light"] .stat-card.passed .stat-value { color: #047857; }
+        [data-theme="light"] .stat-card.skipped .stat-value { color: #b45309; }
 
         .stat-label {
             font-size: 0.9rem;
@@ -1951,7 +2029,7 @@ ${readEmbeddedChartLibrary()}
         }
 
         .ai-stat-card {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #4f46e5 0%, #6d28d9 100%);
             color: white;
             border-radius: 12px;
             padding: 1.5rem;
@@ -1965,17 +2043,17 @@ ${readEmbeddedChartLibrary()}
         }
 
         .ai-stat-card.success {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            background: linear-gradient(135deg, #047857 0%, #065f46 100%);
             box-shadow: 0 4px 15px rgba(16, 185, 129, 0.3);
         }
 
         .ai-stat-card.warning {
-            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+            background: linear-gradient(135deg, #b45309 0%, #92400e 100%);
             box-shadow: 0 4px 15px rgba(245, 158, 11, 0.3);
         }
 
         .ai-stat-card.danger {
-            background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+            background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%);
             box-shadow: 0 4px 15px rgba(239, 68, 68, 0.3);
         }
 
@@ -2242,7 +2320,8 @@ ${readEmbeddedChartLibrary()}
                 failedScenarios: stats.failedScenarios || 0,
                 skippedScenarios: stats.skippedScenarios || 0,
                 passRate: String(stats.passRate || '0'),
-                totalDuration: typeof stats.totalDuration === 'number' ? stats.totalDuration : 0,
+                // The run's wall-clock time (as in the header), not the sum of step times.
+                totalDuration: typeof stats.runDuration === 'number' ? stats.runDuration : (typeof stats.totalDuration === 'number' ? stats.totalDuration : 0),
             },
             flakyReportData,
             failureClusterData,
@@ -2737,8 +2816,10 @@ ${readEmbeddedChartLibrary()}
                     ${(() => {
                         const sd = scenario as any;
                         const tl = sd.stepTimeline;
+                        // Videos are listed under Artifacts; a player in the Tests tab only with REPORT_SCENARIO_VIDEO=true.
+                        if (!this.config.getBoolean('REPORT_SCENARIO_VIDEO', false)) return '';
                         const videos = sd.artifacts?.videos || [];
-                        if (!tl || tl.length === 0 || videos.length === 0) return '';
+                        if (videos.length === 0) return '';
                         const videoFile = typeof videos[0] === 'string' ? videos[0] : (videos[0].path || videos[0].name || videos[0]);
                         // Derive the matching .vtt sidecar path. CSStepTimeline writes
                         // <scenarioName>-timeline.vtt next to the video; we infer it
@@ -2747,26 +2828,29 @@ ${readEmbeddedChartLibrary()}
                         const videoDir = videoFile.includes('/') ? videoFile.substring(0, videoFile.lastIndexOf('/')) : '';
                         const vttGuess = (sd.name || '').replace(/[^a-zA-Z0-9]/g, '-').substring(0, 50) + '-timeline.vtt';
                         const vttPath = videoDir ? videoDir + '/' + vttGuess : vttGuess;
-                        const totalDur = tl.reduce((sum: number, s: any) => sum + s.durationSec, 0) || 1;
+                        const hasTimeline = Array.isArray(tl) && tl.length > 0;
+                        const totalDur = hasTimeline ? (tl.reduce((sum: number, s: any) => sum + s.durationSec, 0) || 1) : 1;
                         const playerId = 'avp-' + Math.random().toString(36).substr(2, 9);
                         return `
                         <div class="annotated-video-player" id="${playerId}" style="margin: 12px 15px; padding: 12px; background: var(--subtle-bg); border-radius: 6px; border: 1px solid var(--subtle-border);">
                             <div style="font-weight: 600; font-size: 0.9em; color: var(--muted-text); margin-bottom: 8px;">
-                                🎬 Annotated Video Playback
+                                🎬 ${hasTimeline ? 'Annotated Video Playback' : 'Video'}
+                                <a href="${attrEscape(videoFile)}" target="_blank" rel="noopener" style="font-weight: normal; margin-left: 8px;">open the file</a>
                             </div>
-                            <video controls width="100%" style="border-radius: 4px; background: #000;" crossorigin="anonymous">
-                                <source src="${attrEscape(videoFile)}" type="video/webm">
-                                <track kind="captions" src="${attrEscape(vttPath)}" srclang="en" label="Test steps" default>
+                            <!-- No crossorigin attribute: with it, a report opened from disk (file://) cannot load the video. -->
+                            <video controls preload="metadata" width="100%" style="border-radius: 4px; background: #000; max-height: 480px;">
+                                <source src="${attrEscape(videoFile)}" type="${/\.mp4$/i.test(videoFile) ? 'video/mp4' : 'video/webm'}">
+                                ${hasTimeline ? `<track kind="captions" src="${attrEscape(vttPath)}" srclang="en" label="Test steps" default>` : ''}
                                 Your browser does not support video playback.
                             </video>
-                            <div class="step-timeline-bar" style="display: flex; height: 28px; border-radius: 4px; overflow: hidden; margin-top: 8px; cursor: pointer;">
+                            ${hasTimeline ? `<div class="step-timeline-bar" style="display: flex; height: 28px; border-radius: 4px; overflow: hidden; margin-top: 8px; cursor: pointer;">
                                 ${tl.map((s: any) => {
                                     const widthPct = Math.max(2, (s.durationSec / totalDur) * 100);
                                     const bgColor = s.status === 'passed' ? '#22c55e' : s.status === 'failed' ? '#ef4444' : '#94a3b8';
                                     const icon = s.status === 'passed' ? 'P' : s.status === 'failed' ? 'F' : 'S';
                                     return `<div class="tl-step" data-time="${s.startSec}" title="${htmlEscape(s.name)} (${s.durationSec}s)" style="display: flex; align-items: center; justify-content: center; font-size: 11px; min-width: 20px; width: ${widthPct}%; background: ${bgColor}; color: white; transition: opacity 0.2s;" onmouseover="this.style.opacity='0.8'" onmouseout="this.style.opacity='1'"><span style="margin-right: 2px;">${icon}</span><span>${s.index}</span></div>`;
                                 }).join('')}
-                            </div>
+                            </div>` : ''}
                             <div class="step-timeline-detail" style="font-size: 12px; color: var(--muted-text); margin-top: 6px; min-height: 20px;"></div>
                         </div>
                         `;
@@ -3490,6 +3574,7 @@ ${readEmbeddedChartLibrary()}
                 display: flex;
                 align-items: center;
                 gap: 0.5rem;
+                color: var(--text-primary);
             }
             
             .legend-color {
@@ -3632,24 +3717,24 @@ ${readEmbeddedChartLibrary()}
             }
         }
 
-        const performanceMetrics = `
-        <div class="performance-grid">
+        // Page load, response and latency figures only when the run measured them (never made up).
+        const measured = CSHtmlReportGenerator.measuredTimings(suite);
+        const timingCard = (values: number[], label: string, target: string) => {
+            if (!values.length) return '';
+            const avg = values.reduce((a, b) => a + b, 0) / values.length;
+            return `
             <div class="metric-card">
-                <div class="metric-value">3838ms</div>
-                <div class="metric-label">Page Load Time</div>
-                <div class="metric-target">Target: < 1000ms</div>
-            </div>
-            <div class="metric-card">
-                <div class="metric-value">1919ms</div>
-                <div class="metric-label">Response Time</div>
-                <div class="metric-target">Target: < 200ms</div>
-            </div>
-            <div class="metric-card">
-                <div class="metric-value">960ms</div>
-                <div class="metric-label">Network Latency</div>
-                <div class="metric-target">Target: < 50ms</div>
-            </div>
-        </div>`;
+                <div class="metric-value">${this.formatDuration(avg)}</div>
+                <div class="metric-label">${label}</div>
+                <div class="metric-target">Average of ${values.length} measurement${values.length === 1 ? '' : 's'} · Target: ${target}</div>
+            </div>`;
+        };
+        const timingCards = timingCard(measured.pageLoad, 'Page Load Time', '&lt; 1000ms')
+            + timingCard(measured.response, 'Response Time', '&lt; 200ms')
+            + timingCard(measured.latency, 'Network Latency', '&lt; 50ms');
+        const performanceMetrics = timingCards ? `
+        <div class="performance-grid">${timingCards}
+        </div>` : '';
 
         const failureReasons = stats.failureReasons && stats.failureReasons.length > 0 ? `
         <div class="failure-grid">
@@ -3942,7 +4027,7 @@ ${readEmbeddedChartLibrary()}
         const generateArtifactCard = (title: string, icon: string, artifactList: Artifact[], color: string) => `
             <div class="card">
                 <div class="card-header" style="background: ${color}; color: white;">
-                    <div class="card-title">${icon} ${title} (${(artifactList || []).length})</div>
+                    <div class="card-title" style="color: #ffffff;">${icon} ${title} (${(artifactList || []).length})</div>
                 </div>
                 <div class="card-content">
                     <div class="artifact-list">
@@ -3966,11 +4051,11 @@ ${readEmbeddedChartLibrary()}
         <h2>Test Artifacts</h2>
 
         <div class="artifacts-grid">
-            ${generateArtifactCard('Screenshots', '📷', artifacts?.screenshots || [], '#10b981')}
-            ${generateArtifactCard('Videos', '🎥', artifacts?.videos || [], '#3b82f6')}
-            ${generateArtifactCard('HAR Files', '🌐', artifacts?.har || [], '#f59e0b')}
-            ${generateArtifactCard('Traces', '🔍', artifacts?.traces || [], '#ef4444')}
-            ${generateArtifactCard('Console Logs', '📝', artifacts?.consoleLogs || [], '#6b7280')}
+            ${generateArtifactCard('Screenshots', '📷', artifacts?.screenshots || [], '#047857')}
+            ${generateArtifactCard('Videos', '🎥', artifacts?.videos || [], '#1d4ed8')}
+            ${generateArtifactCard('HAR Files', '🌐', artifacts?.har || [], '#b45309')}
+            ${generateArtifactCard('Traces', '🔍', artifacts?.traces || [], '#b91c1c')}
+            ${generateArtifactCard('Console Logs', '📝', artifacts?.consoleLogs || [], '#4b5563')}
         </div>`;
     }
 
@@ -4073,16 +4158,7 @@ ${readEmbeddedChartLibrary()}
         window.addEventListener('cs-theme-changed', function() {
             setTimeout(() => { try { initializeChartsForView(currentChartView); } catch(e) {} }, 60);
         });
-        // Also react to system dark/light changes when in "auto" mode.
-        try {
-            if (window.matchMedia) {
-                window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function() {
-                    if (!document.documentElement.hasAttribute('data-theme')) {
-                        setTimeout(() => { try { initializeChartsForView(currentChartView); } catch(e) {} }, 60);
-                    }
-                });
-            }
-        } catch(e) { /* ignore */ }
+        // In "auto" mode the theme toggle re-applies on system changes and sends cs-theme-changed.
 
         // Initialize charts based on active view
         let currentChartView = 'dashboard';
@@ -4275,8 +4351,13 @@ ${readEmbeddedChartLibrary()}
             ctx.lineTo(chartWidth - rightMargin, chartHeight - 30);
             ctx.stroke();
 
-            // Draw time labels
+            // Draw time labels: the start as a clock time, then the time since the start
+            // (+0.8s, +1.6s …), so a short run does not repeat the same clock second.
             const timePoints = 5;
+            const elapsed = (ms) => ms < 1000 ? '+' + Math.round(ms) + ' ms'
+                : ms < 60000 ? '+' + (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's'
+                : '+' + Math.floor(ms / 60000) + 'm ' + String(Math.round((ms % 60000) / 1000)).padStart(2, '0') + 's';
+            let lastTimeLabel = '';
             for (let i = 0; i <= timePoints; i++) {
                 const x = leftMargin + (i / timePoints) * (chartWidth - leftMargin - rightMargin);
                 const time = minTime + (i / timePoints) * totalDuration;
@@ -4290,7 +4371,10 @@ ${readEmbeddedChartLibrary()}
                 ctx.fillStyle = tlMuted;
                 ctx.font = '10px Arial';
                 ctx.textAlign = 'center';
-                ctx.fillText(new Date(time).toLocaleTimeString(), x, chartHeight - 10);
+                const timeLabel = i === 0 ? new Date(time).toLocaleTimeString() : elapsed(time - minTime);
+                if (timeLabel === lastTimeLabel) continue;
+                lastTimeLabel = timeLabel;
+                ctx.fillText(timeLabel, x, chartHeight - 10);
             }
         }
 
@@ -4561,9 +4645,11 @@ ${readEmbeddedChartLibrary()}
                     // (there can be multiple executions per day)
                     const dayEntries = historyData.filter(h => h.date === dateStr);
 
-                    // Use the LAST execution of the day (most recent timestamp)
+                    // Use the LAST execution of the day (most recent timestamp). A day without a run is
+                    // left out of the chart: drawn as 0 % it would look like a day of failures.
                     const historyEntry = dayEntries.length > 0 ? dayEntries[dayEntries.length - 1] : null;
-                    const passRate = historyEntry ? historyEntry.passRate : 0;
+                    if (!historyEntry) { last7Days.pop(); continue; }
+                    const passRate = Number(historyEntry.passRate) || 0;
                     trendValues.push(passRate);
 
                     // Debug: log what we're searching for
@@ -4575,12 +4661,16 @@ ${readEmbeddedChartLibrary()}
                 console.log('[Trend Chart] Max value:', Math.max(...trendValues));
                 console.log('[Trend Chart] Non-zero values:', trendValues.filter(v => v > 0).length);
 
-                try {
+                if (!trendValues.length) {
+                    trendCtx.insertAdjacentHTML('afterend', '<div class="chart-empty" style="padding:24px;text-align:center;color:var(--text-secondary)">No runs in the last 7 days.</div>');
+                    trendCtx.style.display = 'none';
+                } else try {
                     charts.trend = new CSChart(trendCtx, {
                         type: 'line',
                         data: {
                             labels: last7Days,
                             datasets: [{
+                                label: 'Pass rate (%)',
                                 data: trendValues,
                                 borderColor: '#93186C',
                                 backgroundColor: 'rgba(147, 24, 108, 0.1)',
@@ -4592,6 +4682,8 @@ ${readEmbeddedChartLibrary()}
                         options: {
                             responsive: true,
                             maintainAspectRatio: false,
+                            // The line is the pass rate: a 0–100 % axis with its name.
+                            scales: { y: { max: 100, suffix: '%', title: { text: 'Pass rate' } } },
                             plugins: {
                                 legend: { display: false },
                                 datalabels: { display: true }
@@ -5208,6 +5300,10 @@ ${readEmbeddedChartLibrary()}
     }
 
     private static formatDuration(ms: number): string {
+        // Short times keep their precision (a 35 ms step is not "0s"); the same rule as the dashboard.
+        if (!Number.isFinite(ms) || ms <= 0) return '0s';
+        if (ms < 1000) return `${Math.round(ms)} ms`;
+        if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
         const seconds = Math.floor(ms / 1000);
         const minutes = Math.floor(seconds / 60);
         const hours = Math.floor(minutes / 60);

@@ -181,7 +181,7 @@ export class CSPerformanceTestRunner extends EventEmitter {
                 throughput: testResult.summary.throughput,
                 activeConnections: virtualUsers,
                 queueLength: testResult.summary.failedRequests,
-                url: scenarioConfig.requestTemplate?.url || 'N/A'
+                url: scenarioConfig.requestTemplate?.url || scenarioConfig.targetEndpoint || 'N/A'
             });
 
             // Export monitoring data for reporting

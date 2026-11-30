@@ -12,17 +12,8 @@
 // This ensures TypeScript step definitions can be loaded properly
 if (process.env.TS_NODE_TRANSPILE_ONLY === 'true') {
     try {
-        require('ts-node').register({
-            transpileOnly: true,
-            compilerOptions: {
-                module: 'commonjs',
-                target: 'es2017',
-                esModuleInterop: true,
-                skipLibCheck: true,
-                experimentalDecorators: true,
-                emitDecoratorMetadata: true
-            }
-        });
+        // Once per process: the worker may have been started with -r ts-node/register
+        require('../utils/CSTsNode').registerTsNodeOnce();
     } catch (e) {
         // ts-node already registered by parent process
     }
@@ -437,6 +428,8 @@ class WorkerProcess {
 
                 //Load only required framework step definitions (ONCE per worker)
                 const stepLoader = CSStepLoader.getInstance();
+                // Visual, accessibility, PDF report… steps: loaded for each scenario as it runs (after the project's
+                // own steps, so a project step with the same text keeps precedence)
                 await stepLoader.loadRequiredSteps(requirements);
 
                 this.frameworkStepsLoaded = true; //Mark as loaded
@@ -467,10 +460,13 @@ class WorkerProcess {
             // Execute the scenario using the existing framework method
             // This will handle browser, context, steps, everything
             // Pass data-driven test parameters if provided
+            // Retries as in a sequential run (RETRY_COUNT, or --retry): a failed scenario runs again in this
+            // worker; its result is the final attempt, with the failed attempts counted (retries, flaky).
+            const retry = this.configManager.getNumber('RETRY_COUNT', 0);
             scenarioResult = await this.bddRunner.executeSingleScenarioForWorker(
                 message.scenario,
                 message.feature,
-                { failFast: false },
+                { failFast: false, ...(retry > 0 ? { retry } : {}) },
                 message.exampleRow,
                 message.exampleHeaders,
                 message.iterationNumber,
@@ -486,6 +482,8 @@ class WorkerProcess {
             result.startTime = scenarioResult.startTime;
             result.endTime = scenarioResult.endTime;
             result.testData = scenarioResult.testData;  // Pass test data for data-driven scenarios
+            (result as any).retries = (scenarioResult as any).retries ?? 0;  // Failed attempts before the final one
+            (result as any).flaky = !!(scenarioResult as any).flaky;
 
             // Pass iteration information for data-driven scenarios
             if (message.iterationNumber !== undefined) {

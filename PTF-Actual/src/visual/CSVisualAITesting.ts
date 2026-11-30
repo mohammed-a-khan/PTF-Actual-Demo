@@ -20,6 +20,8 @@ import {
 import { computeSSIM } from './CSVisualSSIM';
 import { computeDctPerceptualHash, dctPerceptualHashDistance } from './CSVisualDctPHash';
 import { CSVisualBaselineStore } from './CSVisualBaselineStore';
+import { decodePng, diffImages, encodePng } from './CSPngImage';
+import { currentScenario, recordRunResult } from '../reporter/CSRunRecords';
 
 /**
  * CSVisualAITesting - Enhanced Visual Comparison with AI Strategies
@@ -35,6 +37,15 @@ import { CSVisualBaselineStore } from './CSVisualBaselineStore';
  *
  * Singleton pattern consistent with the framework.
  */
+/** A screenshot compared with its baseline picture. */
+interface PixelComparison {
+    passed: boolean; diffPercentage: number; changedPixels?: number; totalPixels?: number;
+    changedArea?: { x: number; y: number; width: number; height: number } | null; sizeChanged?: boolean;
+    baselineCreated?: boolean; diffFile?: string;
+    /** The same picture (byte for byte), not only within the pixel threshold. */
+    exact?: boolean;
+}
+
 export class CSVisualAITesting {
     private static instance: CSVisualAITesting;
     private config: CSConfigurationManager;
@@ -429,7 +440,7 @@ export class CSVisualAITesting {
         page: Page,
         snapshotName: string,
         options?: StructuralComparisonOptions & { fullPage?: boolean }
-    ): Promise<{ passed: boolean; ariaChanges: string[]; layoutChanges: LayoutChange[]; message: string }> {
+    ): Promise<{ passed: boolean; ariaChanges: string[]; layoutChanges: LayoutChange[]; message: string; olderBaseline?: boolean }> {
         if (!this.enabled) {
             return { passed: true, ariaChanges: [], layoutChanges: [], message: 'Visual AI testing is disabled' };
         }
@@ -440,18 +451,19 @@ export class CSVisualAITesting {
             const tolerance = options?.layoutTolerance ?? this.layoutTolerance;
             const ignoreRoles = options?.ignoreRoles || [];
 
-            // Capture current aria snapshot
-            const currentAriaSnapshot = await page.locator('body').ariaSnapshot();
+            // Capture current aria snapshot (of the region only, for a region check)
+            const currentAriaSnapshot = await page.locator(options?.scope ?? 'body').first().ariaSnapshot();
 
             // Capture current layout (bounding boxes of interactive elements)
-            const currentLayout = await this.captureLayoutElements(page, ignoreRoles);
+            const currentLayout = await this.captureLayoutElements(page, ignoreRoles, options?.scope);
 
             // Save actual structural data
             const actualStructPath = path.join(this.actualDir, `${snapshotName}.structural.json`);
             const actualData: StructuralBaseline = {
                 ariaSnapshot: currentAriaSnapshot,
                 layoutElements: currentLayout,
-                timestamp: new Date().toISOString()
+                timestamp: new Date().toISOString(),
+                ...(options?.scope ? { scope: options.scope } : {}),
             };
             fs.writeFileSync(actualStructPath, JSON.stringify(actualData, null, 2));
 
@@ -474,6 +486,13 @@ export class CSVisualAITesting {
 
             // Load baseline
             const baselineData: StructuralBaseline = JSON.parse(fs.readFileSync(baselineStructPath, 'utf-8'));
+            // A baseline of another scope (a region's, saved before regions had their own structure: the whole
+            // page's) cannot be compared: the caller decides (a region upgrades it when its picture is unchanged).
+            if ((baselineData.scope ?? null) !== (options?.scope ?? null)) {
+                CSReporter.info(`Structural baseline of '${snapshotName}' is of ${baselineData.scope ? `'${baselineData.scope}'` : 'the whole page'}: not compared`);
+                CSReporter.endStep('pass');
+                return { passed: true, ariaChanges: [], layoutChanges: [], message: 'Baseline of another scope', olderBaseline: true };
+            }
 
             // Compare aria snapshots (line-by-line diff)
             const ariaChanges = this.compareAriaSnapshots(baselineData.ariaSnapshot, currentAriaSnapshot);
@@ -536,8 +555,16 @@ export class CSVisualAITesting {
     /**
      * Capture bounding boxes and identifiers for interactive elements on the page.
      */
-    private async captureLayoutElements(page: Page, ignoreRoles: string[]): Promise<LayoutElementInfo[]> {
-        const elements: LayoutElementInfo[] = await page.evaluate((rolesToIgnore) => {
+    private async captureLayoutElements(page: Page, ignoreRoles: string[], scope?: string): Promise<LayoutElementInfo[]> {
+        // The region as Playwright finds it (the same selector as its picture: CSS into shadow roots, text=, xpath=…).
+        // A region that is not there is an error, not the whole page.
+        const region = scope ? await page.locator(scope).first().elementHandle({ timeout: 10000 }).catch(() => null) : null;
+        if (scope && !region) throw new Error(`The region ${scope} is not on the page.`);
+        const elements: LayoutElementInfo[] = await page.evaluate(({ rolesToIgnore, rootEl }) => {
+            // A region: its elements only, positioned relative to it (the region moving on the page is not a
+            // change inside it).
+            const root: ParentNode = (rootEl as Element | null) || document;
+            const origin = root instanceof Element ? root.getBoundingClientRect() : { x: 0, y: 0 };
             const interactiveSelectors = [
                 'button', 'a', 'input', 'select', 'textarea',
                 '[role="button"]', '[role="link"]', '[role="tab"]',
@@ -557,7 +584,7 @@ export class CSVisualAITesting {
             const seen = new Set<Element>();
 
             for (const sel of interactiveSelectors) {
-                const els = document.querySelectorAll(sel);
+                const els = root.querySelectorAll(sel);
                 els.forEach(el => {
                     if (seen.has(el)) return;
                     seen.add(el);
@@ -580,8 +607,8 @@ export class CSVisualAITesting {
                         role,
                         name,
                         boundingBox: {
-                            x: Math.round(rect.x),
-                            y: Math.round(rect.y),
+                            x: Math.round(rect.x - origin.x),
+                            y: Math.round(rect.y - origin.y),
                             width: Math.round(rect.width),
                             height: Math.round(rect.height)
                         }
@@ -590,7 +617,8 @@ export class CSVisualAITesting {
             }
 
             return results;
-        }, ignoreRoles);
+        }, { rolesToIgnore: ignoreRoles, rootEl: region });
+        await region?.dispose().catch(() => undefined);
 
         return elements;
     }
@@ -851,30 +879,17 @@ export class CSVisualAITesting {
                 || (perceptualDctResult ? perceptualDctResult.passed : false)
                 || (ssimResult ? ssimResult.passed : false);
 
-            if (pixelResult.passed) {
+            const pixelNote = `${pixelResult.diffPercentage.toFixed(2)}% of pixels changed`;
+            if (pixelResult.baselineCreated) {
                 verdict = 'identical';
                 passed = true;
-                message = `Page '${snapshotName}' is visually identical to baseline`;
-            } else if (perceptuallyClean) {
-                verdict = 'cosmetic_only';
-                passed = true;
-                const tier = perceptualResult.passed ? 'aHash'
-                    : (perceptualDctResult && perceptualDctResult.passed) ? 'DCT-pHash'
-                    : 'SSIM';
-                message = `Page '${snapshotName}' has cosmetic-only differences (${tier} within tolerance). Pixel diff: ${pixelResult.diffPercentage.toFixed(2)}%`;
-                recommendations.push(`Cosmetic differences confirmed by ${tier} — likely sub-pixel rendering or anti-aliasing.`);
-            } else if (structuralResult.passed) {
-                verdict = 'visual_change';
-                passed = false;
-                const dctNote = perceptualDctResult ? `, DCT-pHash distance: ${perceptualDctResult.hammingDistance}/${perceptualDctResult.maxDistance}` : '';
-                const ssimNote = ssimResult ? `, SSIM: ${ssimResult.score.toFixed(4)}` : '';
-                message = `Page '${snapshotName}' has visual changes but DOM structure is intact. aHash distance: ${perceptualResult.hammingDistance}/${perceptualResult.maxDistance}${dctNote}${ssimNote}`;
-                recommendations.push('Visual styling has changed but page structure is the same. This may be a CSS/theme change.');
-                recommendations.push('Run with updateBaseline: true if the visual change is intentional.');
-            } else {
+                message = `No baseline for '${snapshotName}': this screenshot is now the baseline (review it)`;
+            } else if (!structuralResult.passed) {
+                // Elements added, removed or moved (or their roles/names changed): never cosmetic, however
+                // similar the pictures' hashes are.
                 verdict = 'structural_change';
                 passed = false;
-                message = `Page '${snapshotName}' has structural changes. ${structuralResult.ariaChanges.length} aria change(s), ${structuralResult.layoutChanges.length} layout change(s)`;
+                message = `Page '${snapshotName}' has structural changes. ${structuralResult.ariaChanges.length} aria change(s), ${structuralResult.layoutChanges.length} layout change(s); ${pixelNote}`;
                 recommendations.push('Page structure has changed — elements may have been added, removed, or repositioned.');
                 if (structuralResult.ariaChanges.length > 0) {
                     recommendations.push(`Aria changes: ${structuralResult.ariaChanges.slice(0, 3).join('; ')}`);
@@ -883,12 +898,42 @@ export class CSVisualAITesting {
                     const descs = structuralResult.layoutChanges.slice(0, 3).map(c => this.describeLayoutChange(c));
                     recommendations.push(`Layout changes: ${descs.join('; ')}`);
                 }
+            } else if (pixelResult.passed && pixelResult.exact) {
+                // The same picture and the same structure (an accessible name or alt text that changed is a
+                // structural change above, even when the picture is the same).
+                verdict = 'identical';
+                passed = true;
+                message = `Page '${snapshotName}' is visually identical to baseline`;
+            } else if (pixelResult.passed) {
+                // Pixels differ only by rendering noise (under VISUAL_AI_PIXEL_THRESHOLD).
+                verdict = 'cosmetic_only';
+                passed = true;
+                message = `Page '${snapshotName}' differs only by rendering noise (no pixel beyond VISUAL_AI_PIXEL_THRESHOLD, structure unchanged)`;
+            } else if (perceptuallyClean) {
+                verdict = 'cosmetic_only';
+                passed = true;
+                const tier = perceptualResult.passed ? 'aHash'
+                    : (perceptualDctResult && perceptualDctResult.passed) ? 'DCT-pHash'
+                    : 'SSIM';
+                message = `Page '${snapshotName}' has cosmetic-only differences (${tier} within tolerance, structure unchanged); ${pixelNote}`;
+                recommendations.push(`Cosmetic differences confirmed by ${tier} — likely sub-pixel rendering or anti-aliasing.`);
+            } else {
+                verdict = 'visual_change';
+                passed = false;
+                const dctNote = perceptualDctResult ? `, DCT-pHash distance: ${perceptualDctResult.hammingDistance}/${perceptualDctResult.maxDistance}` : '';
+                const ssimNote = ssimResult ? `, SSIM: ${ssimResult.score.toFixed(4)}` : '';
+                message = `Page '${snapshotName}' has visual changes but DOM structure is intact; ${pixelNote}. aHash distance: ${perceptualResult.hammingDistance}/${perceptualResult.maxDistance}${dctNote}${ssimNote}`;
+                recommendations.push('Visual styling has changed but page structure is the same. This may be a CSS/theme change.');
+                recommendations.push('Run with updateBaseline: true if the visual change is intentional.');
             }
 
             const result: SmartVisualResult = {
                 passed,
                 verdict,
-                pixelResult: { passed: pixelResult.passed, diffPercentage: pixelResult.diffPercentage },
+                pixelResult: {
+                    passed: pixelResult.passed, diffPercentage: pixelResult.diffPercentage,
+                    ...(pixelResult.changedPixels !== undefined ? { changedPixels: pixelResult.changedPixels, totalPixels: pixelResult.totalPixels, changedArea: pixelResult.changedArea ?? null, sizeChanged: !!pixelResult.sizeChanged } : {}),
+                },
                 perceptualResult: {
                     passed: perceptualResult.passed,
                     hammingDistance: perceptualResult.hammingDistance,
@@ -902,12 +947,22 @@ export class CSVisualAITesting {
                     layoutChanges: structuralResult.layoutChanges
                 },
                 message,
-                recommendations
+                recommendations,
+                snapshot: snapshotName,
+                timestamp: new Date().toISOString(),
+                ...this.currentScenario(),
+                ...(pixelResult.baselineCreated ? { baselineCreated: true } : {}),
+                files: {
+                    baseline: `baseline/${snapshotName}.png`,
+                    actual: `actual/${snapshotName}.png`,
+                    ...(pixelResult.diffFile ? { diff: `diff/${pixelResult.diffFile}` } : {}),
+                },
             };
 
             // Save combined result
             const resultPath = path.join(this.diffDir, `${snapshotName}.smart-result.json`);
             fs.writeFileSync(resultPath, JSON.stringify(result, null, 2));
+            recordRunResult('visual', snapshotName, { ...result, visualDir: path.relative(process.cwd(), this.baseDir).split(path.sep).join('/') });
 
             if (passed) {
                 CSReporter.pass(message);
@@ -936,7 +991,7 @@ export class CSVisualAITesting {
         page: Page,
         snapshotName: string,
         options?: SmartVisualOptions
-    ): Promise<{ passed: boolean; diffPercentage: number }> {
+    ): Promise<PixelComparison> {
         const screenshotBuffer = await page.screenshot({
             fullPage: options?.fullPage !== false,
             type: 'png'
@@ -952,32 +1007,47 @@ export class CSVisualAITesting {
         const baselineHashPath = path.join(this.baselineDir, `${snapshotName}.pixel-hash`);
         const baselinePngPath = path.join(this.baselineDir, `${snapshotName}.png`);
 
+        return this.comparePixels(snapshotName, screenshotBuffer, currentHash);
+    }
+
+    /**
+     * Compare a screenshot with its baseline picture pixel by pixel (PNG files of the same picture can differ
+     * byte for byte), writing the diff picture (changed pixels red) to diff/<name>.diff.png. No baseline: the
+     * screenshot becomes it.
+     */
+    private comparePixels(name: string, screenshot: Buffer, hash: string): PixelComparison {
+        const baselineHashPath = path.join(this.baselineDir, `${name}.pixel-hash`);
+        const baselinePngPath = path.join(this.baselineDir, `${name}.png`);
+        const diffName = `${name}.diff.png`;
+        const diffPath = path.join(this.diffDir, diffName);
+        // A diff picture from an earlier comparison does not belong to this one.
+        if (fs.existsSync(diffPath)) fs.unlinkSync(diffPath);
+
         if (!fs.existsSync(baselineHashPath)) {
-            // Create baseline
-            fs.writeFileSync(baselineHashPath, currentHash);
-            fs.writeFileSync(baselinePngPath, screenshotBuffer);
-            return { passed: true, diffPercentage: 0 };
+            fs.writeFileSync(baselineHashPath, hash);
+            fs.writeFileSync(baselinePngPath, screenshot);
+            CSReporter.warn(`Visual baseline created for: ${name} (review it: it passed without a comparison)`);
+            return { passed: true, diffPercentage: 0, baselineCreated: true };
         }
-
-        const baselineHash = fs.readFileSync(baselineHashPath, 'utf-8').trim();
-        const passed = currentHash === baselineHash;
-
-        // If not identical, estimate diff percentage using byte-level comparison
-        let diffPercentage = 0;
-        if (!passed && fs.existsSync(baselinePngPath)) {
-            const baselineBuffer = fs.readFileSync(baselinePngPath);
-            const minLen = Math.min(baselineBuffer.length, screenshotBuffer.length);
-            let diffBytes = Math.abs(baselineBuffer.length - screenshotBuffer.length);
-            for (let i = 0; i < minLen; i++) {
-                if (baselineBuffer[i] !== screenshotBuffer[i]) {
-                    diffBytes++;
-                }
-            }
-            const maxLen = Math.max(baselineBuffer.length, screenshotBuffer.length);
-            diffPercentage = maxLen > 0 ? (diffBytes / maxLen) * 100 : 0;
+        if (hash === fs.readFileSync(baselineHashPath, 'utf-8').trim()) return { passed: true, diffPercentage: 0, changedPixels: 0, exact: true };
+        if (!fs.existsSync(baselinePngPath)) return { passed: false, diffPercentage: 100 };
+        try {
+            const diff = diffImages(decodePng(fs.readFileSync(baselinePngPath)), decodePng(screenshot), this.config.getNumber('VISUAL_AI_PIXEL_THRESHOLD', 0.1));
+            if (diff.changedPixels > 0) fs.writeFileSync(diffPath, encodePng(diff.image));
+            return {
+                passed: diff.changedPixels === 0, diffPercentage: diff.percent,
+                changedPixels: diff.changedPixels, totalPixels: diff.totalPixels, changedArea: diff.box, sizeChanged: diff.sizeChanged,
+                ...(diff.changedPixels > 0 ? { diffFile: diffName } : {}),
+            };
+        } catch (e: any) {
+            CSReporter.warn(`Could not compare the pixels of '${name}': ${e.message}`);
+            return { passed: false, diffPercentage: 100 };
         }
+    }
 
-        return { passed, diffPercentage };
+    /** The scenario and feature running (for reviewing a result later). */
+    private currentScenario(): { scenario?: string; feature?: string } {
+        return currentScenario();
     }
 
     // =========================================================================
@@ -1025,11 +1095,12 @@ export class CSVisualAITesting {
                 }
             });
 
-            // Run structural comparison for the region (uses full page aria but limited scope)
+            // Structural comparison of the region only (its accessibility tree, its elements' positions within it)
             const structuralResult = await this.compareStructural(page, regionName, {
                 ignorePositionChanges: options?.structural?.ignorePositionChanges,
                 layoutTolerance: options?.structural?.layoutTolerance,
-                ignoreRoles: options?.structural?.ignoreRoles
+                ignoreRoles: options?.structural?.ignoreRoles,
+                scope: regionSelector,
             });
 
             // Run pixel hash for the region
@@ -1043,21 +1114,10 @@ export class CSVisualAITesting {
                 }
             });
             const regionHash = crypto.createHash('sha256').update(regionScreenshot).digest('hex');
-
-            const baselineHashPath = path.join(this.baselineDir, `${regionName}.pixel-hash`);
-            let pixelPassed = true;
-            let diffPercentage = 0;
-
-            if (!fs.existsSync(baselineHashPath)) {
-                fs.writeFileSync(baselineHashPath, regionHash);
-                fs.writeFileSync(path.join(this.baselineDir, `${regionName}.png`), regionScreenshot);
-            } else {
-                const baselineHash = fs.readFileSync(baselineHashPath, 'utf-8').trim();
-                pixelPassed = regionHash === baselineHash;
-                if (!pixelPassed) {
-                    diffPercentage = 1.0; // Simplified — not identical
-                }
-            }
+            fs.writeFileSync(path.join(this.actualDir, `${regionName}.png`), regionScreenshot);
+            const pixels = this.comparePixels(regionName, regionScreenshot, regionHash);
+            const pixelPassed = pixels.passed;
+            const diffPercentage = pixels.diffPercentage;
 
             // Determine verdict using same logic as compareSmartVisual
             let verdict: SmartVisualResult['verdict'];
@@ -1065,30 +1125,48 @@ export class CSVisualAITesting {
             let message: string;
             const recommendations: string[] = [];
 
-            if (pixelPassed) {
+            // As for a whole page: the region's structure first (an alt text or label changed inside it fails it,
+            // even when the picture is the same), then the pictures.
+            if (pixels.baselineCreated) {
                 verdict = 'identical';
                 passed = true;
-                message = `Region '${regionSelector}' in '${snapshotName}' is identical`;
+                message = `No baseline for region '${regionSelector}' in '${snapshotName}': this screenshot is now the baseline (review it)`;
+            } else if (!structuralResult.passed) {
+                verdict = 'structural_change';
+                passed = false;
+                message = `Region '${regionSelector}' has structural changes (${structuralResult.ariaChanges.length} aria, ${structuralResult.layoutChanges.length} layout)`;
+                recommendations.push('Structural changes detected in the specified region.');
+            } else if (pixelPassed) {
+                verdict = pixels.exact ? 'identical' : 'cosmetic_only';
+                passed = true;
+                message = pixels.exact ? `Region '${regionSelector}' in '${snapshotName}' is identical` : `Region '${regionSelector}' in '${snapshotName}' differs only by rendering noise`;
             } else if (perceptualResult.passed) {
                 verdict = 'cosmetic_only';
                 passed = true;
                 message = `Region '${regionSelector}' has cosmetic-only changes`;
-            } else if (structuralResult.passed) {
+            } else {
                 verdict = 'visual_change';
                 passed = false;
                 message = `Region '${regionSelector}' has visual changes, structure intact`;
                 recommendations.push('Visual changes detected in the specified region.');
-            } else {
-                verdict = 'structural_change';
-                passed = false;
-                message = `Region '${regionSelector}' has structural changes`;
-                recommendations.push('Structural changes detected in the specified region.');
+            }
+            // A region baseline saved with the whole page's structure: upgraded to the region's own when the
+            // region's picture is the same (nothing changed in it); until then the pictures decide.
+            if (structuralResult.olderBaseline && pixels.exact) {
+                for (const ext of ['.structural.json', '.aria.yaml']) {
+                    const from = path.join(this.actualDir, `${regionName}${ext}`);
+                    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(this.baselineDir, `${regionName}${ext}`));
+                }
+                CSReporter.warn(`Region '${regionSelector}': its structural baseline was page-wide; it now holds the region's own structure (taken from this run, whose picture matched exactly)`);
             }
 
             const result: SmartVisualResult = {
                 passed,
                 verdict,
-                pixelResult: { passed: pixelPassed, diffPercentage },
+                pixelResult: {
+                    passed: pixelPassed, diffPercentage,
+                    ...(pixels.changedPixels !== undefined ? { changedPixels: pixels.changedPixels, totalPixels: pixels.totalPixels, changedArea: pixels.changedArea ?? null, sizeChanged: !!pixels.sizeChanged } : {}),
+                },
                 perceptualResult: {
                     passed: perceptualResult.passed,
                     hammingDistance: perceptualResult.hammingDistance,
@@ -1100,8 +1178,15 @@ export class CSVisualAITesting {
                     layoutChanges: structuralResult.layoutChanges
                 },
                 message,
-                recommendations
+                recommendations,
+                snapshot: regionName,
+                timestamp: new Date().toISOString(),
+                ...this.currentScenario(),
+                ...(pixels.baselineCreated ? { baselineCreated: true } : {}),
+                files: { baseline: `baseline/${regionName}.png`, actual: `actual/${regionName}.png`, ...(pixels.diffFile ? { diff: `diff/${pixels.diffFile}` } : {}) },
             };
+            fs.writeFileSync(path.join(this.diffDir, `${regionName}.smart-result.json`), JSON.stringify(result, null, 2));
+            recordRunResult('visual', regionName, { ...result, region: regionSelector, visualDir: path.relative(process.cwd(), this.baseDir).split(path.sep).join('/') });
 
             if (passed) {
                 CSReporter.pass(message);
@@ -1146,6 +1231,14 @@ export class CSVisualAITesting {
             const pixelHash = crypto.createHash('sha256').update(screenshotBuffer).digest('hex');
             fs.writeFileSync(path.join(this.baselineDir, `${snapshotName}.pixel-hash`), pixelHash);
             fs.writeFileSync(path.join(this.baselineDir, `${snapshotName}.png`), screenshotBuffer);
+            // Scores learned against the old picture no longer apply.
+            if (fs.existsSync(path.resolve(process.cwd(), this.config.get('VISUAL_AI_BASELINE_STORE_DIR', '.cs-visual-baseline-store'), 'baseline-tolerances.json'))) CSVisualBaselineStore.getInstance().reset(snapshotName);
+            // The last run's picture is this one; an earlier comparison (and its diff) no longer applies.
+            fs.writeFileSync(path.join(this.actualDir, `${snapshotName}.png`), screenshotBuffer);
+            for (const f of [`${snapshotName}.diff.png`, `${snapshotName}.smart-result.json`, `${snapshotName}.structural-diff.json`]) {
+                const p = path.join(this.diffDir, f);
+                if (fs.existsSync(p)) fs.unlinkSync(p);
+            }
 
             // 2. Perceptual hash baseline
             const perceptualHash = await this.computePerceptualHash(page, hashSize);

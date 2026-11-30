@@ -178,8 +178,9 @@ export class CSPlaceholderResolver {
             throw new Error(`Maximum placeholder resolution depth (${this.options.maxDepth}) exceeded`);
         }
 
-        // Check cache
-        if (this.options.cache && this.resolverCache.has(template)) {
+        // Check cache (a template with a function call, e.g. {{uuid()}}, is filled again every time)
+        const cacheable = this.options.cache && !/\{\{[^}]*\(/.test(template);
+        if (cacheable && this.resolverCache.has(template)) {
             return this.resolverCache.get(template)!;
         }
 
@@ -190,7 +191,8 @@ export class CSPlaceholderResolver {
         resolved = resolved.replace(regex, (match, expression) => {
             try {
                 const result = this.resolveExpression(expression.trim(), depth + 1);
-                return result !== undefined ? String(result) : match;
+                // A list or an object is written as JSON (as a payload needs), not as "a,b" / "[object Object]".
+                return result === undefined ? match : result !== null && typeof result === 'object' ? JSON.stringify(result) : String(result);
             } catch (error) {
                 if (this.options.throwOnUndefined) {
                     throw error;
@@ -201,7 +203,7 @@ export class CSPlaceholderResolver {
         });
 
         // Cache the result
-        if (this.options.cache) {
+        if (cacheable) {
             this.resolverCache.set(template, resolved);
         }
 
@@ -217,6 +219,11 @@ export class CSPlaceholderResolver {
         // Handle function calls
         if (this.options.enableFunctions && expression.includes('(')) {
             return this.resolveFunctionCall(expression, depth);
+        }
+
+        // env.NAME (also from ${config.NAME}), cookie.X, header.X, meta.X: those values, not a path into a variable
+        if (/^(env|cookie|header|meta)\./.test(expression) && !this.context.variables.has(expression.split('.')[0])) {
+            return this.resolveVariable(expression);
         }
 
         // Handle dot notation for nested properties

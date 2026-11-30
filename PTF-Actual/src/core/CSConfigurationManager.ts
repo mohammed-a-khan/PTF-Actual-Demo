@@ -23,16 +23,22 @@ function shouldLog(level: LogLevel): boolean {
 }
 
 /**
- * CS Configuration Manager - 8-Level Hierarchy System
- * Priority Order (Highest to Lowest):
- * 1. Command line arguments (override everything)
- * 2. Environment variables (override config files)
- * 3. config/{project}/environments/{environment}.env (HIGHEST file priority)
- * 4. config/{project}/*.env files (e.g., myproject.env)
- * 5. config/{project}/common/common.env
+ * CS Configuration Manager - 8-level hierarchy.
+ *
+ * Priority (highest first). A level overrides every level below it; the files are loaded from the bottom up, so
+ * the last value written wins:
+ * 1. Command line arguments (--key=value)
+ * 2. Environment variables (every variable of the process)
+ * 3. config/{project}/environments/{environment}.env (the highest file)
+ * 4. config/{project}/*.env (other .env files directly in the project folder, alphabetically)
+ * 5. config/{project}/common/common.env, then the other config/{project}/common/*.env files (alphabetically)
  * 6. config/common/environments/{environment}.env
- * 7. config/common/common.env
- * 8. config/global.env (base defaults)
+ * 7. config/common/common.env, then the other config/common/*.env files (alphabetically)
+ * 8. config/global.env (defaults)
+ *
+ * PROJECT and ENVIRONMENT are then set from the run (--project / --env, else the PROJECT / ENVIRONMENT
+ * variables, else "common" / "dev"). After that, ${...} references are interpolated, and ENCRYPTED: values are
+ * decrypted last.
  */
 export class CSConfigurationManager {
     private static instance: CSConfigurationManager;
@@ -63,6 +69,35 @@ export class CSConfigurationManager {
 
     private initialized = false;
 
+    /** Configurations of other environments of the run's project (see forEnvironment), by project|environment. */
+    private static others = new Map<string, Promise<CSConfigurationManager>>();
+
+    /**
+     * The configuration of another environment of the project (e.g. to compare its data with the run's): the same
+     * files, in the same order, as a run with --env=<environment> loads, decrypted; kept for the run. The run's own
+     * environment is the run's configuration. Environment variables apply to every environment, as in a run.
+     */
+    public static forEnvironment(environment: string, project?: string): Promise<CSConfigurationManager> {
+        const run = CSConfigurationManager.getInstance();
+        const env = environment.trim();
+        if (!/^[A-Za-z0-9][\w.-]{0,63}$/.test(env)) return Promise.reject(new Error(`Not an environment name: "${environment}"`));
+        const proj = project ?? run.get('PROJECT', 'common');
+        if (env === run.get('ENVIRONMENT') && proj === run.get('PROJECT', 'common')) return Promise.resolve(run);
+        const key = `${proj}|${env}`;
+        let p = CSConfigurationManager.others.get(key);
+        if (!p) {
+            const file = path.join(process.cwd(), 'config', proj, 'environments', `${env}.env`);
+            if (!fs.existsSync(file) && !fs.existsSync(path.join(process.cwd(), 'config', 'common', 'environments', `${env}.env`))) {
+                return Promise.reject(new Error(`The project ${proj} has no environment "${env}" (config/${proj}/environments/${env}.env).`));
+            }
+            const m = new CSConfigurationManager();
+            p = m.initialize({ project: proj, env }).then(() => m);
+            CSConfigurationManager.others.set(key, p);
+            p.catch(() => CSConfigurationManager.others.delete(key));
+        }
+        return p;
+    }
+
     public async initialize(args: any = {}): Promise<void> {
         // Skip if already initialized - prevents .env files from overwriting CLI args
         if (this.initialized) {
@@ -76,26 +111,26 @@ export class CSConfigurationManager {
         const project = args.project || process.env.PROJECT || 'common';
         const environment = args.env || args.environment || process.env.ENVIRONMENT || 'dev';
 
-        // 7-LEVEL CONFIGURATION HIERARCHY (loaded in reverse priority order)
+        // The 8 levels (see the class comment), loaded from the lowest priority up: a later value wins.
 
-        // Level 7 (Lowest Priority): Global defaults
+        // Level 8 (lowest): global defaults
         await this.loadConfig('config/global.env', 'Global defaults');
 
-        // Level 6: Common configuration - load all .env files from common folder
+        // Level 7: config/common/common.env, then the other .env files of config/common
         await this.loadConfig('config/common/common.env', 'Common config');
         await this.loadAllEnvFilesFromDirectory('config/common', 'Common configs');
 
-        // Level 5: Common environment specific
+        // Level 6: the environment's common file
         await this.loadConfig(`config/common/environments/${environment}.env`, 'Common environment');
 
-        // Level 4: Project common configuration - load all .env files from project common folder
+        // Level 5: config/{project}/common/common.env, then the other .env files of that folder
         await this.loadConfig(`config/${project}/common/common.env`, 'Project common');
         await this.loadAllEnvFilesFromDirectory(`config/${project}/common`, 'Project common configs');
 
-        // Level 3.5: Load all .env files from project root directory (BEFORE environment-specific)
+        // Level 4: the other .env files directly in config/{project} (before the environment's file)
         await this.loadAllEnvFilesFromDirectory(`config/${project}`, 'Project configs', true);
 
-        // Level 3: Project environment specific (Highest file priority - MUST BE LAST)
+        // Level 3: the project's environment file (the highest file: loaded last)
         await this.loadConfig(`config/${project}/environments/${environment}.env`, 'Project environment');
 
         // Level 2: Environment variables (override all files)
@@ -113,6 +148,12 @@ export class CSConfigurationManager {
 
         // Decrypt encrypted values
         this.decryptValues();
+
+        // Secrets kept in a vault ({kv:VAULT/NAME}, {vault:PATH#FIELD}, {awssm:NAME#FIELD}): read now (see utils/CSSecretVault)
+        await this.resolveVaultReferences();
+
+        // The values of secrets are masked wherever they would be written (logs, reports).
+        this.registerSecretValues();
 
         const loadTime = Date.now() - startTime;
         if (loadTime > 100) {
@@ -188,7 +229,14 @@ export class CSConfigurationManager {
     }
 
     private loadCommandLineArgs(args: any): void {
+        // --ado=false / --no-ado / --ado=true: Azure DevOps reporting on or off for this run only,
+        // whatever ADO_INTEGRATION_ENABLED says in the configuration files.
+        if (args && args.ado !== undefined && args.ado !== '') {
+            const on = /^(true|1|yes|on)$/i.test(String(args.ado));
+            this.config.set('ADO_INTEGRATION_ENABLED', String(on));
+        }
         Object.entries(args).forEach(([key, value]) => {
+            if (key === 'ado') return;
             if (value !== undefined) {
                 // Convert CLI args to uppercase config keys
                 const configKey = key.toUpperCase().replace(/-/g, '_');
@@ -413,7 +461,8 @@ export class CSConfigurationManager {
                 return this.generateValue(parts[1]);
                 
             default:
-                return placeholder;
+                // Not a dynamic value (an XML tag such as <Order>, an Examples column): left exactly as written.
+                return '';
         }
     }
 
@@ -467,16 +516,56 @@ export class CSConfigurationManager {
         return password;
     }
 
+    /** Values that are vault references, replaced by the secret; one that cannot be read keeps its text, with a warning. */
+    private async resolveVaultReferences(): Promise<void> {
+        const refs = [...this.config.entries()].filter(([, v]) => typeof v === 'string' && /\{(kv|vault|awssm):[^{}]+\}/.test(v));
+        if (!refs.length) return;
+        const { SecretVault } = require('../utils/CSSecretVault');
+        const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+        // The vault sign-in may itself be in the configuration (an encrypted AZURE_CLIENT_SECRET, say).
+        for (const k of ['AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_TENANT_ID', 'AZURE_AUTHORITY_HOST', 'AZURE_USE_MANAGED_IDENTITY', 'VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_ROLE_ID', 'VAULT_SECRET_ID', 'VAULT_NAMESPACE', 'AWS_REGION', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']) {
+            const v = this.config.get(k);
+            if (typeof v === 'string' && v && !env[k] && !/\{(kv|vault|awssm):/.test(v)) env[k] = v;
+        }
+        const vault = new SecretVault(env);
+        await Promise.all(refs.map(async ([key, value]) => {
+            try { this.config.set(key, await vault.resolveText(value)); }
+            catch (e) { console.warn(`⚠️ ${key} could not be read from the vault: ${(e as Error).message}`); }
+        }));
+    }
+
+    /**
+     * Register the values of secret settings with the masker: those decrypted from ENCRYPTED:, and those of
+     * settings named like secrets (PASSWORD, TOKEN, API_KEY…; often read from the environment: {env:NAME}).
+     */
+    private registerSecretValues(): void {
+        try {
+            const masker = require('../utils/CSSecretMasker').CSSecretMasker.getInstance(); // eslint-disable-line @typescript-eslint/no-var-requires
+            for (const v of this.decryptedSecrets) masker.registerDecryptedValue(v);
+            this.config.forEach((value, key) => {
+                if (typeof value !== 'string' || value.length < 4 || /^(true|false|yes|no|none|null|undefined)$/i.test(value) || /^\{.*\}$/.test(value) || value.startsWith('ENCRYPTED:')) return;
+                // A setting that is a switch or a name about the secret (…_PASSWORD_FIELD, …_ENABLED, …_KEY_FILE): not a secret value.
+                if (/(_ENABLED|_FIELD|_SELECTOR|_LOCATOR|_FILE|_PATH|_DIR|_URL|_TIMEOUT|_MODE|_TYPE|_NAME|_HEADER)$/i.test(key)) return;
+                if (masker.isSensitiveFieldName(key)) masker.registerDecryptedValue(value);
+            });
+        } catch { /* masking is best effort: it never stops a run */ }
+    }
+    private readonly decryptedSecrets = new Set<string>();
+
     private decryptValues(): void {
         this.config.forEach((value, key) => {
             if (typeof value === 'string' && value.startsWith('ENCRYPTED:')) {
                 const decrypted = this.encryptionUtil.decrypt(value);
                 if (decrypted) {
                     this.config.set(key, decrypted);
+                    this.decryptedSecrets.add(decrypted);
                     // Use console.log instead of CSReporter for performance
                     if (shouldLog('DEBUG')) {
                         console.log(`[DEBUG] Decrypted ${key} successfully`);
                     }
+                } else {
+                    // Kept as written (ENCRYPTED:...); say why, once per setting.
+                    console.warn(`⚠️ ${key} could not be decrypted: ${this.encryptionUtil.decryptProblem(value) ?? 'unknown reason'}.`);
                 }
             }
         });

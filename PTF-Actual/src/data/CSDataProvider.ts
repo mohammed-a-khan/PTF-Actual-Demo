@@ -59,6 +59,8 @@ export interface DataProviderOptions {
     delimiter?: string;        // CSV delimiter
     path?: string;             // JSON path
     xpath?: string;            // XML xpath
+    /** Read the source again instead of using the cached rows (verification after the data changed). */
+    noCache?: boolean;
 }
 
 export class CSDataProvider {
@@ -146,7 +148,7 @@ export class CSDataProvider {
         }
 
         // Check cache
-        if (this.cache.has(cacheKey)) {
+        if (!options.noCache && this.cache.has(cacheKey)) {
             CSReporter.debug(`Loading data from cache: ${options.source}`);
             return this.cache.get(cacheKey)!;
         }
@@ -201,7 +203,7 @@ export class CSDataProvider {
         data = this.processDynamicValues(data);
         
         // Cache the result
-        this.cache.set(cacheKey, data);
+        if (!options.noCache) this.cache.set(cacheKey, data);
         
         CSReporter.info(`Loaded ${data.length} rows from ${options.source}`);
         return data;
@@ -393,6 +395,53 @@ export class CSDataProvider {
         return result;
     }
 
+    /**
+     * Elements of an xml2js document selected by a simple XPath: /a/b/c (from the document element),
+     * //name (anywhere), a/b, * for any element name. Predicates and attributes axes are not supported.
+     */
+    private selectXmlElements(doc: any, xpath: string): DataRow[] {
+        const expr = xpath.trim();
+        if (/[\[\]@()=]/.test(expr)) {
+            throw new Error(`XPath "${xpath}": only element paths are supported (/orders/order, //order)`);
+        }
+        const childrenNamed = (node: any, name: string): any[] => {
+            if (!node || typeof node !== 'object') return [];
+            const out: any[] = [];
+            for (const [key, value] of Object.entries(node)) {
+                if (key === '$' || key === '_') continue;
+                if (name !== '*' && key !== name) continue;
+                for (const v of Array.isArray(value) ? value : [value]) out.push(v);
+            }
+            return out;
+        };
+        const descendantsNamed = (node: any, name: string): any[] => {
+            const out: any[] = [];
+            const walk = (n: any) => {
+                if (!n || typeof n !== 'object') return;
+                for (const [key, value] of Object.entries(n)) {
+                    if (key === '$' || key === '_') continue;
+                    for (const v of Array.isArray(value) ? value : [value]) {
+                        if (name === '*' || key === name) out.push(v);
+                        walk(v);
+                    }
+                }
+            };
+            walk(node);
+            return out;
+        };
+        // The document as a node whose child is the document element.
+        let current: any[] = [doc];
+        const tokens = expr.replace(/^\.\//, '').split(/(\/\/|\/)/).filter((t) => t !== '');
+        let deep = false;
+        for (const token of tokens) {
+            if (token === '//') { deep = true; continue; }
+            if (token === '/') continue;
+            current = current.flatMap((n) => (deep ? descendantsNamed(n, token) : childrenNamed(n, token)));
+            deep = false;
+        }
+        return current.map((n) => (n && typeof n === 'object' ? n : { value: n }));
+    }
+
     private async loadXMLData(options: DataProviderOptions): Promise<DataRow[]> {
         const filePath = this.resolveFilePath(options.source);
 
@@ -407,15 +456,20 @@ export class CSDataProvider {
         // Handle different XML structures
         let data: DataRow[] = [];
 
-        // Look for common root elements (case-insensitive)
+        // The document element (xml2js returns { <rootName>: {...} }): <root>, <data>, <testdata> or any other name.
+        const keys = Object.keys(result || {});
+        const documentElement = keys.length === 1 && result[keys[0]] && typeof result[keys[0]] === 'object' ? result[keys[0]] : result;
         const root = (result as any).root ||
                      (result as any).data ||
                      (result as any).testdata ||
                      (result as any).testData ||
-                     result;
+                     documentElement;
 
         // Find the array of items
-        if (root.row) {
+        if (options.xpath) {
+            // Simple XPath: /orders/order, //order, orders/order (element names; * for any element)
+            data = this.selectXmlElements(result, options.xpath);
+        } else if (root.row) {
             data = Array.isArray(root.row) ? root.row : [root.row];
         } else if (root.item) {
             data = Array.isArray(root.item) ? root.item : [root.item];

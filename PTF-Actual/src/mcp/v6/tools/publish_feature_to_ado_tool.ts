@@ -13,6 +13,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
+import { parseTestCaseStepsXml } from './_helpers/tc_steps_parser';
+import { ExamplesSpec, loadExampleRows, parseExamplesLine, tableRows } from './_helpers/examples_rows';
 import { z } from 'zod';
 import { registerPrimitive } from '../runtime/Primitive';
 import {
@@ -144,17 +147,14 @@ interface GherkinStep {
     line: number;
 }
 
-interface GherkinExamplesJson {
-    source: string;
-    filter?: string;
-}
+type GherkinExamplesJson = ExamplesSpec;
 
 interface ParsedScenario {
     name: string;
     tags: string[];
     isOutline: boolean;
     steps: GherkinStep[];
-    examples?: { json?: GherkinExamplesJson };
+    examples?: { json?: GherkinExamplesJson; table?: string[] };
     line: number;
 }
 
@@ -217,13 +217,18 @@ function parseFeature(content: string, sourcePath?: string): ParsedFeature {
             pendingTags = [];
             continue;
         }
-        const exMatch = /^Examples\s*:\s*(.+)$/.exec(trimmed);
+        const exMatch = /^(?:Examples|Scenarios)\s*:\s*(.*)$/.exec(trimmed);
         if (exMatch && current) {
-            const rest = exMatch[1];
-            const jsonSourceMatch = /"source"\s*:\s*"([^"]+)"/.exec(rest);
-            const filterMatch = /"filter"\s*:\s*"([^"]+)"/.exec(rest);
-            if (jsonSourceMatch) {
-                current.examples = { json: { source: jsonSourceMatch[1], filter: filterMatch?.[1] } };
+            // A JSON Examples line (source, path, filter as the framework reads them), or a classic table below it.
+            const json = parseExamplesLine(exMatch[1]);
+            if (json) current.examples = { json };
+            else {
+                const table: string[] = [];
+                while (i + 1 < lines.length && (lines[i + 1].trim().startsWith('|') || lines[i + 1].trim().startsWith('#') || !lines[i + 1].trim())) {
+                    i++;
+                    if (lines[i].trim().startsWith('|')) table.push(lines[i]);
+                }
+                if (table.length) current.examples = { table: [...(current.examples?.table ?? []), ...(current.examples?.table?.length ? table.slice(1) : table)] };
             }
             continue;
         }
@@ -250,53 +255,18 @@ function parseFeature(content: string, sourcePath?: string): ParsedFeature {
 // in step text expand to concrete values (never leave __AUTO_ID:LAST__ literals).
 // =============================================================================
 
-// Session-stable seeds for __AUTO_NUMBER__ / __AUTO_ID:PREFIX__. Consumers'
-// DataResolver keeps a per-process counter; a publish invocation is
-// short-lived so we just generate fresh values per row read.
-let AUTO_NUMBER_SEED = Date.now() % 100000;
-function nextAutoNumber(): string {
-    AUTO_NUMBER_SEED = (AUTO_NUMBER_SEED + 1) % 100000;
-    return String(10000 + AUTO_NUMBER_SEED);
-}
-
-function generateId(prefix: string, length: number): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    let out = '';
-    for (let i = 0; i < length; i++) out += chars[Math.floor(Math.random() * chars.length)];
-    return `${prefix}${out}`;
-}
-
-function todayInAmericasTz(): string {
-    // Best-effort — publish output is documentary; exact TZ isn't security-critical here.
-    const d = new Date();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${mm}/${dd}/${d.getFullYear()}`;
-}
-
-function addBusinessDays(baseIso: string, days: number): string {
-    const d = new Date(baseIso);
-    let added = 0;
-    while (added < days) {
-        d.setDate(d.getDate() + 1);
-        const day = d.getDay();
-        if (day !== 0 && day !== 6) added++;
-    }
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${mm}/${dd}/${d.getFullYear()}`;
-}
-
+/**
+ * A data value as a manual tester reads it. Values the framework generates at run time are described in
+ * words (not a random value that changes on every publish, which made every re-publish an update).
+ */
 function resolveValue(value: string): string {
-    if (value === '__AUTO_NUMBER__') return nextAutoNumber();
+    if (value === '__AUTO_NUMBER__') return '(a generated unique number)';
     const idMatch = /^__AUTO_ID:([A-Za-z0-9_-]+)__$/.exec(value);
-    if (idMatch) return generateId(idMatch[1], 6);
-    if (value === 'TODAY') return todayInAmericasTz();
+    if (idMatch) return `(a generated ${idMatch[1]} id)`;
+    if (/^__AUTO_ID:LAST__$/.test(value)) return '(the id generated earlier)';
+    if (value === 'TODAY') return "(today's date)";
     const todayPlus = /^TODAY\s*([+-])\s*(\d+)\s*B$/.exec(value);
-    if (todayPlus) {
-        const sign = todayPlus[1] === '-' ? -1 : 1;
-        return addBusinessDays(new Date().toISOString(), sign * Number(todayPlus[2]));
-    }
+    if (todayPlus) return `(${todayPlus[2]} business day${todayPlus[2] === '1' ? '' : 's'} ${todayPlus[1] === '-' ? 'before' : 'after'} today)`;
     return value;
 }
 
@@ -306,44 +276,24 @@ function resolveRow(row: Record<string, string>): Record<string, string> {
     return out;
 }
 
-function loadFirstDataRow(workspaceRoot: string, examples: GherkinExamplesJson | undefined): Record<string, string> | undefined {
-    if (!examples) return undefined;
-    const abs = path.isAbsolute(examples.source) ? examples.source : path.resolve(workspaceRoot, examples.source);
-    if (!fs.existsSync(abs)) return undefined;
-    try {
-        const rows = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Array<Record<string, string>>;
-        let matched = rows;
-        if (examples.filter) {
-            const [k, v] = examples.filter.split('=');
-            matched = rows.filter((r) => String(r[k]) === v);
-        }
-        if (matched.length === 0) return undefined;
-        return resolveRow(matched[0]);
-    } catch {
-        return undefined;
-    }
+function examplesRows(workspaceRoot: string, examples: ParsedScenario['examples']): Array<Record<string, string>> {
+    if (examples?.table?.length) return tableRows(examples.table);
+    return loadExampleRows(workspaceRoot, examples?.json).rows;
+}
+
+/** The first row (post-filter) for the steps: generated values described in words, so a re-publish changes nothing. */
+function loadFirstDataRow(workspaceRoot: string, examples: ParsedScenario['examples']): Record<string, string> | undefined {
+    const rows = examplesRows(workspaceRoot, examples);
+    return rows.length ? resolveRow(rows[0]) : undefined;
 }
 
 /**
- * Load ALL rows (post-filter) for the Test Data table rendering. Rows are
+ * Load ALL rows (post-filter, the framework's filter) for the Test Data table rendering. Rows are
  * NOT resolved via resolveRow — placeholders like __AUTO_ID:PREFIX__ would
  * change per-invocation, ruining stable diffs on re-publish.
  */
-function loadAllDataRows(workspaceRoot: string, examples: GherkinExamplesJson | undefined): Array<Record<string, string>> {
-    if (!examples) return [];
-    const abs = path.isAbsolute(examples.source) ? examples.source : path.resolve(workspaceRoot, examples.source);
-    if (!fs.existsSync(abs)) return [];
-    try {
-        const rows = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Array<Record<string, string>>;
-        let matched = rows;
-        if (examples.filter) {
-            const [k, v] = examples.filter.split('=');
-            matched = rows.filter((r) => String(r[k]) === v);
-        }
-        return matched;
-    } catch {
-        return [];
-    }
+function loadAllDataRows(workspaceRoot: string, examples: ParsedScenario['examples']): Array<Record<string, string>> {
+    return examplesRows(workspaceRoot, examples);
 }
 
 // =============================================================================
@@ -378,13 +328,19 @@ function capitalize(s: string): string {
  *
  * Also strips the leading `@` since ADO tags don't carry the Gherkin prefix.
  */
+/** @TestPlanId / @TestSuiteId / @TestCaseId, @RunId, @LinkedStory / @LinkedRequirement, @TC:n (any case). */
+export function isBookkeepingTag(tag: string): boolean {
+    return /^@?(test(plan|suite|case)id|runid|linkedstory|linkedrequirement|tc)\s*[:=]/i.test(tag.trim()) || /^@?test(plan|suite|case)id\b/i.test(tag.trim());
+}
+
 function filterAdoTags(scenarioTags: string[]): string[] {
     const out: string[] = [];
     for (const raw of scenarioTags) {
         const t = raw.replace(/^@/, '').trim();
         if (!t) continue;
-        // Case-insensitive prefix skip — matches both @TestCaseId:X and @testcaseid:x
-        if (/^test(plan|suite|case)id\b/i.test(t)) continue;
+        // Bookkeeping tags the publish / run / link tools write back (ids, run history, links): not coverage tags.
+        // Kept out so a re-publish after write-back (or after a run adds @RunId) changes nothing in ADO.
+        if (isBookkeepingTag(t)) continue;
         out.push(t);
     }
     return out;
@@ -768,7 +724,7 @@ function buildRichDescription(feature: ParsedFeature, scenario: ParsedScenario, 
     const role = row && String(row['role'] || row['userRole'] || row['user_role'] || '') || '';
     const scenarioIntent = deriveScenarioIntent(scenario.name, coverageKinds);
     const featureDescClean = collapseWhitespace(feature.description);
-    const tags = dedupe([...feature.tags, ...scenario.tags]);
+    const tags = dedupe([...feature.tags, ...scenario.tags]).filter((t) => !isBookkeepingTag(t));
 
     const parts: string[] = [];
     parts.push('<h2>Test Objective</h2>');
@@ -942,7 +898,7 @@ interface ComposedTestCase {
 function composeTestCase(feature: ParsedFeature, scenario: ParsedScenario, row: Record<string, string> | undefined, ctx: ComposeCtx, allRows: Array<Record<string, string>> = []): ComposedTestCase {
     const rawTitle = scenario.name || 'Untitled scenario';
     const title = interpolate(rawTitle, row);
-    const tags = dedupe([...feature.tags, ...scenario.tags]);
+    const tags = dedupe([...feature.tags, ...scenario.tags]).filter((t) => !isBookkeepingTag(t));
     const priority = derivePriority(scenario.tags);
     const areaPath = deriveAreaPath(feature.tags) || ctx.defaults.areaPath;
     const description = buildRichDescription(feature, scenario, row, ctx, priority, allRows);
@@ -969,7 +925,9 @@ function composeTestCase(feature: ParsedFeature, scenario: ParsedScenario, row: 
         automationName: title,
         automationStorage: basename,
         automationType: 'Playwright',
-        automationId: scenarioId ? `@TC:${scenarioId}` : (scenario.tags[0] ? scenario.tags[0].replace(/^@/, '') : undefined),
+        // The legacy @TC:n id when the scenario has one; else a GUID stable for the feature file and scenario name
+        // (the first tag is not unique, and ADO's AutomatedTestId is a GUID).
+        automationId: scenarioId ? `@TC:${scenarioId}` : stableAutomationId(ctx.featurePath, scenario.name, ctx.workspaceRoot),
         scenario,
     };
 }
@@ -1035,14 +993,44 @@ async function listTestCaseIdsInSuite(cfg: AdoCreds, planId: number, suiteId: nu
     }
 }
 
-async function findExistingByTitle(cfg: AdoCreds, title: string): Promise<ExistingTc | null> {
+/**
+ * A GUID from the feature file (its repository path) and the scenario name: nameGuid(path + NUL + name), the same
+ * AutomatedTestId CS Test Studio gives the scenario, so publishing from either finds the same test case.
+ */
+export function stableAutomationId(featurePath: string, scenarioName: string, workspaceRoot?: string): string {
+    let rel = featurePath.replace(/\\/g, '/');
+    if (workspaceRoot && path.isAbsolute(featurePath)) rel = path.relative(workspaceRoot, featurePath).replace(/\\/g, '/');
+    rel = rel.replace(/^\.\//, '');
+    const h = createHash('sha1').update(`${rel}\u0000${scenarioName.trim()}`).digest('hex');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** The test case this scenario was published as before: by its automation id (a rename of the title keeps it). */
+async function findExistingByAutomationId(cfg: AdoCreds, automationId: string | undefined): Promise<ExistingTc | null> {
+    if (!automationId) return null;
+    try {
+        const wiql = `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.WorkItemType] = 'Test Case' AND [Microsoft.VSTS.TCM.AutomatedTestId] = '${automationId.replace(/'/g, "''")}' AND [System.State] <> 'Closed'`;
+        const r = await adoRequest(cfg, 'POST', `_apis/wit/wiql?api-version=7.0`, { query: wiql }, 'application/json') as { workItems?: Array<{ id: number }> };
+        const id = (r.workItems || [])[0]?.id;
+        return id ? readWorkItemFull(cfg, id) : null;
+    } catch {
+        return null;
+    }
+}
+
+async function findExistingByTitle(cfg: AdoCreds, title: string, automationName?: string): Promise<ExistingTc | null> {
     // Try WIQL — permissive fuzzy match on exact title.
     try {
         const wiql = `SELECT [System.Id],[System.Title] FROM WorkItems WHERE [System.WorkItemType] = 'Test Case' AND [System.Title] = '${title.replace(/'/g, "''")}'`;
         const wiqlR = await adoRequest(cfg, 'POST', `_apis/wit/wiql?api-version=7.0`, { query: wiql }, 'application/json') as { workItems?: Array<{ id: number }> };
         const ids = (wiqlR.workItems || []).map((w) => w.id).slice(0, 5);
-        if (ids.length === 0) return null;
-        return readWorkItemFull(cfg, ids[0]);
+        for (const id of ids) {
+            const wi = await readWorkItemFull(cfg, id);
+            // Only a case this scenario automated (same automated test name): a same-titled case of another
+            // plan or team is never taken over.
+            if (wi && (!automationName || String(wi.fields['Microsoft.VSTS.TCM.AutomatedTestName'] || '') === automationName)) return wi;
+        }
+        return null;
     } catch {
         return null;
     }
@@ -1058,26 +1046,43 @@ async function readWorkItemFull(cfg: AdoCreds, id: number): Promise<ExistingTc |
     }
 }
 
-async function findExistingBySuiteAndTitle(cfg: AdoCreds, planId: number, suiteId: number, title: string): Promise<ExistingTc | null> {
+async function findExistingBySuiteAndTitle(cfg: AdoCreds, planId: number, suiteId: number, title: string, automationName?: string): Promise<ExistingTc | null> {
     const ids = await listTestCaseIdsInSuite(cfg, planId, suiteId);
-    for (const id of ids) {
-        const wi = await readWorkItemFull(cfg, id);
-        if (wi && wi.title === title) return wi;
+    // Titles of the suite's cases in batches of 200 (one request each, not one per case).
+    for (let i = 0; i < ids.length; i += 200) {
+        try {
+            const r = await adoRequest(cfg, 'GET', `_apis/wit/workitems?ids=${ids.slice(i, i + 200).join(',')}&fields=System.Title&api-version=7.0`) as { value?: Array<{ id: number; fields?: Record<string, unknown> }> };
+            const hit = (r.value || []).find((w) => String(w.fields?.['System.Title'] || '') === title);
+            if (hit) return readWorkItemFull(cfg, hit.id);
+        } catch { /* fall back below */ }
     }
-    return findExistingByTitle(cfg, title);
+    return findExistingByTitle(cfg, title, automationName);
 }
 
 // =============================================================================
 // Diff — decides whether to PATCH (updated) or skip (unchanged).
 // =============================================================================
 
+/** Rich text as plain words (tags, entities and whitespace ADO changes on save do not count). */
+export function normHtml(v: unknown): string {
+    return String(v ?? '')
+        .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|h\d)>/gi, '\n').replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;|&#160;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ').trim();
+}
+/** The steps of a Steps XML as text: action and expected result of each, in order. */
+export function stepsKey(xml: string): string {
+    return parseTestCaseStepsXml(xml).map((s) => `${normHtml(s.action)}\u0000${normHtml(s.expected)}`).join('\u0001');
+}
+
 function diffFields(existing: ExistingTc, composed: ComposedTestCase): string[] {
     const changes: string[] = [];
     const f = existing.fields;
     if (String(f['System.Title'] || '') !== composed.title) changes.push('title');
-    if (String(f['System.Description'] || '') !== composed.description) changes.push('description');
-    if (String(f['Microsoft.VSTS.TCM.SystemInfo'] || '') !== composed.preconditions) changes.push('preconditions');
-    if (String(f['Microsoft.VSTS.TCM.Steps'] || '') !== buildStepsXml(composed.steps)) changes.push('steps');
+    // ADO re-serialises rich text and the steps XML: compare what they say, not their markup.
+    if (normHtml(f['System.Description']) !== normHtml(composed.description)) changes.push('description');
+    if (normHtml(f['Microsoft.VSTS.TCM.SystemInfo']) !== normHtml(composed.preconditions)) changes.push('preconditions');
+    if (stepsKey(String(f['Microsoft.VSTS.TCM.Steps'] || '')) !== stepsKey(buildStepsXml(composed.steps))) changes.push('steps');
     const curPri = Number(f['Microsoft.VSTS.Common.Priority'] || 2);
     if (curPri !== composed.priority) changes.push('priority');
     const curTags = String(f['System.Tags'] || '').split(';').map((t) => t.trim()).filter(Boolean).sort().join(',');
@@ -1193,7 +1198,9 @@ const InputSchema = z.object({
 }).refine((v) => v.planId !== undefined || v.planName !== undefined, { message: 'planId or planName required' });
 type Input = z.infer<typeof InputSchema>;
 
-const CreatedRowSchema = z.object({ id: z.number(), title: z.string(), tags: z.array(z.string()), url: z.string().optional(), scenarioLine: z.number().optional() });
+const CreatedRowSchema = z.object({ id: z.number(), title: z.string(), tags: z.array(z.string()), url: z.string().optional(), scenarioLine: z.number().optional(),
+    /** Dry run: what the test case would hold (its steps, automation id and how many data rows the description lists). */
+    preview: z.object({ steps: z.array(z.object({ action: z.string(), expectedResult: z.string() })), automationId: z.string().optional(), dataRows: z.number() }).optional() });
 const UpdatedRowSchema = z.object({ id: z.number(), title: z.string(), tags: z.array(z.string()), driftFields: z.array(z.string()), url: z.string().optional(), scenarioLine: z.number().optional() });
 const UnchangedRowSchema = z.object({ id: z.number(), title: z.string(), scenarioLine: z.number().optional() });
 const NamedRowSchema = z.object({ title: z.string(), reason: z.string() });
@@ -1312,8 +1319,8 @@ async function publishOneFile(args: {
     // Compose payloads with resolved data rows. Test Data table renders from
     // ALL matched rows (unresolved — placeholders stay literal for stable diffs).
     const composed = filteredScenarios.map((s) => {
-        const row = loadFirstDataRow(workspaceRoot, s.examples?.json);
-        const allRows = loadAllDataRows(workspaceRoot, s.examples?.json);
+        const row = loadFirstDataRow(workspaceRoot, s.examples);
+        const allRows = loadAllDataRows(workspaceRoot, s.examples);
         return composeTestCase(feature, s, row, ctx, allRows);
     });
 
@@ -1323,7 +1330,8 @@ async function publishOneFile(args: {
         perFile.suiteIdUsed = input.suiteId;
         perFile.suiteCreated = !input.suiteId;
         for (const c of composed) {
-            perFile.created.push({ id: -1, title: c.title, tags: c.tags, scenarioLine: c.scenario.line });
+            perFile.created.push({ id: -1, title: c.title, tags: filterAdoTags(c.tags), scenarioLine: c.scenario.line,
+                preview: { steps: c.steps, automationId: c.automationId, dataRows: loadAllDataRows(workspaceRoot, c.scenario.examples).length } });
         }
         // Attach suite-name-preview to note via warnings row (concise).
         warnings.push(`[dry-run] Would use suite: "${suiteName}"${input.suiteId ? ` (id ${input.suiteId})` : ' (auto-create under plan root)'}.`);
@@ -1395,9 +1403,9 @@ async function publishOneFile(args: {
                 continue;
             }
             // Fall through: no pinned IDs → title-match idempotency.
-            const existing = suiteIdUsed
-                ? await findExistingBySuiteAndTitle(cfg, planId, suiteIdUsed, c.title)
-                : await findExistingByTitle(cfg, c.title);
+            const existing = (await findExistingByAutomationId(cfg, c.automationId)) ?? (suiteIdUsed
+                ? await findExistingBySuiteAndTitle(cfg, planId, suiteIdUsed, c.title, c.automationName)
+                : await findExistingByTitle(cfg, c.title, c.automationName));
             if (existing) {
                 const drift = diffFields(existing, c);
                 if (drift.length === 0) {

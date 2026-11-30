@@ -176,7 +176,7 @@ registerPrimitive({
                 const filename = path.basename(resolved);
                 const created = await client.post<{ id?: string; url?: string }>(
                     `_apis/wit/attachments?fileName=${encodeURIComponent(filename)}&api-version=7.0`,
-                    buf.toString('binary'),
+                    buf,
                     { headers: { 'Content-Type': 'application/octet-stream' } },
                 );
                 if (created.id && created.url) {
@@ -218,7 +218,8 @@ registerPrimitive({
             patch.push({
                 op: 'add',
                 path: '/relations/-',
-                value: { rel: 'Microsoft.VSTS.Common.TestedBy-Reverse', url: `${cfg.orgUrl.replace(/\/$/, '')}/_apis/wit/workitems/${input.linkToTestCaseId}` },
+                // On the bug: it is "Tested By" the test case (Forward); Reverse would make the bug "Test" it.
+                value: { rel: 'Microsoft.VSTS.Common.TestedBy-Forward', url: `${cfg.orgUrl.replace(/\/$/, '')}/_apis/wit/workitems/${input.linkToTestCaseId}` },
             });
         }
         for (const rel of attachmentRelations) patch.push(rel);

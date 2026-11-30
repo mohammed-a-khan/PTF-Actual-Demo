@@ -4,6 +4,7 @@ import { CSApiContextManager } from '../../api/context/CSApiContextManager';
 import { CSApiChainContext, CSChainStep } from '../../api/context/CSApiChainContext';
 import { CSJSONPathValidator } from '../../api/validators/CSJSONPathValidator';
 import { CSXMLValidator } from '../../api/validators/CSXMLValidator';
+import { CSJsonPath } from '../../api/utils/CSJsonPath';
 import { CSReporter } from '../../reporter/CSReporter';
 import { CSResponse } from '../../api/types/CSApiTypes';
 
@@ -365,38 +366,10 @@ export class CSAPIChainingSteps {
 
     // Helper methods
     private async extractJSONPath(response: CSResponse, jsonPath: string): Promise<any> {
-        const validation = await this.jsonPathValidator.validate(response, {
-            path: jsonPath,
-            exists: true
-        });
-
-        if (!validation.valid) {
-            throw new Error(`JSONPath '${jsonPath}' not found`);
-        }
-
-        // Simple JSONPath extraction (for complex paths, use proper JSONPath library)
-        const path = jsonPath.replace('$.', '').replace('$', '');
-        const parts = path.split('.');
-        let value = response.body;
-
-        for (const part of parts) {
-            if (value === null || value === undefined) {
-                return undefined;
-            }
-
-            // Handle array index
-            const arrayMatch = part.match(/^(\w+)\[(\d+)\]$/);
-            if (arrayMatch) {
-                value = value[arrayMatch[1]];
-                if (Array.isArray(value)) {
-                    value = value[parseInt(arrayMatch[2])];
-                }
-            } else {
-                value = value[part];
-            }
-        }
-
-        return value;
+        const data = typeof response.body === 'string' ? (() => { try { return JSON.parse(response.body as string); } catch { return response.body; } })() : response.body;
+        const r = CSJsonPath.query(data, jsonPath);
+        if (!r.values.length) throw new Error(`JSONPath '${jsonPath}' not found`);
+        return r.multi ? (r.values.length === 1 ? r.values[0] : r.values) : r.values[0];
     }
 
     private findHeader(headers: any, headerName: string): string | undefined {

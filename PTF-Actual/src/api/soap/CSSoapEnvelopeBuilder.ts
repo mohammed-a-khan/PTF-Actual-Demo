@@ -25,6 +25,8 @@ export interface SoapHeader {
 
 export interface SoapBodyContent {
     operation: string;
+    /** The body's XML as written (instead of operation + parameters). */
+    raw?: string;
     parameters?: Record<string, any>;
     namespace?: string;
     attributes?: Record<string, string>;
@@ -220,6 +222,7 @@ export class CSSoapEnvelopeBuilder {
      * Build SOAP body
      */
     private buildBody(bodyContent: SoapBodyContent): string {
+        if (bodyContent.raw !== undefined) return `    ${bodyContent.raw.trim()}\n`;
         let bodyXml = '    ';
 
         // Start operation element

@@ -192,35 +192,72 @@ export class CSSoapSecurityHandler {
         CSReporter.debug('Using provided SAML Assertion');
         return config.samlAssertion;
     }
-
     /**
-     * Create signature reference (placeholder - full implementation would require crypto library)
+     * Sign a SOAP envelope (WS-Security X.509 signature, as SoapUI / ReadyAPI and WCF services expect): a
+     * BinarySecurityToken with the certificate and a Timestamp in the wsse:Security header (added when missing), the
+     * Body and the Timestamp referenced by wsu:Id, exclusive C14N, SHA-256 digests, RSA-SHA256 signature (or the
+     * algorithm asked), KeyInfo a SecurityTokenReference to the token. privateKey / certificate: PEM.
      */
-    public createSignatureReference(config: WsSecurityConfig): string {
-        CSReporter.warn('Digital signatures require additional crypto libraries for full implementation');
-
-        let signature = '<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">\n';
-        signature += '  <ds:SignedInfo>\n';
-        signature += '    <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>\n';
-        signature += '    <ds:SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"/>\n';
-        signature += '    <ds:Reference URI="#Body">\n';
-        signature += '      <ds:Transforms>\n';
-        signature += '        <ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>\n';
-        signature += '      </ds:Transforms>\n';
-        signature += '      <ds:DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>\n';
-        signature += '      <ds:DigestValue></ds:DigestValue>\n';
-        signature += '    </ds:Reference>\n';
-        signature += '  </ds:SignedInfo>\n';
-        signature += '  <ds:SignatureValue></ds:SignatureValue>\n';
-        signature += '  <ds:KeyInfo>\n';
-        signature += '    <wsse:SecurityTokenReference>\n';
-        signature += '      <wsse:Reference URI="#X509Token"/>\n';
-        signature += '    </wsse:SecurityTokenReference>\n';
-        signature += '  </ds:KeyInfo>\n';
-        signature += '</ds:Signature>';
-
-        return signature;
+    public signEnvelope(envelope: string, o: { privateKey: string; certificate: string; passphrase?: string; algorithm?: 'rsa-sha256' | 'rsa-sha1' | 'rsa-sha512'; ttl?: number }): string {
+        const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
+        const { SignedXml } = require('xml-crypto');
+        const SOAP11 = 'http://schemas.xmlsoap.org/soap/envelope/', SOAP12 = 'http://www.w3.org/2003/05/soap-envelope';
+        const doc = new DOMParser().parseFromString(envelope, 'text/xml');
+        const env = doc.documentElement;
+        const soapNs = env && (env.namespaceURI === SOAP11 || env.namespaceURI === SOAP12) ? env.namespaceURI : null;
+        if (!soapNs) throw new Error('Not a SOAP envelope: it cannot be signed.');
+        const prefix = env.prefix ? `${env.prefix}:` : '';
+        const child = (parent: any, ns: string, local: string) => { for (let n = parent.firstChild; n; n = n.nextSibling) if (n.nodeType === 1 && n.namespaceURI === ns && n.localName === local) return n; return null; };
+        const body = child(env, soapNs, 'Body');
+        if (!body) throw new Error('The SOAP envelope has no Body to sign.');
+        let header = child(env, soapNs, 'Header');
+        if (!header) { header = doc.createElementNS(soapNs, `${prefix}Header`); env.insertBefore(header, body); }
+        let security = child(header, this.WSSE_NAMESPACE, 'Security');
+        if (!security) {
+            security = doc.createElementNS(this.WSSE_NAMESPACE, 'wsse:Security');
+            security.setAttribute('xmlns:wsse', this.WSSE_NAMESPACE);
+            security.setAttribute('xmlns:wsu', this.WSU_NAMESPACE);
+            security.setAttributeNS(soapNs, `${prefix}mustUnderstand`, soapNs === SOAP11 ? '1' : 'true');
+            header.appendChild(security);
+        }
+        const uid = () => crypto.randomBytes(8).toString('hex');
+        let timestamp = child(security, this.WSU_NAMESPACE, 'Timestamp');
+        if (!timestamp) {
+            const now = new Date();
+            timestamp = doc.createElementNS(this.WSU_NAMESPACE, 'wsu:Timestamp');
+            const created = doc.createElementNS(this.WSU_NAMESPACE, 'wsu:Created'); created.appendChild(doc.createTextNode(now.toISOString()));
+            const expires = doc.createElementNS(this.WSU_NAMESPACE, 'wsu:Expires'); expires.appendChild(doc.createTextNode(new Date(now.getTime() + (o.ttl ?? 300) * 1000).toISOString()));
+            timestamp.appendChild(created); timestamp.appendChild(expires);
+            security.insertBefore(timestamp, security.firstChild);
+        }
+        if (!timestamp.getAttributeNS(this.WSU_NAMESPACE, 'Id')) timestamp.setAttributeNS(this.WSU_NAMESPACE, 'wsu:Id', `TS-${uid()}`);
+        const tokenId = `X509-${uid()}`;
+        const token = doc.createElementNS(this.WSSE_NAMESPACE, 'wsse:BinarySecurityToken');
+        token.setAttribute('EncodingType', this.WSSE_BASE64_BINARY);
+        token.setAttribute('ValueType', this.X509_TOKEN_TYPE);
+        token.setAttributeNS(this.WSU_NAMESPACE, 'wsu:Id', tokenId);
+        token.appendChild(doc.createTextNode(new crypto.X509Certificate(o.certificate).raw.toString('base64')));
+        security.appendChild(token);
+        if (!body.getAttributeNS(this.WSU_NAMESPACE, 'Id')) {
+            body.setAttribute('xmlns:wsu', this.WSU_NAMESPACE);
+            body.setAttributeNS(this.WSU_NAMESPACE, 'wsu:Id', `Body-${uid()}`);
+        }
+        const xml = new XMLSerializer().serializeToString(doc);
+        const alg = o.algorithm ?? 'rsa-sha256';
+        const SIG: Record<string, string> = { 'rsa-sha256': 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256', 'rsa-sha1': 'http://www.w3.org/2000/09/xmldsig#rsa-sha1', 'rsa-sha512': 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512' };
+        const DIGEST: Record<string, string> = { 'rsa-sha256': 'http://www.w3.org/2001/04/xmlenc#sha256', 'rsa-sha1': 'http://www.w3.org/2000/09/xmldsig#sha1', 'rsa-sha512': 'http://www.w3.org/2001/04/xmlenc#sha512' };
+        const EXC = 'http://www.w3.org/2001/10/xml-exc-c14n#';
+        const key = o.passphrase ? crypto.createPrivateKey({ key: o.privateKey, passphrase: o.passphrase }).export({ type: 'pkcs8', format: 'pem' }) : o.privateKey;
+        const sig = new SignedXml({ privateKey: key, signatureAlgorithm: SIG[alg], canonicalizationAlgorithm: EXC, idMode: 'wssecurity' });
+        for (const local of ['Body', 'Timestamp']) {
+            sig.addReference({ xpath: `//*[local-name(.)='${local}' and (namespace-uri(.)='${local === 'Body' ? soapNs : this.WSU_NAMESPACE}')]`, transforms: [EXC], digestAlgorithm: DIGEST[alg] });
+        }
+        sig.getKeyInfoContent = () => `<wsse:SecurityTokenReference xmlns:wsse="${this.WSSE_NAMESPACE}"><wsse:Reference URI="#${tokenId}" ValueType="${this.X509_TOKEN_TYPE}"/></wsse:SecurityTokenReference>`;
+        sig.computeSignature(xml, { prefix: 'ds', location: { reference: `//*[local-name(.)='Security' and namespace-uri(.)='${this.WSSE_NAMESPACE}']`, action: 'append' } });
+        CSReporter.debug(`Signed the SOAP envelope (WS-Security X.509, ${alg})`);
+        return sig.getSignedXml();
     }
+
 
     /**
      * Verify password digest

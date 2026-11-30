@@ -230,6 +230,9 @@ function guessStrategy(value: string): LocatorStrategy {
     if (/^xpath[:=]/i.test(value) || stripped.startsWith('//') || stripped.startsWith('(/')) return 'xpath';
     if (/^text[:=]/i.test(value)) return 'text';
     if (/^role[:=]/i.test(value)) return 'role';
+    // testId: and placeholder: are alternativeLocators prefixes CSWebElement resolves (getByTestId / getByPlaceholder).
+    if (/^testId[:=]/i.test(value)) return 'testId';
+    if (/^placeholder[:=]/i.test(value)) return 'placeholder';
     if (value.startsWith('[data-testid') || /^data-testid[:=]/i.test(value)) return 'testId';
     if (stripped.startsWith('/') && !stripped.startsWith('//')) return 'xpath'; // absolute xpath
     return 'css';

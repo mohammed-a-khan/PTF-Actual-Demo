@@ -6,6 +6,7 @@
  * 
  */
 
+import { CSJsonPath } from '../../api/utils/CSJsonPath';
 import { CSBDDStepDef } from '../../bdd/CSStepRegistry';
 import { CSApiContextManager } from '../../api/context/CSApiContextManager';
 import { CSPatternValidator } from '../../api/validators/CSPatternValidator';
@@ -359,6 +360,11 @@ export class CSAPIAdvancedValidationSteps {
      * Supports array indexing: field[0].nested
      */
     private extractValue(data: any, path: string): any {
+        // A JSON path ($.a.b, filters, [*]): the shared JSON path engine; one match is that value.
+        if (path.trim().startsWith('$')) {
+            const r = CSJsonPath.query(typeof data === 'string' ? (() => { try { return JSON.parse(data); } catch { return data; } })() : data, path);
+            return r.multi ? (r.values.length === 1 ? r.values[0] : r.values.length ? r.values : undefined) : r.values[0];
+        }
         const parts = path.split('.');
         let value = data;
 

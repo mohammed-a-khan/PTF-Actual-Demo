@@ -206,6 +206,81 @@ export class CSAPIAuthenticationSteps {
         CSReporter.info('JWT authentication configured');
     }
 
+    /** Use an auth for the following requests (also kept in the API context, as the other steps do). */
+    private use(authConfig: CSAuthConfig, what: string): void {
+        this.apiClient.setAuthentication(authConfig);
+        const context = this.contextManager.getCurrentContext();
+        if (context) context.auth = authConfig;
+        CSReporter.info(`${what} configured`);
+    }
+
+    /** A table of name | value rows (the first column names the setting). */
+    private settings(dataTable: any): Record<string, string> {
+        return Object.fromEntries((dataTable?.raw?.() ?? []).map((r: string[]) => [String(r[0]).trim(), String(r[1] ?? '').trim()]));
+    }
+
+    @CSBDDStepDef("I use AWS signature authentication with access key {string} secret key {string} region {string} and service {string}")
+    async useAWSAuthFull(accessKey: string, secretKey: string, region: string, service: string): Promise<void> {
+        this.use({ type: 'aws' as CSAuthType, credentials: { accessKey, secretKey, ...(process.env.AWS_SESSION_TOKEN ? { sessionToken: process.env.AWS_SESSION_TOKEN } : {}) }, options: { region, service, signatureVersion: 'v4' } as any }, 'AWS signature authentication');
+    }
+
+    /** A JWT signed for every request: algorithm (HS256…, RS256…, ES256…, PS256…), HMAC secret or PEM private key, the claims as JSON. */
+    @CSBDDStepDef("I use JWT signed with {string} and key {string} with claims:")
+    async useSignedJWT(algorithm: string, key: string, claims: string): Promise<void> {
+        let c: Record<string, unknown>;
+        try { c = JSON.parse(claims); } catch { throw new Error('The JWT claims are not valid JSON.'); }
+        this.use({ type: 'jwt' as CSAuthType, credentials: { privateKey: key }, options: { algorithm, claims: c } as any }, `JWT (${algorithm}) authentication`);
+    }
+
+    @CSBDDStepDef("I use OAuth2 with refresh token:")
+    async useOAuth2RefreshToken(dataTable: any): Promise<void> {
+        const c = this.settings(dataTable);
+        this.use({ type: 'oauth2' as CSAuthType, credentials: { clientId: c.clientId, clientSecret: c.clientSecret, refreshToken: c.refreshToken }, options: { grantType: 'refresh_token', tokenUrl: c.tokenUrl, scope: c.scope } }, 'OAuth2 refresh token authentication');
+    }
+
+    @CSBDDStepDef("I use OAuth 1.0 with consumer key {string} consumer secret {string} token {string} and token secret {string}")
+    async useOAuth1(consumerKey: string, consumerSecret: string, token: string, tokenSecret: string): Promise<void> {
+        this.use({ type: 'oauth1' as CSAuthType, credentials: { consumerKey, consumerSecret, ...(token ? { token } : {}), ...(tokenSecret ? { tokenSecret } : {}) } }, 'OAuth 1.0 authentication');
+    }
+
+    @CSBDDStepDef("I use OAuth 1.0 with:")
+    async useOAuth1Table(dataTable: any): Promise<void> {
+        const c = this.settings(dataTable);
+        this.use({ type: 'oauth1' as CSAuthType, credentials: { consumerKey: c.consumerKey, consumerSecret: c.consumerSecret, token: c.token || undefined, tokenSecret: c.tokenSecret || undefined, privateKey: c.privateKey || undefined }, options: { signatureMethod: c.signatureMethod || undefined, realm: c.realm || undefined } as any }, 'OAuth 1.0 authentication');
+    }
+
+    @CSBDDStepDef("I use Hawk authentication with id {string} and key {string}")
+    async useHawk(hawkId: string, hawkKey: string): Promise<void> {
+        this.use({ type: 'hawk' as CSAuthType, credentials: { hawkId, hawkKey } as any, options: { hawkAlgorithm: 'sha256' } as any }, 'Hawk authentication');
+    }
+
+    @CSBDDStepDef("I use Hawk authentication with:")
+    async useHawkTable(dataTable: any): Promise<void> {
+        const c = this.settings(dataTable);
+        this.use({ type: 'hawk' as CSAuthType, credentials: { hawkId: c.id, hawkKey: c.key } as any, options: { hawkAlgorithm: c.algorithm || 'sha256', hawkExt: c.ext || undefined, hawkPayloadHash: /^(true|yes)$/i.test(c.payloadHash ?? '') } as any }, 'Hawk authentication');
+    }
+
+    @CSBDDStepDef("I use Akamai EdgeGrid with client token {string} client secret {string} and access token {string}")
+    async useEdgeGrid(clientToken: string, clientSecret: string, accessToken: string): Promise<void> {
+        this.use({ type: 'edgegrid' as CSAuthType, credentials: { clientToken, clientSecret, accessToken } as any }, 'Akamai EdgeGrid authentication');
+    }
+
+    @CSBDDStepDef("I use ASAP authentication with issuer {string} audience {string} key id {string} and private key {string}")
+    async useAsap(issuer: string, audience: string, keyId: string, privateKey: string): Promise<void> {
+        this.use({ type: 'asap' as CSAuthType, credentials: { privateKey }, options: { issuer, audience, keyId } as any }, 'ASAP authentication');
+    }
+
+    /** Kerberos (Negotiate): signs in as the operating system's user (Windows SSPI, or a kinit ticket); needs the "kerberos" package. */
+    @CSBDDStepDef("I use Kerberos authentication")
+    async useKerberos(): Promise<void> {
+        this.use({ type: 'negotiate' as CSAuthType }, 'Kerberos (Negotiate) authentication');
+    }
+
+    @CSBDDStepDef("I use Kerberos authentication with service principal {string}")
+    async useKerberosSpn(spn: string): Promise<void> {
+        this.use({ type: 'negotiate' as CSAuthType, options: { spn } as any }, 'Kerberos (Negotiate) authentication');
+    }
+
     @CSBDDStepDef("I use digest authentication with username {string} and password {string}")
     async useDigestAuth(username: string, password: string): Promise<void> {
         const authConfig: CSAuthConfig = {

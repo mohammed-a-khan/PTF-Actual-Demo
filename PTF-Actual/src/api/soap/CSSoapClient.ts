@@ -21,6 +21,10 @@ export interface SoapRequestOptions {
     headers?: Record<string, string>;
     timeout?: number;
     security?: WsSecurityConfig;
+    /** The body as written: a whole SOAP envelope (sent as it is) or the Body's content (wrapped in an envelope). */
+    body?: string;
+    /** WS-Security X.509 signature of the envelope (PEM certificate and private key). */
+    signing?: { certificate: string; privateKey: string; passphrase?: string; algorithm?: 'rsa-sha256' | 'rsa-sha1' | 'rsa-sha512' };
     validateResponse?: boolean;
     proxy?: any;
 }
@@ -72,15 +76,17 @@ export class CSSoapClient {
         const startTime = Date.now();
 
         try {
-            // Build SOAP envelope
-            const envelope = await this.buildSoapEnvelope(options);
+            // Build SOAP envelope (or the one written), then sign it when asked
+            let envelope = await this.buildSoapEnvelope(options);
+            if (options.signing) envelope = this.securityHandler.signEnvelope(envelope, options.signing);
 
             // Prepare HTTP request options
             const requestOptions = this.prepareHttpRequest(options, envelope);
 
             CSReporter.info(`Sending SOAP ${options.version || this.defaultVersion} request to: ${options.url}`);
             CSReporter.debug(`SOAP Operation: ${options.operation}`);
-            CSReporter.debug(`SOAP Envelope:\n${envelope}`);
+            // Passwords of a UsernameToken are not written to the log.
+            CSReporter.debug(`SOAP Envelope:\n${envelope.replace(/(<(?:[\w-]+:)?Password\b[^>]*>)[^<]*(<\/)/g, '$1••••$2')}`);
 
             // Send HTTP request
             const response = await this.httpClient.request<string>(requestOptions);
@@ -113,6 +119,8 @@ export class CSSoapClient {
      * Build SOAP envelope with security
      */
     private async buildSoapEnvelope(options: SoapRequestOptions): Promise<string> {
+        // A whole envelope written in the step: sent as it is.
+        if (options.body !== undefined && /<([\w-]+:)?Envelope[\s>]/.test(options.body)) return options.body.trim();
         // Configure envelope builder
         const version = options.version || this.defaultVersion;
         this.envelopeBuilder.setVersion(version);
@@ -133,8 +141,9 @@ export class CSSoapClient {
             this.envelopeBuilder.addNamespaces(securityNamespaces);
         }
 
-        // Build body content
+        // Build body content (the Body's content as written, or the operation and its parameters)
         const bodyContent: SoapBodyContent = {
+            ...(options.body !== undefined ? { raw: options.body } : {}),
             operation: options.operation,
             parameters: options.parameters,
             namespace: options.namespace
@@ -446,19 +455,13 @@ export class CSSoapClient {
         parameters?: Record<string, any>,
         options?: Partial<SoapRequestOptions>
     ): Promise<SoapResponse<T>> {
-        const security: WsSecurityConfig = {
-            type: 'BinarySecurityToken',
-            certificate,
-            privateKey,
-            timestamp: true
-        };
-
+        // The X.509 token, the Timestamp and the signature over Body and Timestamp (signEnvelope).
         return this.sendRequest<T>({
             url,
             operation,
             parameters,
             ...options,
-            security
+            signing: { certificate, privateKey }
         });
     }
 
