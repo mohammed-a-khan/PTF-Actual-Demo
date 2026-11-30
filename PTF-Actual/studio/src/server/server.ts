@@ -486,6 +486,15 @@ export function createServer(opts: ServerOptions): StudioServer {
     const body = (req: FastifyRequest): Body => (req.body && typeof req.body === 'object' ? (req.body as Body) : {});
 
     app.get('/api/health', async () => ({ ok: true, repoRoot: opts.repoRoot, projectId }));
+    // The project's logo: logo.png at the top of the repository, the same file the framework's HTML report shows.
+    // None (or not a PNG, or too large): 204, and the Studio keeps its own mark.
+    app.get('/api/branding/logo', async (_req, reply) => {
+        const f = path.join(opts.repoRoot, 'logo.png');
+        let data: Buffer;
+        try { const st = fs.statSync(f); if (!st.isFile() || st.size > 2 * 1024 * 1024) return reply.code(204).send(); data = fs.readFileSync(f); } catch { return reply.code(204).send(); }
+        if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return reply.code(204).send();
+        return reply.header('Cache-Control', 'no-cache').type('image/png').send(data);
+    });
     // ---- Health check: what a test run needs, with a fix where the Studio can make one.
     app.get('/api/doctor', async (req) => {
         const q = req.query as Record<string, string>;

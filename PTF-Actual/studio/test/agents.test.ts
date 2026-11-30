@@ -142,7 +142,7 @@ test('agents can call every Studio API route (except agent management, live stre
     const agentManagement = /^\/api\/(agents|mcp|missions|evals|agent-builder|inbox)\b/;
     // Not for agents: live streams (they read a run's state and results instead) and binary downloads.
     const notForAgents = new Set(['GET /api/runs/:x/stream', 'GET /api/runs/:x/debug/stream', 'GET /api/visual/image', 'GET /api/pdf/file', 'GET /api/pdf/report/:x',
-        'GET /api/load/runs/:x/report', 'GET /api/load/compare/report', 'GET /api/load/report-template', 'POST /api/db/export', 'GET /api/monitors/:x/shot/:x']);
+        'GET /api/load/runs/:x/report', 'GET /api/load/compare/report', 'GET /api/load/report-template', 'POST /api/db/export', 'GET /api/monitors/:x/shot/:x', 'GET /api/branding/logo']);
     const missing: string[] = [];
     for (const m of src.matchAll(/app\.(get|post|put|patch|delete)\(\s*'(\/api\/[^']+)'/g)) {
         const r = `${m[1].toUpperCase()} ${norm(m[2])}`;

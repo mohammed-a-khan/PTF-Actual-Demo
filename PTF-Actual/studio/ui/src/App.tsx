@@ -509,12 +509,31 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
         return () => { window.removeEventListener('keydown', k); window.removeEventListener('cs-studio:ask-copilot', ask); };
     }, []);
     const changes = status?.files.length ?? 0;
+    // The project's logo (logo.png, as in the HTML report) in place of the CS mark, and as the tab's icon.
+    const [logo, setLogo] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        // A newer request (another repository) wins; an image is released only once another one replaced it.
+        let stale = false;
+        api.brandLogo().catch(() => null).then((u) => {
+            if (stale) { if (u) URL.revokeObjectURL(u); return; }
+            setLogo((old) => { if (old && old !== u) setTimeout(() => URL.revokeObjectURL(old), 1000); return u; });
+        });
+        return () => { stale = true; };
+    }, [repoRoot]);
+    React.useEffect(() => {
+        let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+        if (!logo) { link?.remove(); return; }
+        if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+        link.type = 'image/png'; link.href = logo;
+    }, [logo]);
 
     return (
         <Layout style={{ height: '100%' }}>
             <Layout.Header style={{ display: 'flex', alignItems: 'center', gap: 16, paddingInline: 16, height: 56, lineHeight: '56px', background: dark ? '#141414' : '#fff', borderBottom: '1px solid var(--panel-border)' }}>
                 <Space size={10}>
-                    <div style={{ width: 28, height: 28, borderRadius: 6, background: '#93186C', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 13, lineHeight: 1 }}>CS</div>
+                    {logo
+                        ? <img src={logo} alt="" className="app-logo" style={{ height: 32, maxWidth: 140, objectFit: 'contain', display: 'block' }} />
+                        : <div style={{ width: 28, height: 28, borderRadius: 6, background: '#93186C', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 13, lineHeight: 1 }}>CS</div>}
                     <Typography.Text strong style={{ fontSize: 15 }}>Test Studio</Typography.Text>
                 </Space>
                 <Divider type="vertical" />

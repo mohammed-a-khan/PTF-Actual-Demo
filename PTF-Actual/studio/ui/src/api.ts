@@ -1361,6 +1361,12 @@ export const api = {
     monitorRun: (id: string) => request<MonitorCheckDef>('POST', `/api/monitors/${encodeURIComponent(id)}/run`),
     monitor: (id: string, days = 7) => request<MonitorViewDef & { checks: MonitorCheckDef[]; month: MonitorStatsDef }>('GET', `/api/monitors/${encodeURIComponent(id)}` + q({ days })),
     /** A failed check's screenshot as an object URL (the caller revokes it). */
+    /** The project's logo.png (as the HTML report shows it), as an object URL; null when the project has none. */
+    brandLogo: async (): Promise<string | null> => {
+        const res = await fetch('/api/branding/logo', { headers: { Authorization: `Bearer ${token}` } });
+        if (res.status !== 200) return null;
+        return URL.createObjectURL(await res.blob());
+    },
     monitorShot: async (id: string, file: string) => {
         const res = await fetch(`/api/monitors/${encodeURIComponent(id)}/shot/${encodeURIComponent(file)}`, { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) throw new ApiError(`Could not load the screenshot (${res.status})`, res.status);
