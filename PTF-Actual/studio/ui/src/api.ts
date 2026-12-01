@@ -127,7 +127,7 @@ export interface MissionBudgetDef { minutes: number; modelCalls: number; attempt
 export interface MissionTemplateDef { key: string; title: string; about: string; inputs: MissionInputDef[]; oneOf?: string[]; writes: boolean; budget: MissionBudgetDef; team?: Array<{ id: string; name: string }> }
 export type MissionStateDef = 'queued' | 'preparing' | 'working' | 'waiting' | 'verifying' | 'succeeded' | 'partial' | 'failed' | 'blocked' | 'over-budget' | 'stopped';
 export interface MissionUsedDef { activeMs: number; modelCalls: number; inputTokens: number; outputTokens: number; cost: number; attempts: number }
-export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; waiting: boolean; result?: string }
+export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; waiting: boolean; result?: string; /** The model chosen for it (none: the Studio's setting). */ model?: string }
 export interface MissionTriggerDef { mission: string; on: 'run-failed' | 'schedule'; cron?: string; projects?: string[]; envs?: string[]; inputs?: Record<string, string>; enabled?: boolean; maxPerDay?: number }
 export interface MissionsDef { templates: MissionTemplateDef[]; runs: MissionSummaryDef[]; triggers: MissionTriggerDef[]; problems: string[]; file: string }
 export interface ExploreNoteDef { id: string; kind: 'covered' | 'bug' | 'risk' | 'question' | 'idea'; title: string; detail?: string; screen?: string; severity?: 'high' | 'medium' | 'low'; steps?: string[]; shot?: string; by?: string; at: string }
@@ -1035,7 +1035,8 @@ export const api = {
     agentSwitchAccount: (selectionId: string) => request<{ ok: boolean }>('POST', '/api/agents/accounts/switch', { selectionId }),
     agentContext: (context: Record<string, unknown>) => request<{ ok: boolean }>('POST', '/api/agents/context', { context }),
     agentSessions: () => request<{ sessions: AgentSessionInfo[] }>('GET', '/api/agents/sessions'),
-    agentCreate: (title?: string, workflow?: string, agent?: string) => request<{ id: string; title: string }>('POST', '/api/agents/sessions', { title, workflow, ...(agent ? { agent } : {}) }),
+    agentCreate: (title?: string, workflow?: string, agent?: string, model?: string) => request<{ id: string; title: string }>('POST', '/api/agents/sessions', { title, workflow, ...(agent ? { agent } : {}), ...(model ? { model } : {}) }),
+    agentSetModel: (id: string, model: string) => request<{ model: string }>('POST', `/api/agents/sessions/${encodeURIComponent(id)}/model`, { model }),
     agentBuilder: () => request<AgentBuilderDef>('GET', '/api/agent-builder'),
     inbox: () => request<{ items: InboxItemDef[] }>('GET', '/api/inbox'),
     inboxAct: (id: string, action: InboxItemDef['actions'][number], text?: string) => request<{ items: InboxItemDef[] }>('POST', '/api/inbox/act', { id, action, ...(text ? { text } : {}) }),
@@ -1267,7 +1268,7 @@ export const api = {
     testPipeline: (b: Record<string, unknown>) => request<TestPipelinePreview>('POST', '/api/pipeline/tests', b),
     missions: () => request<MissionsDef>('GET', '/api/missions'),
     mission: (id: string) => request<MissionDef>('GET', `/api/missions/${encodeURIComponent(id)}`),
-    missionStart: (key: string, inputs: Record<string, string>, autonomy: 'supervised' | 'autonomous', budget: Partial<MissionBudgetDef>, queue = false) => request<MissionSummaryDef>('POST', '/api/missions', { key, inputs, autonomy, budget, queue }),
+    missionStart: (key: string, inputs: Record<string, string>, autonomy: 'supervised' | 'autonomous', budget: Partial<MissionBudgetDef>, queue = false, model?: string) => request<MissionSummaryDef>('POST', '/api/missions', { key, inputs, autonomy, budget, queue, ...(model && model !== 'auto' ? { model } : {}) }),
     missionBug: (id: string, index: number) => request<{ id: number; url: string }>('POST', withPrProject(`/api/missions/${encodeURIComponent(id)}/bugs/${index}`), { confirm: true }),
     missionStop: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/stop`, {}),
     missionAnswer: (id: string, checkpoint: string, answer: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/answer`, { checkpoint, answer }),

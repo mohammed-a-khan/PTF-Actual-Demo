@@ -4,10 +4,11 @@
  * pull request, or discard it. Team notes for agents and the team's triggers are here too.
  */
 import React from 'react';
+import { ModelPicker, nextModel } from '../components/ModelPicker';
 import { ReviewComments, ReviewThreads } from '../components/MissionReview';
 import { Alert, App, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, List, Modal, Popconfirm, Progress, Radio, Result, Row, Select, Space, Table, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
 import { AimOutlined, ArrowLeftOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, ExperimentOutlined, FileTextOutlined, PauseCircleOutlined, PullRequestOutlined, ReloadOutlined, TeamOutlined, HistoryOutlined, RocketOutlined, SafetyCertificateOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { api, ApiError, ExploreNoteDef, MissionDef, MissionStateDef, MissionSummaryDef, MissionTemplateDef, RunInfo } from '../api';
+import { AgentStatus, api, ApiError, ExploreNoteDef, MissionDef, MissionStateDef, MissionSummaryDef, MissionTemplateDef, RunInfo } from '../api';
 import { errText, useStudio } from '../state';
 import { cameFrom, goBack, navigate, useRoute } from '../route';
 import { DiffView } from '../components/DiffView';
@@ -167,6 +168,10 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
     const { env } = useStudio();
     const [v, setV] = React.useState<Record<string, string>>({});
     const [autonomy, setAutonomy] = React.useState<'autonomous' | 'supervised'>('autonomous');
+    // The model of this mission (its lead and team): the one chosen for conversations on this computer to start with.
+    const [model, setModel] = React.useState<string>(() => nextModel());
+    const [agentStatus, setAgentStatus] = React.useState<AgentStatus | null>(null);
+    React.useEffect(() => { api.agentStatus().then((st) => { setAgentStatus(st); setModel((m) => m || (st.effective ?? st.settings)?.model || 'auto'); }).catch(() => undefined); }, []);
     const [budget, setBudget] = React.useState(t.budget);
     const [runs, setRuns] = React.useState<RunInfo[]>([]);
     const [busy, setBusy] = React.useState(false);
@@ -190,7 +195,7 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
         if (badUrl) { message.warning(`${badUrl.label}: a web address starting with http:// or https://, or leave it empty for the environment's BASE_URL.`); return; }
         if (t.oneOf?.length && !t.oneOf.some((k) => (v[k] ?? '').trim())) { message.warning(`Fill in one of: ${t.oneOf.map((k) => t.inputs.find((i) => i.key === k)?.label ?? k).join(' or ')}`); return; }
         setBusy(true); startingNow.current = true;
-        try { const m = await api.missionStart(t.key, v, autonomy, budget, queue); message.success(queue ? 'Mission queued: it starts when the one working ends' : 'Mission started'); onStarted(m.id); }
+        try { const m = await api.missionStart(t.key, v, autonomy, budget, queue, model || undefined); message.success(queue ? 'Mission queued: it starts when the one working ends' : 'Mission started'); onStarted(m.id); }
         catch (e) { message.error(errText(e)); } finally { setBusy(false); startingNow.current = false; }
     };
     return (
@@ -215,6 +220,9 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
                         </Radio.Group>
                     </Form.Item>
                 )}
+                <Form.Item label="Model" tooltip="The model its agent (and its team) use for this mission. Auto lets Copilot choose; ×n is premium requests per message.">
+                    <ModelPicker status={agentStatus} value={model} onChange={setModel} width={300} label="Mission model" />
+                </Form.Item>
                 <Form.Item label="Budget" tooltip="The mission stops when it uses more. Time waiting for you does not count." style={{ marginBottom: 0 }}>
                     <Row gutter={8}>
                         <Col span={8}><WholeNumber min={5} max={480} fallback={t.budget.minutes} value={budget.minutes} onChange={(x) => setBudget((b) => ({ ...b, minutes: x }))} suffix="min" label="Minutes" onValidity={numbers.ok('Minutes')} /></Col>

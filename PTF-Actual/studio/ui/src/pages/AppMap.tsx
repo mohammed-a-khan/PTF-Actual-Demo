@@ -4,6 +4,7 @@
  * ideas worth having and let the explore-and-automate mission write and run them.
  */
 import React from 'react';
+import { nextModel } from '../components/ModelPicker';
 import { Alert, App, Button, Checkbox, Empty, Input, InputNumber, Modal, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { CopyOutlined, NodeIndexOutlined, RocketOutlined } from '@ant-design/icons';
 import { api, AppIdeaDef, AppMapDef, AppScreenDef } from '../api';
@@ -52,7 +53,7 @@ export function AppMap() {
             content: <Space direction="vertical" style={{ width: '100%' }}><Typography.Text type="secondary">The explore-and-automate mission writes the features, page objects, steps and data in its own copy of the repository and runs them; the Studio runs the new features to prove it. You review the changes before they reach your files.</Typography.Text>
                 <pre className="mono" style={{ maxHeight: 260, overflow: 'auto', fontSize: 12, background: 'var(--code-bg, #f6f6f6)', padding: 8 }}>{r.text}</pre></Space>,
             onOk: async () => {
-                try { const m = await api.missionStart('automate-app', { project: map.project, env: map.env, plan: r.text, url: map.url }, 'supervised', {}, true); navigate(['missions', m.id]); }
+                try { const m = await api.missionStart('automate-app', { project: map.project, env: map.env, plan: r.text, url: map.url }, 'supervised', {}, true, nextModel() || undefined); navigate(['missions', m.id]); }
                 catch (e) { message.error(errText(e)); throw e; }
             },
         });

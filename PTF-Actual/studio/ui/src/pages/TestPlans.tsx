@@ -9,6 +9,7 @@
  * gets nothing; with several configurations in the suite, one test point per test case is used.
  */
 import React from 'react';
+import { nextModel } from '../components/ModelPicker';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Tree, Typography } from 'antd';
 import { CodeOutlined, ExportOutlined, LinkOutlined, MoreOutlined, RobotOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SyncOutlined, WarningOutlined } from '@ant-design/icons';
@@ -157,7 +158,7 @@ export function TestPlans() {
         const project = scope.project ?? t?.project, env = scope.env ?? t?.env;
         if (!project || !env) { message.warning('Choose a project and environment (Settings of, above) first: the new scenario is run there.'); return; }
         try {
-            const m = await api.missionStart('automate-testcase', { project, env, testCase: String(pt.testCase) }, 'autonomous', {}, true);
+            const m = await api.missionStart('automate-testcase', { project, env, testCase: String(pt.testCase) }, 'autonomous', {}, true, nextModel() || undefined);
             message.success(`Copilot is automating test case ${pt.testCase}: follow it under Missions.`);
             navigate(['missions', m.id]);
         } catch (e) { message.error(errText(e)); }

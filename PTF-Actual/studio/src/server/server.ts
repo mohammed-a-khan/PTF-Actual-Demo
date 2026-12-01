@@ -7803,7 +7803,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     triggerTimer.unref?.();
     app.addHook('onClose', async () => { clearInterval(triggerTimer); for (const m of missions.running()) await missions.stop(m.id, 'the Studio closing').catch(() => undefined); });
     const missionId = (req: FastifyRequest) => { const id = str((req.params as { id: string }).id, 'id', { max: 40 }); if (!missions.get(id)) throw new NotFound('Mission not found: it may have been deleted.'); return id; };
-    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind });
+    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind, ...(m.model ? { model: m.model } : {}) });
     app.get('/api/missions', async () => {
         const f = readMissionsFile(opts.repoRoot);
         return {
@@ -7826,6 +7826,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try {
             const m = await missions.start(str(b.key, 'key', { max: 40 }), Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, String(v ?? '')])), {
                 autonomy: b.autonomy === 'supervised' ? 'supervised' : 'autonomous', queue: b.queue === true, unattended: b.unattended === true,
+                ...(b.model !== undefined && b.model !== null && b.model !== '' ? { model: b.model as string } : {}),
                 ...(b.unattended === true ? { trigger: { kind: 'pipeline' as const, by: opts.userName ?? 'pipeline' } } : {}),
                 // Passed as sent: a decimal, text or a number out of range is refused (missions.start), never dropped or rounded.
                 budget: Object.fromEntries(Object.entries(budget).filter(([k, v]) => ['minutes', 'modelCalls', 'attempts'].includes(k) && v !== undefined && v !== null)) as Record<string, number>,
@@ -8127,6 +8128,11 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.post('/api/agent-builder/check-triggers', async () => ({ started: (await polled.check()).map((m) => ({ id: m.id, title: m.title })) }));
 
     app.get('/api/agents/sessions', async () => ({ sessions: agents.list() }));
+    // Another model for a conversation, from its next message on.
+    app.post('/api/agents/sessions/:id/model', async (req) => {
+        const id = str((req.params as { id: string }).id, 'id', { max: 80 });
+        try { return await agents.setModel(id, str(body(req).model, 'model', { max: 120 })); } catch (e) { throw agentErr(e); }
+    });
     app.post('/api/agents/sessions', async (req) => {
         const b = body(req);
         let profile;
@@ -8136,7 +8142,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             if (a.mode !== 'assistant') throw new BadRequest(`${a.name} is a mission agent: start it from Missions.`);
             profile = profileOf(a);
         }
-        try { return await agents.create({ title: typeof b.title === 'string' ? b.title : profile?.name, workflow: typeof b.workflow === 'string' ? b.workflow : undefined, ...(profile ? { profile } : {}) }); } catch (e) { throw agentErr(e); }
+        try { return await agents.create({ title: typeof b.title === 'string' ? b.title : profile?.name, workflow: typeof b.workflow === 'string' ? b.workflow : undefined, ...(profile ? { profile } : {}), ...(typeof b.model === 'string' && b.model ? { model: b.model } : {}) }); } catch (e) { throw agentErr(e); }
     });
     app.delete('/api/agents/sessions/:id', async (req) => { await agents.remove(str((req.params as { id: string }).id, 'id', { max: 80 })); return { ok: true }; });
     app.post('/api/agents/sessions/:id/messages', async (req) => {

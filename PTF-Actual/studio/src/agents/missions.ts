@@ -386,6 +386,8 @@ export interface MissionRun {
     state: MissionState; reason?: string;
     trigger: { kind: 'manual' | 'run-failed' | 'schedule' | 'pipeline' | 'work-item' | 'pull-request'; by: string; ref?: string };
     autonomy: Autonomy;
+    /** The model chosen for this mission (its lead and team); the Studio's setting when none. */
+    model?: string;
     /** No one answers (a pipeline): questions get "decide yourself", plans proceed, approvals are refused. */
     unattended?: boolean;
     createdAt: string; endedAt?: string;
@@ -520,7 +522,8 @@ export class MissionEngine {
     private copyDir(m: MissionRun) { return m.copy ? path.resolve(this.d.repoRoot, m.copy.rel) : this.d.repoRoot; }
 
     /** Start a mission (validated inputs; one at a time per repository). */
-    async start(key: string, inputs: Record<string, string>, o: { trigger?: MissionRun['trigger']; autonomy?: Autonomy; budget?: Partial<Budget>; queue?: boolean; unattended?: boolean } = {}): Promise<MissionRun> {
+    async start(key: string, inputs: Record<string, string>, o: { trigger?: MissionRun['trigger']; autonomy?: Autonomy; budget?: Partial<Budget>; queue?: boolean; unattended?: boolean; model?: string } = {}): Promise<MissionRun> {
+        if (o.model !== undefined && (typeof o.model !== 'string' || !/^[\w.:/@-]{1,120}$/.test(o.model))) throw new Error('Model: a model name (letters, digits and . _ : / @ -).');
         const t = this.template(key);
         if (!t) throw new Error(`No mission "${key}".`);
         // A budget given for this mission (the Start dialog): whole numbers in range, refused as sent, never rounded or clamped.
@@ -552,7 +555,7 @@ export class MissionEngine {
         const budget: Budget = { minutes: Math.min(Math.max(Math.round(b.minutes), 5), 480), modelCalls: Math.min(Math.max(Math.round(b.modelCalls), 10), 2000), attempts: Math.min(Math.max(Math.round(b.attempts), 1), 10) };
         const m: MissionRun = {
             id: `${Date.now().toString(36)}${randomBytes(2).toString('hex')}`, key, title: `${t.title}${clean.scenario ? `: ${clean.scenario}` : clean.story ? `: ${short(clean.story.split('\n')[0], 60)}` : clean.run ? `: run ${clean.run}` : clean.pr ? `: !${clean.pr}` : ''}`,
-            inputs: clean, state: busy.length ? 'queued' : 'preparing', ...(o.unattended ? { unattended: true } : {}), trigger: o.trigger ?? { kind: 'manual', by: this.d.userName ?? 'you' }, autonomy: o.autonomy ?? 'autonomous',
+            inputs: clean, state: busy.length ? 'queued' : 'preparing', ...(o.unattended ? { unattended: true } : {}), trigger: o.trigger ?? { kind: 'manual', by: this.d.userName ?? 'you' }, autonomy: o.autonomy ?? 'autonomous', ...(o.model && o.model !== 'auto' ? { model: o.model } : {}),
             createdAt: now(), budget, used: { activeMs: 0, modelCalls: 0, inputTokens: 0, outputTokens: 0, cost: 0, attempts: 0 },
             changes: [], timeline: [], checkpoints: [], verifications: [], memory: [],
         };
@@ -644,7 +647,7 @@ export class MissionEngine {
         const workflow = `${t.title}. ${PROTOCOL}${teamText}${m.copy ? `\nYour working folder is your own copy of the repository: ${this.copyDir(m)} (branch ${m.copy.branch}). Change files only there.` : '\nThis mission only reads: change nothing in the repository.'}`;
         const s = await this.d.agent.start({
             title: `Mission: ${m.title}`, workflow,
-            mission: { workdir: this.copyDir(m), isolated: !!m.copy, autoFiles: m.autonomy === 'autonomous', ...(m.unattended ? { unattended: true } : {}), ...(t.profile ? { profile: t.profile, ...(t.profile.knowledge ? { knowledgeSources: t.profile.knowledge } : {}) } : {}), tools: this.tools(m), listener: (e) => this.onEvent(m, e), onCall: () => this.onCall(m) },
+            mission: { ...(m.model ? { model: m.model } : {}), workdir: this.copyDir(m), isolated: !!m.copy, autoFiles: m.autonomy === 'autonomous', ...(m.unattended ? { unattended: true } : {}), ...(t.profile ? { profile: t.profile, ...(t.profile.knowledge ? { knowledgeSources: t.profile.knowledge } : {}) } : {}), tools: this.tools(m), listener: (e) => this.onEvent(m, e), onCall: () => this.onCall(m) },
         });
         m.session = s.id;
         m.state = 'working';
@@ -712,7 +715,7 @@ export class MissionEngine {
                 try {
                     const s = await this.d.agent.start({
                         title: `${m.title}: ${a.name}`, workflow,
-                        mission: { workdir: this.copyDir(m), isolated: !!m.copy, autoFiles: m.autonomy === 'autonomous', ...(m.unattended ? { unattended: true } : {}), profile, ...(profile.knowledge ? { knowledgeSources: profile.knowledge } : {}), ...(browser ? { browser } : {}), tools: this.tools(m, { browser, who: a.name, groups: profile.tools }).filter((x) => ['tests_run', 'explore_note'].includes(x.name)), listener: (e) => this.onMemberEvent(m, entry, e), onCall: () => this.onCall(m) },
+                        mission: { ...(m.model ? { model: m.model } : {}), workdir: this.copyDir(m), isolated: !!m.copy, autoFiles: m.autonomy === 'autonomous', ...(m.unattended ? { unattended: true } : {}), profile, ...(profile.knowledge ? { knowledgeSources: profile.knowledge } : {}), ...(browser ? { browser } : {}), tools: this.tools(m, { browser, who: a.name, groups: profile.tools }).filter((x) => ['tests_run', 'explore_note'].includes(x.name)), listener: (e) => this.onMemberEvent(m, entry, e), onCall: () => this.onCall(m) },
                     });
                     tt.session = s.id;
                     (live.members ??= new Map()).set(s.id, entry);

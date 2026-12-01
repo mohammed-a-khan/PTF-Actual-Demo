@@ -4,6 +4,7 @@
  * a run here first, else the Test Plans outcome. Read-only; nothing is written to Azure DevOps.
  */
 import React from 'react';
+import { nextModel } from '../components/ModelPicker';
 import { Alert, App, Button, Checkbox, Dropdown, Empty, Input, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import { CheckCircleFilled, CloseCircleFilled, CodeOutlined, CopyOutlined, ExportOutlined, MoreOutlined, PlayCircleOutlined, QuestionCircleFilled, ReloadOutlined, RobotOutlined, WarningFilled } from '@ant-design/icons';
 import { api, BoardsMeta, ReleaseDef, CoverageDef, CoverageRequirementDef, CoverageStatusDef, CoverageTestCaseDef, TeamMeta } from '../api';
@@ -126,7 +127,7 @@ export function Coverage() {
         const env = project ? (disc?.environments[project] ?? [])[0] : undefined;
         if (!project || !env) { message.warning('No framework project with an environment was found.'); return; }
         try {
-            const m = await api.missionStart('automate-testcase', { project, env, testCase: String(tc.id) }, 'autonomous', {}, true);
+            const m = await api.missionStart('automate-testcase', { project, env, testCase: String(tc.id) }, 'autonomous', {}, true, nextModel() || undefined);
             message.success(`Copilot is automating test case ${tc.id}: follow it under Missions.`);
             navigate(['missions', m.id]);
         } catch (e) { message.error(errText(e)); }

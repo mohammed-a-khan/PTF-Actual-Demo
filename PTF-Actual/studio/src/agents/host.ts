@@ -151,6 +151,8 @@ interface Pending { resolve: (d: 'once' | 'session' | 'reject') => void; title: 
 interface SavedSession { id: string; title: string; createdAt: string; workflow?: string; model: string; changes?: string[]; usage?: Usage; agent?: { id: string; name: string } }
 /** A mission's session (see missions.ts): its working folder, its own tools, how much it may do alone. */
 export interface MissionSessionOptions {
+    /** The model for this mission's sessions (the Start dialog); the Studio's setting when none. */
+    model?: string;
     /** Absolute working folder: the mission's own copy of the repository (isolated) or the repository. */
     workdir: string;
     /** workdir is a separate copy: Studio calls that would write into the repository are refused. */
@@ -1104,8 +1106,8 @@ How to work:
         const config: Record<string, unknown> = {
             sessionId: s.id, streaming: true, workingDirectory: m0?.workdir ?? this.d.repoRoot,
             ...(servers.length ? { mcpServers: Object.fromEntries(servers.map((x) => [x.name, x.config])) } : {}),
-            ...(st.provider === 'custom' ? { model: prof?.model ?? st.model, provider: { type: st.custom!.type, baseUrl: st.custom!.baseUrl, ...(st.custom!.wireApi ? { wireApi: st.custom!.wireApi } : {}), ...(st.custom!.azureApiVersion ? { azure: { apiVersion: st.custom!.azureApiVersion } } : {}), apiKey: this.d.secret(PROVIDER_KEY_SECRET) ?? 'none' } }
-                : prof?.model ? { model: prof.model } : st.model && st.model !== 'auto' ? { model: st.model } : { model: 'auto' }),
+            ...(st.provider === 'custom' ? { model: s.model && s.model !== 'auto' ? s.model : prof?.model ?? st.model, provider: { type: st.custom!.type, baseUrl: st.custom!.baseUrl, ...(st.custom!.wireApi ? { wireApi: st.custom!.wireApi } : {}), ...(st.custom!.azureApiVersion ? { azure: { apiVersion: st.custom!.azureApiVersion } } : {}), apiKey: this.d.secret(PROVIDER_KEY_SECRET) ?? 'none' } }
+                : { model: s.model || 'auto' }),
             ...(st.reasoningEffort ? { reasoningEffort: st.reasoningEffort } : {}),
             systemMessage: { mode: 'append', content: this.systemMessage(s.workflow) + (prof ? `\n\nYou are the team's agent "${prof.name}" (made in the Studio's Agent Builder). Its instructions come first:\n${prof.instructions}\nYou may use only these tool groups: ${prof.tools.join(', ')}.` : '') },
             tools: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters, skipPermission: t.skipPermission, handler: t.handler })),
@@ -1199,9 +1201,39 @@ How to work:
         return { lastAt: ev[ev.length - 1].at, ...(failed ? { failed } : {}) };
     }
 
-    async create(o: { title?: string; workflow?: string; profile?: AgentProfile }) {
+    /**
+     * The model for a new session: the one chosen (chat, mission, team agent), else the Studio's setting; checked like
+     * the setting (a model name; one the repository's agent policy allows).
+     */
+    modelFor(chosen?: string): string {
         const st = this.settings();
-        const s: SessionState = { ...(o.profile ? { profile: o.profile, ...(o.profile.knowledge ? { knowledgeSources: o.profile.knowledge } : {}) } : {}), id: `studio-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`, title: (o.title ?? 'New chat').slice(0, 120), createdAt: new Date().toISOString(), workflow: o.workflow?.slice(0, 4000), model: st.model, sdk: null, events: [], seq: 0, busy: false, pending: new Map(), allowed: new Set(), changes: new Set(), usage: noUsage() };
+        const m = String(chosen ?? '').trim() || st.model || 'auto';
+        if (m.length > MODEL_MAX || !/^[\w.:/@-]{1,120}$/.test(m)) throw new Error(`Model: a model name (letters, digits and . _ : / @ -), not "${m.slice(0, 40)}".`);
+        if (st.provider === 'custom' && m === 'auto') return st.model;
+        const allowed = this.policy()?.models;
+        if (allowed?.length && !allowed.includes(m)) throw new Error(`The model ${m} is not allowed by the repository's agent policy (allowed: ${allowed.join(', ')}).`);
+        return m;
+    }
+
+    /** Another model for a conversation: from its next message on (the conversation is resumed with it, history kept). */
+    async setModel(id: string, model: string): Promise<{ model: string }> {
+        const s = await this.get(id);
+        if (s.busy) throw new Error('The agent is working: change the model when it has finished (or stop it).');
+        const m = this.modelFor(model);
+        if (m === s.model) return { model: m };
+        s.model = m;
+        try { await s.sdk?.disconnect(); } catch { /* gone */ }
+        s.sdk = null;
+        this.saveList();
+        this.push(s, { type: 'info', text: `Model: ${m === 'auto' ? 'Auto (Copilot chooses)' : m}, from the next message.` });
+        this.d.log('agent.model', `Changed the model of ${s.title} to ${m}`, { agentSession: s.id });
+        return { model: m };
+    }
+
+    async create(o: { title?: string; workflow?: string; profile?: AgentProfile; model?: string }) {
+        const st = this.settings();
+        const model = this.modelFor(o.model ?? o.profile?.model);
+        const s: SessionState = { ...(o.profile ? { profile: o.profile, ...(o.profile.knowledge ? { knowledgeSources: o.profile.knowledge } : {}) } : {}), id: `studio-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`, title: (o.title ?? 'New chat').slice(0, 120), createdAt: new Date().toISOString(), workflow: o.workflow?.slice(0, 4000), model, sdk: null, events: [], seq: 0, busy: false, pending: new Map(), allowed: new Set(), changes: new Set(), usage: noUsage() };
         this.sessions.set(s.id, s);
         try { await this.createSdkSession(s, false); }
         catch (e) { this.sessions.delete(s.id); throw e; }
@@ -1212,8 +1244,8 @@ How to work:
 
     /** A mission's session (missions.ts): its own folder, tools and autonomy; the first message is the goal. */
     async createMission(o: { title: string; workflow: string; mission: MissionSessionOptions }) {
-        const st = this.settings();
-        const s: SessionState = { id: `mission-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`, title: o.title.slice(0, 120), createdAt: new Date().toISOString(), workflow: o.workflow.slice(0, 8000), model: st.model, sdk: null, events: [], seq: 0, busy: false, pending: new Map(), allowed: new Set(), changes: new Set(), usage: noUsage(), mission: o.mission };
+        const model = this.modelFor(o.mission.model ?? o.mission.profile?.model);
+        const s: SessionState = { id: `mission-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`, title: o.title.slice(0, 120), createdAt: new Date().toISOString(), workflow: o.workflow.slice(0, 8000), model, sdk: null, events: [], seq: 0, busy: false, pending: new Map(), allowed: new Set(), changes: new Set(), usage: noUsage(), mission: o.mission };
         this.sessions.set(s.id, s);
         try { await this.createSdkSession(s, false); }
         catch (e) { this.sessions.delete(s.id); throw e; }

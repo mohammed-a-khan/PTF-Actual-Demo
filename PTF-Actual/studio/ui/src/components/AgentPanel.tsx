@@ -7,6 +7,7 @@
  * failed, new messages), and two can be shown side by side (split). Each keeps working while not shown.
  */
 import React from 'react';
+import { ModelPicker, nextModel, saveNextModel } from './ModelPicker';
 import { Alert, App, Button, Dropdown, Empty, Input, Spin, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled, HistoryOutlined, PlusOutlined, SendOutlined, SettingOutlined, SplitCellsOutlined, StopOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { AgentEventDef, AgentSessionInfo, AgentStatus, AgentUsage, api, TeamAgentDef } from '../api';
@@ -154,7 +155,7 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
     const create = React.useCallback((): Promise<string | null> => {
         if (creating.current) return creating.current;
         setMakingChat(true);
-        const p = api.agentCreate().then(async (s) => { setCurrent(s.id); await refresh(); return s.id; })
+        const p = api.agentCreate(undefined, undefined, undefined, nextModel() || undefined).then(async (s) => { setCurrent(s.id); await refresh(); return s.id; })
             .catch((e) => { message.error(errText(e)); return null; })
             .finally(() => { creating.current = null; setMakingChat(false); });
         creating.current = p;
@@ -244,7 +245,13 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
             agent={id ? byId.get(id)?.agent : undefined} title={id ? titleOf(id) : undefined}
             onFocus={() => { if (id && id !== current) { setSecond(current); setCurrentRaw(id); } }}
             onCreate={create} creating={makingChat} onSent={() => void refresh()} onMissing={(gone) => { message.warning(`Conversation "${gone.slice(0, 80)}" not found: it may have been deleted.`); removed(gone); }}
-            onSeen={markSeen} onChanges={focused ? (n) => { setChanges(n); setPaneSeq((x) => x + 1); } : undefined} />
+            onSeen={markSeen} onChanges={focused ? (n) => { setChanges(n); setPaneSeq((x) => x + 1); } : undefined}
+            agentStatus={status} model={id ? byId.get(id)?.model : undefined}
+            onModel={(m) => {
+                saveNextModel(m); // new conversations start with it too
+                if (!id) { setSessions((x) => [...x]); return; }
+                void api.agentSetModel(id, m).then(() => refresh(), (e) => message.error(errText(e)));
+            }} />
     );
 
     return (
@@ -269,8 +276,10 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
 }
 
 /** One conversation: its messages, tools and approvals, live, and its message box. */
-function ChatPane({ session, open, ready, notReady, focused, compact, agent, title, onFocus, onCreate, creating, onSent, onMissing, onSeen, onChanges }: {
+function ChatPane({ session, open, ready, notReady, focused, compact, agent, title, onFocus, onCreate, creating, onSent, onMissing, onSeen, onChanges, agentStatus, model, onModel }: {
     session: string | null; open: boolean; ready: boolean; notReady: string; focused: boolean; compact: boolean;
+    /** The agents' status (models offered) and this conversation's model; onModel: another one chosen. */
+    agentStatus: AgentStatus | null; model?: string; onModel: (m: string) => void;
     agent?: { id: string; name: string }; title?: string;
     onFocus: () => void; onCreate: () => Promise<string | null>; creating: boolean; onSent: () => void; onMissing: (id: string) => void;
     onSeen: (id: string, seq: number) => void; onChanges?: (n: number) => void;
@@ -398,6 +407,9 @@ function ChatPane({ session, open, ready, notReady, focused, compact, agent, tit
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                 {usage && usage.calls > 0 && <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0 }}>{usage.model ? `${usage.model} · ` : ''}{usage.calls} model call{usage.calls === 1 ? '' : 's'} · {tokens(usage.inputTokens + usage.outputTokens)}{usage.cost ? ` · ${Math.round(usage.cost * 100) / 100} premium requests` : ''}</Typography.Text>}
+                {!session?.startsWith('mcp-') && <ModelPicker status={agentStatus} width={compact ? 150 : 200} label="Model of this conversation"
+                    value={model ?? (nextModel() || (agentStatus?.effective ?? agentStatus?.settings)?.model || 'auto')}
+                    disabled={busy || !agentStatus?.sdk?.installed} onChange={onModel} />}
                 <Tooltip title={<span>Approve everything in this conversation: commands, file changes, Studio actions and tools go ahead without asking (as agent mode in VS Code). Still asked: test plans, what your team's agent policy keeps asking about, and anything after the agent may have read injected instructions. Off for new conversations.</span>}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, whiteSpace: 'nowrap', marginLeft: 'auto' }}><Switch size="small" checked={autoApprove} disabled={!session || session.startsWith('mcp-')} onChange={(v) => void switchAuto(v)} aria-label="Approve everything in this conversation" data-testid="auto-approve" />Approve all</span></Tooltip>
             </div>
