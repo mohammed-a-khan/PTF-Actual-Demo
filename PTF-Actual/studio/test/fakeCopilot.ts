@@ -49,6 +49,7 @@ class Session {
     };
   }
   on(h) { (st.handlers = st.handlers || []).push(h); return () => {}; }
+  async send(m) { st.lastPrompt = m.prompt; return 'msg-' + (++st.n); }
   async disconnect() {}
 }
 function firstStep(method, host) {

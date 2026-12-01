@@ -524,7 +524,7 @@ export interface AgentChange { path: string; state: 'new' | 'modified' | 'delete
 /** A file an agent conversation changed and nobody kept or undid yet: before = as it was before the conversation's first change (null: new). */
 export interface AgentReviewFile { session: string; title: string; busy: boolean; path: string; state: 'new' | 'modified' | 'deleted'; added: number; removed: number; before: string | null; after: string | null }
 export type AgentEventDef = { seq: number; at: number } & (
-    | { type: 'user'; text: string; context?: string } | { type: 'delta'; text: string } | { type: 'assistant'; text: string } | { type: 'reasoning'; text: string }
+    | { type: 'user'; text: string; context?: string; /** Files attached with #file. */ attached?: string[] } | { type: 'delta'; text: string } | { type: 'assistant'; text: string } | { type: 'reasoning'; text: string }
     | { type: 'tool-start'; id: string; tool: string; args: string; server?: string } | { type: 'tool-end'; id: string; ok: boolean; result: string }
     | { type: 'approval'; id: string; title: string; detail: string; kind: string } | { type: 'approval-done'; id: string; decision: string }
     | { type: 'error'; text: string } | { type: 'idle' } | { type: 'info'; text: string });

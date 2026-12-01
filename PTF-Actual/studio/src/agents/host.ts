@@ -12,6 +12,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { attachMentions } from './mentions';
 import { randomBytes } from 'crypto';
 import { Baselines } from './baselines';
 import type { StudioBrowser } from './browser';
@@ -1322,10 +1323,13 @@ How to work:
         const s = await this.get(id);
         if (s.busy) throw new Error('The agent is still working: wait, or stop it.');
         const ctx = this.context ? `[Studio screen: ${JSON.stringify(this.context).slice(0, 1500)}]\n\n` : '';
-        this.push(s, { type: 'user', text, ...(ctx ? { context: JSON.stringify(this.context).slice(0, 1500) } : {}) });
+        // #file mentions: those files go with the message (inside the repository, text, size-limited, secrets masked).
+        const att = attachMentions(text, s.mission?.workdir ?? this.d.repoRoot, this.d.mask);
+        this.push(s, { type: 'user', text, ...(ctx ? { context: JSON.stringify(this.context).slice(0, 1500) } : {}), ...(att.files.length ? { attached: att.files } : {}) });
+        if (att.skipped.length) this.push(s, { type: 'info', text: `Not attached: ${att.skipped.join('; ')}.` });
         s.busy = true;
         if (s.title === 'New chat') { s.title = text.replace(/\s+/g, ' ').slice(0, 80); this.saveList(); }
-        try { await s.sdk.send({ prompt: `${ctx}${text}` }); }
+        try { await s.sdk.send({ prompt: `${ctx}${text}${att.block}` }); }
         catch (e) { s.busy = false; this.push(s, { type: 'error', text: (e as Error).message.split('\n')[0] }); throw e; }
     }
 

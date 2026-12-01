@@ -2,7 +2,7 @@
 import type { AgentEventDef } from './api';
 
 export type Item =
-    | { kind: 'user'; seq: number; text: string }
+    | { kind: 'user'; seq: number; text: string; attached?: string[] }
     | { kind: 'assistant'; seq: number; text: string; streaming: boolean }
     | { kind: 'tool'; seq: number; id: string; tool: string; server?: string; args: string; done?: { ok: boolean; result: string; refused?: boolean } }
     | { kind: 'approval'; seq: number; id: string; title: string; detail: string; decided?: string; what?: string; once?: boolean }
@@ -19,7 +19,7 @@ export function toItems(events: AgentEventDef[]): Item[] {
     const approvals = new Map<string, Extract<Item, { kind: 'approval' }>>();
     for (const e of events) {
         switch (e.type) {
-            case 'user': live = null; out.push({ kind: 'user', seq: e.seq, text: e.text }); break;
+            case 'user': live = null; out.push({ kind: 'user', seq: e.seq, text: e.text, ...(e.attached?.length ? { attached: e.attached } : {}) }); break;
             case 'delta': if (!live) { live = { kind: 'assistant', seq: e.seq, text: '', streaming: true }; out.push(live); } live.text += e.text; break;
             case 'assistant': if (live) { live.text = e.text; live.streaming = false; } else out.push({ kind: 'assistant', seq: e.seq, text: e.text, streaming: false }); live = null; break;
             case 'tool-start': { live = null; const t = { kind: 'tool' as const, seq: e.seq, id: e.id, tool: e.tool, server: e.server, args: e.args }; tools.set(e.id, t); out.push(t); break; }
