@@ -7,7 +7,7 @@
  */
 import React from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Radio, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
-import { CaretRightOutlined, RobotOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
+import { CaretRightOutlined, RightOutlined, RobotOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { api, ApiError, baseHashesOf, DatePrecisionDef, DbCell, DbColumn, DbColumnInfo, DbCompareResponse, DbConnection, DbConnections, DbFeatureChecks, DbFeaturePreview, DbHistoryItem, DbObject, DbResult, DbSavedQuery } from '../api';
 import { useUnsaved } from '../unsaved';
@@ -636,7 +636,18 @@ export function Database() {
     // '' sends no environment: the server takes the new project's first one (never the environment of the project left).
     const setProject = (p: string) => { setProjectRaw(p); savePref('cs-studio-db-project', p); setEnvRaw(undefined); setObjects(null); void load(p, ''); };
     const setEnv = (e?: string) => { setEnvRaw(e); savePref('cs-studio-db-env', e); setObjects(null); void load(project, e); };
-    const setAlias = (a: string) => { setAliasRaw(a); savePref(`cs-studio-db-alias-${project}`, a); };
+    // Each connection has its own query: switching keeps the one being left (text, result, parameters) and brings back
+    // the one of the connection chosen (an empty query the first time), so a query is never shown under another connection.
+    const drafts = React.useRef(new Map<string, { ed: Editor; result: typeof result; error: typeof error; params: string[] }>());
+    const setAlias = (a: string) => {
+        if (a === alias) return;
+        if (alias) drafts.current.set(`${project}|${environment}|${alias}`, { ed, result, error, params });
+        const d = drafts.current.get(`${project}|${environment}|${a}`);
+        setEd(d?.ed ?? { file: null, text: '', dirty: false });
+        setResult(d?.result ?? null); setError(d?.error ?? null); setParams(d?.params ?? []);
+        if (fileInRoute && d?.ed.file !== fileInRoute) navigate(home(), true);
+        setAliasRaw(a); savePref(`cs-studio-db-alias-${project}`, a);
+    };
 
     // Tables, views and procedures of the chosen connection.
     React.useEffect(() => {
@@ -841,11 +852,11 @@ export function Database() {
                         <div style={{ padding: '0 10px 6px' }}><Input size="small" allowClear placeholder="Find a table, view or procedure" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find an object" /></div>
                         {!objects ? <Spin size="small" style={{ margin: '4px 14px' }} /> : objects.error ? <ConnectError alias={objects.alias} error={objects.error} onRetry={() => setRetry((n) => n + 1)} />
                             : objects.unsupported ? <Typography.Text type="secondary" style={{ display: 'block', padding: '0 12px', fontSize: 12 }}>Browsing is not available for {conn.type}; queries work.</Typography.Text>
-                            : <div className="db-objects">{shownObjects.slice(0, 400).map((o) => {
+                            : <ObjectTree objects={shownObjects} searching={!!find.trim()} connKey={`${project}|${environment}|${conn.alias}`} oneSchema={conn.type === 'mysql'} renderObject={(o) => {
                                 const k = `${o.schema}.${o.name}`; const cols = open[k];
                                 return (<div key={`${o.kind}:${k}`}>
                                     <div className="db-obj" onClick={() => (o.kind === 'table' || o.kind === 'view' ? toggleCols(o) : undefined)} title={k}>
-                                        {KIND_ICON[o.kind]}<span className="t">{o.schema && conn.type !== 'mysql' ? <span className="db-schema">{o.schema}.</span> : null}{o.name}</span>
+                                        {KIND_ICON[o.kind]}<span className="t">{o.name}</span>
                                         {o.rows !== undefined && <span className="item-id">{fmtCount(o.rows)}</span>}
                                         {(o.kind === 'table' || o.kind === 'view') && <Button size="small" type="link" className="db-obj-act" onClick={(e) => { e.stopPropagation(); selectRows(o); }}>Select</Button>}
                                         {!['mongodb', 'redis'].includes(conn.type) && <Tooltip title={`CREATE script of this ${o.kind}`}><Button size="small" type="link" className="db-obj-act" onClick={(e) => { e.stopPropagation(); void showDdl(o); }}>Script</Button></Tooltip>}
@@ -853,7 +864,7 @@ export function Database() {
                                     {cols && <div className="db-cols">{cols === 'loading' ? <Spin size="small" /> : typeof cols === 'string' ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{cols}</Typography.Text>
                                         : cols.map((c) => <div key={c.name} className="db-col">{c.key ? <KeyOutlined style={{ color: '#bf8700' }} /> : <span style={{ width: 14, display: 'inline-block' }} />}<span>{c.name}</span><span className="db-type">{c.type}{c.nullable ? '' : ' · not null'}</span></div>)}</div>}
                                 </div>);
-                            })}{shownObjects.length > 400 && <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px', fontSize: 12 }}>{shownObjects.length - 400} more: refine the search.</Typography.Text>}</div>}
+                            }} />}
                                 </>}
                         </div>,
                     },
@@ -946,6 +957,49 @@ export function Database() {
     </>);
 }
 
+
+const KIND_GROUPS: Array<{ kind: DbObject['kind']; label: string }> = [
+    { kind: 'table', label: 'Tables' }, { kind: 'view', label: 'Views' }, { kind: 'procedure', label: 'Stored procedures' }, { kind: 'function', label: 'Functions' },
+];
+const TREE_SHOWN = 300;
+
+/**
+ * A connection's objects as a tree: Tables, Views, Stored procedures, Functions (each with its count), and in each the
+ * schemas when there is more than one. All closed at first; a search opens every branch with a match.
+ */
+function ObjectTree({ objects, searching, connKey, oneSchema, renderObject }: { objects: DbObject[]; searching: boolean; connKey: string; oneSchema: boolean; renderObject: (o: DbObject) => React.ReactNode }) {
+    const [opened, setOpened] = React.useState<Set<string>>(new Set());
+    React.useEffect(() => { setOpened(new Set()); }, [connKey]);
+    const isOpen = (k: string) => searching || opened.has(k);
+    const toggle = (k: string) => setOpened((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+    const branch = (k: string, label: React.ReactNode, count: number, depth: number) => (
+        <div className="db-branch" role="treeitem" aria-expanded={isOpen(k)} tabIndex={0} style={{ paddingLeft: 8 + depth * 14 }}
+            onClick={() => toggle(k)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(k); } }}>
+            <RightOutlined className={`db-branch-caret${isOpen(k) ? ' open' : ''}`} /><span className="t">{label}</span><span className="item-id">{count.toLocaleString()}</span>
+        </div>);
+    const list = (items: DbObject[], key: string) => (<>
+        {items.slice(0, TREE_SHOWN).map(renderObject)}
+        {items.length > TREE_SHOWN && <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px 4px 40px', fontSize: 12 }} key={`${key}-more`}>{(items.length - TREE_SHOWN).toLocaleString()} more: find them with the search above.</Typography.Text>}
+    </>);
+    const groups = KIND_GROUPS.map((g) => ({ ...g, items: objects.filter((o) => o.kind === g.kind) })).filter((g) => g.items.length);
+    if (!groups.length) return <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px', fontSize: 12 }}>{searching ? 'Nothing matches.' : 'No objects.'}</Typography.Text>;
+    return (
+        <div className="db-objects" role="tree" aria-label="Database objects">
+            {groups.map((g) => {
+                const schemas = oneSchema ? [] : [...new Set(g.items.map((o) => o.schema || ''))].sort((a, b) => a.localeCompare(b));
+                return (<div key={g.kind}>
+                    {branch(g.kind, <>{KIND_ICON[g.kind]} {g.label}</>, g.items.length, 0)}
+                    {isOpen(g.kind) && (schemas.length > 1
+                        ? schemas.map((sc) => {
+                            const items = g.items.filter((o) => (o.schema || '') === sc);
+                            const k = `${g.kind}|${sc}`;
+                            return <div key={k}>{branch(k, sc || '(no schema)', items.length, 1)}{isOpen(k) && <div className="db-branch-items depth2">{list(items, k)}</div>}</div>;
+                        })
+                        : <div className="db-branch-items">{list(g.items, g.kind)}</div>)}
+                </div>);
+            })}
+        </div>);
+}
 
 /** A database connection that failed: the reason first, the driver's hints as a list, and Try again. */
 export function splitDbError(raw: string): { code?: string; reason: string; hints: string[] } {

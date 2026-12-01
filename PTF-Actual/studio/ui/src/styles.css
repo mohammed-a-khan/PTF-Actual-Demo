@@ -335,6 +335,16 @@ mark.intraline { background: var(--m-mark); color: inherit; padding: 0; border-r
 .db-obj:hover .db-obj-act { visibility: visible; }
 .db-schema { color: var(--muted, #6e7781); }
 .db-cols { padding: 2px 12px 6px 32px; }
+/* Objects as a tree: Tables / Views / Procedures / Functions, then schemas. */
+.db-branch { display: flex; align-items: center; gap: 6px; padding: 4px 12px 4px 8px; cursor: pointer; font-size: 12.5px; font-weight: 500; min-height: 26px; user-select: none; }
+.db-branch:hover, .db-branch:focus-visible { background: var(--hover-bg, rgba(127, 127, 127, 0.08)); outline: none; }
+.db-branch .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-branch-caret { font-size: 10px; transition: transform 0.15s; opacity: 0.7; }
+.db-branch-caret.open { transform: rotate(90deg); }
+.db-branch-items .db-obj { padding-left: 28px; }
+.db-branch-items.depth2 .db-obj { padding-left: 42px; }
+.db-branch-items .db-cols { padding-left: 48px; }
+.db-branch-items.depth2 .db-cols { padding-left: 62px; }
 .db-col { display: flex; gap: 6px; align-items: center; font-size: 12px; line-height: 20px; }
 .db-col .db-type { color: var(--muted, #6e7781); font-family: var(--mono); font-size: 11px; margin-left: auto; white-space: nowrap; }
 .db-params { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border-top: 1px solid var(--panel-border); font-size: 12px; }
