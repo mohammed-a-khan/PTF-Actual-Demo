@@ -32,6 +32,14 @@ export function projectFileReader(repoRoot: string): (rel: string) => Buffer {
 export const scenarioFileOk = (f: string) => /^test\/[A-Za-z0-9][\w.-]*\/load\/[\w.-]+\.load\.json$/.test(f);
 
 /** Values for a collection's requests in project/env; and the secret values (to mask them). */
+/** The project's sensitive configuration values (passwords, keys; ENCRYPTED: ones decrypted) by key: {env:KEY} in a browser path. */
+export function sensitiveConfig(repoRoot: string, project: string, environment: string, secretEnv: Record<string, string>): Record<string, string> {
+    try {
+        const r = resolveConfig({ repoRoot, project, environment, secretEnv, unmasked: true });
+        return Object.fromEntries(r.entries.filter((e) => e.sensitive && e.value).map((e) => [e.key, String(r.values?.[e.key] ?? e.value)]));
+    } catch { return {}; }
+}
+
 export function valuesFor(repoRoot: string, project: string, env: string, c: Pick<ApiCollection, 'variables'>, secretEnv: Record<string, string>): { values: Values; secrets: string[] } {
     const resolved = resolveConfig({ repoRoot, project, environment: env, secretEnv, unmasked: true });
     const values: Values = { vars: {}, config: resolved.values ?? {}, env: { ...process.env, ...secretEnv } };
@@ -60,7 +68,7 @@ function loadPath(repoRoot: string, project: string, environment: string, x: { c
     if (x.browserPath) {
         let def: BrowserPathDef;
         try { def = readBrowserPath(repoRoot, x.browserPath); } catch (e) { throw new Error(`${x.label}: the browser path ${x.browserPath} cannot be read: ${(e as Error).message}`); }
-        return { collection: { baseUrl: '', auth: { type: 'none' } }, requests: [], values: { vars: {}, config: {}, env: {} }, browser: { def, projectRoot: repoRoot, headless: !x.showBrowsers } };
+        return { collection: { baseUrl: '', auth: { type: 'none' } }, requests: [], values: { vars: {}, config: {}, env: {} }, browser: { def, projectRoot: repoRoot, headless: !x.showBrowsers, env: { ...sensitiveConfig(repoRoot, project, environment, secretEnv), ...secretEnv } } };
     }
     let c: ApiCollection;
     try { c = readCollection(repoRoot, x.collection!); } catch (e) { throw new Error(`${x.label}: the collection ${x.collection} cannot be read: ${(e as Error).message}`); }

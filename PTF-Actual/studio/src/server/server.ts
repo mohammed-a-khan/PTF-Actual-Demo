@@ -97,9 +97,10 @@ import { runInsights } from '../load/insights';
 import { BugInfo, planBugActions, stateCategories } from '../quality/bugLifecycle';
 import { LoadScenario, parseCsv, SlaProfile, validScenario, validSlaProfile } from '../load/scenario';
 import { maxUsers } from '../load/policy';
-import { prepareLoad, projectFileReader, scenarioFileOk, valuesFor, withVault } from '../load/prepare';
+import { prepareLoad, projectFileReader, scenarioFileOk, sensitiveConfig, valuesFor, withVault } from '../load/prepare';
 import { BrowserPathDef, importRecordedScenarios, readBrowserPath } from '../load/browserPath';
 import { browserPathFromActions, browserPathFromPages } from '../load/browserFromRecording';
+import { browserPathFromTrace, reportSteps, traceCalls, type TraceCall } from '../load/browserFromTrace';
 import { DEFAULT_REPORT_TEMPLATE, loadReportHtml, loadReportXlsx, REPORT_SECTIONS } from '../load/report';
 import { differentScenarios, htmlToPdf, loadComparisonDocx, loadComparisonHtml, loadReportDocx } from '../load/reportDocs';
 import { compareRuns as compareLoadRuns, explainRun } from '../load/explain';
@@ -5167,6 +5168,46 @@ export function createServer(opts: ServerOptions): StudioServer {
         const file = saveBrowserPath(project, made.path);
         log('load.browser.record', `Saved the browser path ${made.path.name} from a recording`, { file });
         return { path: made.path, skipped, steps: made.steps, file };
+    });
+    // A BDD UI scenario as browser users: a finished run of it made with TRACE_CAPTURE_MODE=always; its trace's browser
+    // actions, grouped by the scenario's BDD steps (src/load/browserFromTrace.ts).
+    app.post('/api/load/browser-paths/from-run', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const run = runner.get(str(b.run, 'run', { max: 80 }));
+        if (!run) throw new BadRequest('That run is no longer known: run the scenario again.');
+        if (run.request.project !== project) throw new BadRequest(`That run is of ${run.request.project}, not ${project}.`);
+        if (run.state === 'running') throw new BadRequest('The run has not finished yet.');
+        const reportDir = run.summary?.reportDir;
+        if (!reportDir) throw new BadRequest('The run wrote no report: was the scenario run?');
+        const runDir = path.dirname(reportDir);
+        let data: { suite?: { scenarios?: Array<{ name: string; status?: string; startTime?: string; endTime?: string }> } };
+        try { data = JSON.parse(fs.readFileSync(path.join(reportDir, 'report-data.json'), 'utf8')); } catch { throw new BadRequest('The run\'s report data cannot be read.'); }
+        const wanted = typeof b.scenario === 'string' && b.scenario ? b.scenario : undefined;
+        const sc = (data.suite?.scenarios ?? []).find((x) => !wanted || x.name === wanted);
+        if (!sc) throw new BadRequest(wanted ? `The run has no scenario "${wanted}".` : 'The run has no scenario.');
+        if (sc.status && sc.status !== 'passed') throw new BadRequest(`"${sc.name}" did not pass in that run (${sc.status}): a load test replays a passing run. Fix it and run it again.`);
+        const traces = (() => { try { return fs.readdirSync(path.join(runDir, 'traces')).filter((f) => f.endsWith('.zip')).map((f) => path.join(runDir, 'traces', f)); } catch { return []; } })();
+        if (!traces.length) throw new BadRequest('The run kept no browser trace: run the scenario with "As a load test" (TRACE_CAPTURE_MODE=always).');
+        // The scenario's trace: the one whose actions fall in the scenario's time.
+        const from = Date.parse(sc.startTime ?? '') || 0, to = Date.parse(sc.endTime ?? '') || Number.MAX_SAFE_INTEGER;
+        let calls: TraceCall[] | null = null;
+        for (const t of traces) {
+            let c: TraceCall[];
+            try { c = traceCalls(fs.readFileSync(t)); } catch { continue; }
+            const inside = c.filter((x) => x.t >= from - 5000 && x.t <= to + 5000).length;
+            if (inside && (!calls || inside > calls.filter((x) => x.t >= from - 5000 && x.t <= to + 5000).length)) calls = c;
+        }
+        if (!calls) throw new BadRequest('No browser trace of that scenario was found in the run.');
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: project, env: run.request.env }) : {};
+        const secrets = { ...sensitiveConfig(opts.repoRoot, project, run.request.env, secretEnv), ...secretEnv };
+        let made;
+        try { made = browserPathFromTrace(name, calls, reportSteps(sc as Parameters<typeof reportSteps>[0]), { secrets, browser: pathBrowser(run.request.browser) }); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.bdd', `Saved the browser path ${made.path.name} from the scenario "${sc.name}"`, { file });
+        return { path: made.path, skipped: made.skipped, steps: made.steps, file };
     });
     app.post('/api/load/browser-paths/from-pages', async (req) => {
         const b = body(req);

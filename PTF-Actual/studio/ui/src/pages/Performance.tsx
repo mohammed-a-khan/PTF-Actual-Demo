@@ -7,7 +7,7 @@ import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
 import { RobotOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
-import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo } from '../api';
+import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo, CatalogFeature } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
@@ -38,7 +38,7 @@ type Req = { id: string; name: string; method: string; recordedThinkMs?: number 
 const VERB: Record<string, string> = { click: 'Click', fill: 'Fill', type: 'Fill', select: 'Select', navigate: 'Open', check: 'Check', uncheck: 'Uncheck', hover: 'Hover', press: 'Press', assertion: 'Check', validation: 'Check', verify: 'Check', wait: 'Wait', conditional: 'If', dialog_accept: 'Accept the next dialog', dialog_dismiss: 'Dismiss the next dialog' };
 /** A recorded browser step in words (as in the results: src/load/browserPath.ts actionLabel). */
 /** The New scenario dialog: browser users (a saved path, pages to visit, or a recording) or API requests. */
-type NewForm = { name: string; kind: 'api' | 'browser' | 'db'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording'; pages: string; rec?: string; signIn: number | null; dbAlias?: string; stmts: DbStatement[] };
+type NewForm = { name: string; kind: 'api' | 'browser' | 'db'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording' | 'bdd'; pages: string; rec?: string; /** A BDD scenario: its feature, its name, the traced run of it. */ feature?: string; scenario?: string; bddRun?: { id: string; state: string; error?: string }; signIn: number | null; dbAlias?: string; stmts: DbStatement[] };
 const NEW_STMT: DbStatement = { name: '', sql: '', contains: '' };
 const stepText = (a: BrowserActionDef): string => a.description || `${VERB[a.type] ?? a.type} ${a.semanticOverride || (a.element?.text?.trim() ? `"${a.element.text.trim()}"` : '') || a.selector || a.url || a.key || ''}`.trim();
 const flatRequests = (c: ApiCollectionDef): Req[] => {
@@ -1504,25 +1504,46 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const newPath = form.kind === 'browser' && form.bsrc !== 'saved';
     // Recordings to make a browser path from (the Recorder's, finished ones).
     React.useEffect(() => { if (creating && newPath && form.bsrc === 'recording' && recs === null) void api.recList().then((r) => setRecs(r.recordings.filter((x) => x.state === 'finished'))).catch(() => setRecs([])); }, [creating, newPath, form.bsrc]); // eslint-disable-line react-hooks/exhaustive-deps
+    // BDD scenarios of the project (the Run screen's catalog), for browser users replaying one.
+    const [bddCat, setBddCat] = React.useState<CatalogFeature[] | null>(null);
+    React.useEffect(() => {
+        if (!creating || !newPath || form.bsrc !== 'bdd' || bddCat) return;
+        void api.runCatalog().then((c) => { const dir = c.projectFolders[project]; setBddCat(c.features.filter((f) => !f.parseError && (!dir || f.path.startsWith(`${dir}/`)))); }).catch(() => setBddCat([]));
+    }, [creating, newPath, form.bsrc]); // eslint-disable-line react-hooks/exhaustive-deps
+    /** Run the chosen scenario once with a browser trace (headless); the path is made from that run. */
+    const traceScenario = async () => {
+        if (!form.feature || !form.scenario) return;
+        try {
+            const r = await api.startRun({ project, env: env ?? envs[0], features: [form.feature], scenarios: [form.scenario], headless: true, variables: { TRACE_CAPTURE_MODE: 'always' } });
+            if (!r) return;
+            setForm((f) => ({ ...f, bddRun: { id: r.id, state: 'running' } }));
+            for (;;) {
+                await new Promise((x) => setTimeout(x, 1500));
+                const x = await api.run(r.id, 1e9);
+                if (x.state !== 'running') { setForm((f) => (f.bddRun?.id === r.id ? { ...f, bddRun: { id: r.id, state: x.state, ...(x.state !== 'passed' ? { error: x.message ?? `The scenario ${x.state}: open it in Runs to see why; a load test replays a passing run.` } : {}) } } : f)); return; }
+            }
+        } catch (e) { message.error(errText(e)); }
+    };
     const pathRequest = async (save: boolean): Promise<BrowserPathMade> => {
         const name = form.name.trim() || 'Browser path';
+        if (form.bsrc === 'bdd') return api.loadBrowserPathFromRun({ project, name, run: form.bddRun!.id, scenario: form.scenario, save });
         if (form.bsrc === 'pages') return api.loadBrowserPathFromPages({ project, name, pages: form.pages.split('\n'), save });
         const rec = await api.recGet(form.rec!);
         return api.loadBrowserPathFromRecording({ project, name, script: rec.script ?? '', testIdAttribute: rec.testIdAttribute, signIn: form.signIn, save });
     };
     // What the browser users will do, previewed while the dialog is filled in.
-    const madeKey = newPath ? JSON.stringify([form.bsrc, form.bsrc === 'pages' ? form.pages : form.rec, form.signIn]) : '';
+    const madeKey = newPath ? JSON.stringify([form.bsrc, form.bsrc === 'pages' ? form.pages : form.bsrc === 'bdd' ? `${form.bddRun?.id}:${form.bddRun?.state}` : form.rec, form.signIn]) : '';
     const latestKey = React.useRef('');
     latestKey.current = madeKey;
     React.useEffect(() => {
-        if (!creating || !newPath || (form.bsrc === 'pages' ? !form.pages.trim() : !form.rec)) { setMade(null); return; }
+        if (!creating || !newPath || (form.bsrc === 'pages' ? !form.pages.trim() : form.bsrc === 'bdd' ? form.bddRun?.state !== 'passed' : !form.rec)) { setMade(null); return; }
         const key = madeKey;
         const t = setTimeout(() => { void pathRequest(false).then((r) => { if (key === latestKey.current) setMade({ key, r }); }, (e) => { if (key === latestKey.current) setMade({ key, error: errText(e) }); }); }, 400);
         return () => clearTimeout(t);
     }, [creating, madeKey]); // eslint-disable-line react-hooks/exhaustive-deps
     const formUser = form.kind === 'db' ? (dbMade?.collection ? 'new' : undefined) : form.kind === 'api' ? form.coll : form.bsrc === 'saved' ? form.bpath : made?.r ? 'new' : undefined;
     const formNameProblem = nameProblem(form.name, 'scenario');
-    const formUserProblem = formUser ? null : form.kind === 'db' ? dbMade!.problems[0] : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : (made?.error ?? 'Choose a recording.');
+    const formUserProblem = formUser ? null : form.kind === 'db' ? dbMade!.problems[0] : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : form.bsrc === 'bdd' ? (form.bddRun?.error ?? made?.error ?? (form.bddRun?.state === 'running' ? 'Running the scenario…' : 'Choose a scenario and run it once.')) : (made?.error ?? 'Choose a recording.');
     useEscapeCloses(creating, () => setCreating(false));
     useEscapeCloses(importing, () => setImporting(false));
     const createScenario = async () => {
@@ -1581,7 +1602,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     </div>}
                     {mode === 'scenarios' && <div className="filter-row">
                         <Tooltip title="Load-test the app's pages with real browsers (UI), or its API with requests">
-                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!project} onClick={() => { setForm({ name: '', kind: 'browser', coll: collections[0]?.file, bpath: paths[0]?.file, bsrc: paths.length ? 'saved' : 'pages', pages: '', signIn: null, stmts: [{ ...NEW_STMT }] }); setDbConns(null); setRecs(null); setMade(null); setFormTouched(false); setCreating(true); }}>New scenario</Button>
+                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!project} onClick={() => { setForm({ name: '', kind: 'browser', coll: collections[0]?.file, bpath: paths[0]?.file, bsrc: paths.length ? 'saved' : 'bdd', pages: '', signIn: null, stmts: [{ ...NEW_STMT }] }); setDbConns(null); setRecs(null); setMade(null); setFormTouched(false); setCreating(true); }}>New scenario</Button>
                         </Tooltip>
                         <Tooltip title="Record what an app, a browser or the BDD tests send, as a user path"><Button size="small" disabled={!project} onClick={() => setRecording(true)}>Record</Button></Tooltip>
                         <Tooltip title="An OpenAPI description (its text or its address) becomes an API collection and a load scenario that runs its operations"><Button size="small" icon={<ImportOutlined />} disabled={!project} onClick={() => setFromSpec({ text: '', url: '', name: '', writes: false })}>From OpenAPI</Button></Tooltip>
@@ -1659,10 +1680,23 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     ? <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.coll} onChange={(v) => setForm({ ...form, coll: v })} options={collections.map((c) => ({ value: c.file, label: `${c.name} (${c.requests} request${c.requests === 1 ? '' : 's'})` }))} aria-label="Collection" />
                     : <>
                         <Segmented size="small" value={form.bsrc} onChange={(v) => setForm({ ...form, bsrc: v as NewForm['bsrc'], signIn: null })} aria-label="What the browser users do"
-                            options={[{ value: 'pages', label: 'Pages to visit' }, { value: 'recording', label: 'A recorded journey' }, { value: 'saved', label: `A saved path${paths.length ? ` (${paths.length})` : ''}`, disabled: !paths.length }]} />
+                            options={[{ value: 'bdd', label: 'A BDD scenario' }, { value: 'pages', label: 'Pages to visit' }, { value: 'recording', label: 'A recorded journey' }, { value: 'saved', label: `A saved path${paths.length ? ` (${paths.length})` : ''}`, disabled: !paths.length }]} />
                         {form.bsrc === 'saved' && <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.bpath} onChange={(v) => setForm({ ...form, bpath: v })} options={paths.map((b) => ({ value: b.file, label: `${b.name} (${b.actions} steps)` }))} aria-label="Browser path" />}
                         {form.bsrc === 'pages' && <Input.TextArea className="mono" autoSize={{ minRows: 4, maxRows: 10 }} value={form.pages} onChange={(e) => setForm({ ...form, pages: e.target.value })} aria-label="Page addresses"
                             placeholder={'One address per line, opened in turn by every user:\nhttps://shop.example.test/\n/products\n/cart'} />}
+                        {form.bsrc === 'bdd' && <>
+                            <Select showSearch optionFilterProp="label" style={{ width: '100%' }} loading={bddCat === null} value={form.feature} aria-label="Feature" placeholder={bddCat?.length === 0 ? `No features in ${project}` : 'Feature'}
+                                onChange={(v) => setForm({ ...form, feature: v, scenario: bddCat?.find((f) => f.path === v)?.scenarios[0]?.name, bddRun: undefined })}
+                                options={(bddCat ?? []).map((f) => ({ value: f.path, label: `${f.name} · ${f.path}` }))} />
+                            <Space.Compact style={{ width: '100%' }}>
+                                <Select showSearch optionFilterProp="label" style={{ flex: 1 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
+                                    onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined })}
+                                    options={(bddCat?.find((f) => f.path === form.feature)?.scenarios ?? []).map((x) => ({ value: x.name, label: x.outline ? `${x.name} (outline: the first example)` : x.name }))} />
+                                <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace): its browser actions become the users' steps, each Given / When / Then one transaction">
+                                    <Button type="primary" ghost loading={form.bddRun?.state === 'running'} disabled={!form.scenario} onClick={() => void traceScenario()}>{form.bddRun?.state === 'passed' ? 'Run it again' : 'Run it once'}</Button></Tooltip>
+                            </Space.Compact>
+                            {form.bddRun?.state === 'running' && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Running the scenario with your framework… (as on the Run screen)</Typography.Text>}
+                        </>}
                         {form.bsrc === 'recording' && <Space.Compact style={{ width: '100%' }}>
                             <Select showSearch optionFilterProp="label" style={{ flex: 1 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
                                 placeholder={recs?.length === 0 ? 'No recordings yet: record one in Tests → Recorder' : 'A recording made in the Recorder'}

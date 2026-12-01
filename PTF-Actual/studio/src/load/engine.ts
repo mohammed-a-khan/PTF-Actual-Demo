@@ -235,7 +235,7 @@ export interface PopulationInput {
     requests: ApiRequest[];
     values: Values;
     secrets?: string[];
-    browser?: { def: BrowserPathDef; projectRoot: string; headless: boolean };
+    browser?: { def: BrowserPathDef; projectRoot: string; headless: boolean; env?: Record<string, string> };
     /** Tests: a ready user path. */
     userPath?: UserPath;
     /** Logic of the path (Init / Actions / End) instead of the requests in order. */
@@ -262,7 +262,7 @@ export interface EngineInput {
     /** The environment's name (SQL actions only read in production-like environments). */
     environment?: string;
     /** Browser users (built where the run happens: Playwright objects do not cross threads). */
-    browser?: { def: BrowserPathDef; projectRoot: string; headless: boolean };
+    browser?: { def: BrowserPathDef; projectRoot: string; headless: boolean; env?: Record<string, string> };
     /** Secret values to hide in error samples. */
     secrets?: string[];
     /** More user paths, each with its share of the users (the main path gets the rest). */
@@ -377,7 +377,7 @@ export class LoadEngine {
         this.shared = new PathShared(() => this.active, () => this.stopping);
         const sleep = (ms: number, stopped: () => boolean) => this.sleep(ms, { get stop() { return stopped(); } });
         const build = (x: Pick<PopulationInput, 'collection' | 'requests' | 'values' | 'secrets' | 'browser' | 'userPath' | 'logic' | 'wan'>): UserPath => x.userPath
-            ?? (x.browser ? browserUserPath(x.browser.def, { projectRoot: x.browser.projectRoot, headless: x.browser.headless, timeout: scenario.timeout, row: (i) => this.rowFor(i), ...(x.wan ? { wan: x.wan } : {}),
+            ?? (x.browser ? browserUserPath(x.browser.def, { projectRoot: x.browser.projectRoot, headless: x.browser.headless, ...(x.browser.env ? { env: x.browser.env } : {}), timeout: scenario.timeout, row: (i) => this.rowFor(i), ...(x.wan ? { wan: x.wan } : {}),
                 proxy: (() => { const l = this.input.connection?.proxyLabel(x.browser!.def.startUrl); return l ? l.split(' ')[0] : undefined; })() })
                 : apiUserPath({ ...x, connection: this.input.connection, timeout: scenario.timeout, row: (i) => this.rowFor(i), readFile, projectRoot: this.input.projectRoot, environment: this.input.environment, shared: this.shared, sleep,
                     ...(scenario.apm ? { apm: { tagging: scenario.apm, scenario: scenario.name, run: this.runId } } : {}) }));

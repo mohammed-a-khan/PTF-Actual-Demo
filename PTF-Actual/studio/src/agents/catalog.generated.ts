@@ -1391,6 +1391,15 @@ export const CALLS: CatalogCall[] = [
   "result": "BrowserPathMade"
  },
  {
+  "name": "loadBrowserPathFromRun",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/browser-paths/from-run",
+  "args": "b: { project: string; name: string; run: string; scenario?: string; save?: boolean }",
+  "body": "b",
+  "result": "BrowserPathMade"
+ },
+ {
   "name": "loadBrowserPathFromPages",
   "area": "load",
   "method": "POST",
