@@ -168,6 +168,7 @@ import { checkFeature, projectOfFeature, DEFAULT_STEP_PATHS, definitionFor, extr
 import { classNameFor, generateStep, insertStep, methodSource, StepGenError } from '../lang/stepGen';
 import { scanLines } from '../scanner/scanner';
 import { allReportFiles, buildArgs, frameworkCli, frameworkReadsScenarios, maskSecrets, RunInfo, RunRequest, TestRunner } from '../run/runner';
+import { useReportCacheDir } from '../run/reportCache';
 import { timingSafeEqual as tse } from 'crypto';
 import { allowlistSet } from '../scanner/allowlist';
 import { ActivityLog } from '../core/activity';
@@ -355,6 +356,8 @@ export function createServer(opts: ServerOptions): StudioServer {
     // Files up to 5 MB can be edited; JSON escaping can double the size of a request body.
     const app = Fastify({ logger: false, bodyLimit: 12 * 1024 * 1024 });
     const settings = opts.home ? new SettingsStore(opts.home) : null;
+    // What the screens take from run reports, kept on this computer's own disk (read again only when a report changes).
+    if (opts.home) useReportCacheDir(opts.home);
     const personal = () => settings?.get() ?? { ...DEFAULT_SETTINGS };
     /** The Studio's own network connection (Settings → Network); the proxy password is a Studio secret. */
     // The computer's proxy (system mode) and the PAC file's text, read in the background (at start, when the
@@ -3082,8 +3085,23 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/healing', async (req) => {
         const r = healGroups(req.query as Record<string, string>);
         // Updated page objects: the line (found again for updates made before it was kept) and whether the change
-        // is still to commit, or in which commit it went.
-        const pending = new Set((await git.status().catch(() => ({ files: [] as Array<{ path: string }> }))).files.map((f) => f.path));
+        // is still to commit, or in which commit it went. Git is asked once, about those files only (a whole-repository
+        // status and one log per element were slow on a large repository or a network drive).
+        const changed = r.groups.map((g) => g.change).filter((c): c is NonNullable<typeof c> => !!c);
+        const files = [...new Set(changed.map((c) => c.file))];
+        const pending = new Set<string>();
+        const commits: Array<{ sha: string; subject: string; date: string; files: Set<string> }> = [];
+        if (files.length) {
+            const st = await runGit(['status', '--porcelain', '-z', '--', ...files], { cwd: opts.repoRoot, allowFailure: true, env: { GIT_LITERAL_PATHSPECS: '1' } });
+            for (const e of st.stdout.split('\0')) if (e.length > 3) pending.add(e.slice(3));
+            const since = changed.map((c) => c.at).filter(Boolean).sort()[0];
+            const lg = await runGit(['log', ...(since ? [`--since=${since}`] : []), '--format=%x01%H%x00%s%x00%aI', '--name-only', '--', ...files], { cwd: opts.repoRoot, allowFailure: true, env: { GIT_LITERAL_PATHSPECS: '1' } });
+            for (const block of lg.stdout.split('\x01').slice(1)) {
+                const [head, ...rest] = block.split('\n');
+                const [sha, subject, date] = head.split('\0');
+                if (sha) commits.push({ sha, subject, date, files: new Set(rest.map((x) => x.trim()).filter(Boolean)) });
+            }
+        }
         for (const g of r.groups) {
             const ch = g.change;
             if (!ch) continue;
@@ -3097,9 +3115,9 @@ export function createServer(opts: ServerOptions): StudioServer {
             }
             let commit: { sha: string; subject: string; date: string } | undefined;
             if (!pending.has(ch.file)) {
-                const lg = await runGit(['log', '-1', `--since=${ch.at}`, '--format=%H%x00%s%x00%aI', '--', ch.file], { cwd: opts.repoRoot, allowFailure: true });
-                const [sha, subject, date] = lg.stdout.trim().split('\0');
-                if (sha) commit = { sha, subject, date };
+                // The newest commit of the file since the change (git log lists the newest first).
+                const c = commits.find((x) => x.files.has(ch.file) && (!ch.at || Date.parse(x.date) >= Date.parse(ch.at) - 1000));
+                if (c) commit = { sha: c.sha, subject: c.subject, date: c.date };
             }
             Object.assign(ch, { uncommitted: pending.has(ch.file), ...(commit ? { commit } : {}) });
         }

@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
+import { repoWritten } from './changes';
 import { UserError } from './errors';
 
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?$/i;
@@ -68,6 +69,7 @@ export function safeRepoPath(root: string, rel: string, opts: { write?: boolean;
 
 /** Write via a new temporary file next to the target (never follows an existing temp file). */
 export function writeFileInRepo(abs: string, data: string | Buffer, opts: { exclusive?: boolean } = {}): void {
+    repoWritten();
     if (opts.exclusive) { fs.writeFileSync(abs, data, { flag: 'wx' }); return; }
     const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(6).toString('hex')}.tmp`);
     fs.writeFileSync(tmp, data, { flag: 'wx' });

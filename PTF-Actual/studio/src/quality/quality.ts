@@ -15,6 +15,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { RunInfo, RunSummary, ScenarioResult, readReport } from '../run/runner';
+import { fromReport } from '../run/reportCache';
 import { CatalogFeature } from '../run/catalog';
 
 export type QualityClass = 'new-failure' | 'failing' | 'flaky' | 'fixed' | 'stable' | 'skipped';
@@ -167,8 +168,8 @@ export function collectRuns(studioRuns: RunInfo[], reportFiles: string[], repoRo
         let summary: RunSummary, at: string;
         try {
             summary = readReport(f);
-            const data = JSON.parse(fs.readFileSync(f, 'utf8')) as { suite?: { startTime?: string; name?: string } };
-            at = data.suite?.startTime && !isNaN(Date.parse(data.suite.startTime)) ? new Date(data.suite.startTime).toISOString() : fs.statSync(f).mtime.toISOString();
+            const start = fromReport(f, 'startTime', (data: { suite?: { startTime?: string } }) => (data.suite?.startTime && !isNaN(Date.parse(data.suite.startTime)) ? new Date(data.suite.startTime).toISOString() : null));
+            at = start ?? fs.statSync(f).mtime.toISOString();
         } catch { continue; }
         if (!summary.scenarios.length) continue;
         const id = 'report:' + path.relative(repoRoot, dir).split(path.sep).join('/');

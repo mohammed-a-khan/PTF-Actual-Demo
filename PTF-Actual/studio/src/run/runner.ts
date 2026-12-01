@@ -20,6 +20,7 @@ import { CodePause, InspectorSession, inspectorUrl } from '../debug/inspector';
 import { UserError } from '../core/errors';
 import { frameworkPackages } from '../lang/steps';
 import { systemTool } from '../secrets/protector';
+import { fromReport } from './reportCache';
 
 export interface RunRequest {
     /** A rerun of another run's failed scenarios: that run (so "Run again" can offer what it ran). */
@@ -199,17 +200,35 @@ export function runEnvOf(r: RunRequest): Record<string, string> {
 const REPORT_FILES = ['reports/report-data.json', 'report-data.json', 'consolidated-data.json'];
 
 /** Every report data file under the folders the framework writes to (one and two levels deep). */
+/** A run's artifact folders: they never hold a report data file (not looked into: slow on a network drive). */
+const ARTIFACT_DIRS = new Set(['node_modules', 'videos', 'uploads', 'traces', 'screenshots', 'screencasts', 'har', 'flaky', 'downloads', 'console-logs', 'attachments', 'logs']);
+/** The report files found under the report folders, reused for a few seconds (several screens ask in a row). */
+const REPORT_LIST_REUSE_MS = 5000;
+const reportLists = new Map<string, { at: number; files: string[] }>();
+/** Report files changed (a run started or finished): look again. */
+export function reportsChanged(): void { reportLists.clear(); }
+
 function reportFiles(root: string, bases: string[]): string[] {
+    const key = `${path.resolve(root)}\0${bases.join('\0')}`;
+    const hit = reportLists.get(key);
+    if (hit && Date.now() - hit.at < REPORT_LIST_REUSE_MS) return [...hit.files];
     const out: string[] = [];
+    // One listing per folder (its report files are found in it): no existence check per possible file name.
     const visit = (dir: string, depth: number) => {
-        for (const f of REPORT_FILES) { const p = path.join(dir, f); if (fs.existsSync(p)) out.push(p); }
-        if (depth === 0) return;
         let entries: fs.Dirent[] = [];
         try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-        for (const e of entries) if (e.isDirectory() && e.name !== 'node_modules') visit(path.join(dir, e.name), depth - 1);
+        const names = new Set(entries.map((e) => e.name));
+        for (const f of REPORT_FILES) {
+            const [first, second] = f.split('/');
+            if (second === undefined) { if (names.has(first)) out.push(path.join(dir, first)); }
+            else if (depth === 0 && names.has(first)) { const p = path.join(dir, f); if (fs.existsSync(p)) out.push(p); }
+        }
+        if (depth === 0) return;
+        for (const e of entries) if (e.isDirectory() && !ARTIFACT_DIRS.has(e.name.toLowerCase())) visit(path.join(dir, e.name), depth - 1);
     };
     for (const b of bases) visit(path.resolve(root, b), 2);
-    return out;
+    reportLists.set(key, { at: Date.now(), files: out });
+    return [...out];
 }
 
 /** Where the framework writes results: REPORTS_BASE_DIR / REPORT_PATH (from config) and the defaults. */
@@ -220,6 +239,7 @@ export function reportBases(reportDirs: string[] = []): string[] {
 /** Report files that exist before a run starts (so an old report is never shown as this run's). */
 export function snapshotReports(root: string, reportDirs: string[] = []): Map<string, number> {
     const m = new Map<string, number>();
+    reportsChanged(); // always what is on disk now
     for (const f of reportFiles(root, reportBases(reportDirs))) { try { m.set(f, fs.statSync(f).mtimeMs); } catch { /* gone */ } }
     return m;
 }
@@ -230,6 +250,7 @@ export function snapshotReports(root: string, reportDirs: string[] = []): Map<st
  * projects[].scenarios, durations in seconds) and per-project folders.
  */
 export function findResults(root: string, since: number, before: Map<string, number> = new Map(), reportDirs: string[] = []): RunSummary | null {
+    reportsChanged(); // always what is on disk now
     const fresh = reportFiles(root, reportBases(reportDirs))
         .map((f) => { try { return { f, t: fs.statSync(f).mtimeMs }; } catch { return null; } })
                 // New since the run started: not in the before-run snapshot, or changed since. The 2 s
@@ -249,7 +270,10 @@ export function allReportFiles(root: string, reportDirs: string[] = []): string[
 
 /** The results in a framework report data file. */
 export function readReport(json: string): RunSummary {
-    const data = JSON.parse(fs.readFileSync(json, 'utf8'));
+    return fromReport(json, 'summary', (data) => summaryOf(data, json));
+}
+
+function summaryOf(data: any, json: string): RunSummary { // eslint-disable-line @typescript-eslint/no-explicit-any
     const consolidated = Array.isArray(data.projects) && !data.suite;
     const raw: Array<Record<string, unknown>> = data.suite?.scenarios
         ?? (consolidated ? data.projects.flatMap((p: { name?: string; scenarios?: Array<Record<string, unknown>> }) => (p.scenarios ?? []).map((sc) => ({ ...sc, project: p.name }))) : undefined)

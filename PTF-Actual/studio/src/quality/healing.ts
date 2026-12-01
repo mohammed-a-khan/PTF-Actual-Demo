@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type * as TS from 'typescript';
 import { QualityRun } from './quality';
+import { fromReport } from '../run/reportCache';
 
 export interface HealEvent {
     run: string; at: string; scenario: string; feature: string; step: string;
@@ -69,9 +70,14 @@ const keyOf = (e: Pick<HealEvent, 'pageClass' | 'property' | 'element' | 'origin
 
 /** The heals in a run's report data file (suite.scenarios[].steps[].aiData). */
 export function healsInReport(json: string, run: Pick<QualityRun, 'id' | 'at'>): HealEvent[] {
-    let data: { suite?: { scenarios?: Array<Record<string, unknown>> } };
-    try { data = JSON.parse(fs.readFileSync(json, 'utf8')); } catch { return []; }
-    const out: HealEvent[] = [];
+    // Read once per file (and kept while it does not change): see run/reportCache.
+    let found: Array<Omit<HealEvent, 'run' | 'at'>>;
+    try { found = fromReport(json, 'heals', healsOf); } catch { return []; }
+    return found.map((h) => ({ run: run.id, at: run.at, ...h }));
+}
+
+function healsOf(data: { suite?: { scenarios?: Array<Record<string, unknown>> } }): Array<Omit<HealEvent, 'run' | 'at'>> {
+    const out: Array<Omit<HealEvent, 'run' | 'at'>> = [];
     for (const sc of data.suite?.scenarios ?? []) {
         for (const st of (Array.isArray(sc.steps) ? sc.steps : []) as Array<Record<string, unknown>>) {
             const ai = st.aiData as { healings?: unknown[]; healing?: unknown } | undefined;
@@ -79,7 +85,7 @@ export function healsInReport(json: string, run: Pick<QualityRun, 'id' | 'at'>):
             for (const h of list) {
                 if (!h || h.success !== true || typeof h.healedLocator !== 'string' || !h.healedLocator) continue;
                 out.push({
-                    run: run.id, at: run.at, scenario: String(sc.name ?? ''), feature: String(sc.feature ?? ''), step: String(st.name ?? ''),
+                    scenario: String(sc.name ?? ''), feature: String(sc.feature ?? ''), step: String(st.name ?? ''),
                     element: String(h.element ?? h.originalLocator ?? 'Element'),
                     ...(typeof h.pageClass === 'string' && h.pageClass ? { pageClass: h.pageClass } : {}),
                     ...(typeof h.property === 'string' && h.property ? { property: h.property } : {}),
