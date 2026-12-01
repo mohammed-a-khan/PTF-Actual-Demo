@@ -56,6 +56,7 @@ import { TestPlans } from './pages/TestPlans';
 import { Coverage } from './pages/Coverage';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
+import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
 type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
@@ -146,21 +147,6 @@ function placeName(hash: string): string {
     const last = parts.length ? parts[parts.length - 1].split('/').pop()! : '';
     const item = last && !/^\d+$/.test(last) ? last : parts.length > 1 ? parts[parts.length - 2].split('/').pop()! : last;
     return item ? `${page} › ${item.length > 40 ? item.slice(0, 39) + '…' : item}` : page;
-}
-
-/** The Studio's own Back and Forward (the browser's buttons and Alt+← / Alt+→ do the same). */
-function BackForward() {
-    const { back, forward, go } = useBackForward();
-    return (
-        <Space.Compact>
-            <Tooltip title={back === null ? 'Nothing to go back to' : `Back to ${back ? placeName(back) : 'the previous screen'} (Alt+←)`}>
-                <Button icon={<LeftOutlined />} aria-label={back === null ? 'Back (nothing to go back to)' : `Back to ${back ? placeName(back) : 'the previous screen'}`} disabled={back === null} onClick={() => go(-1)} />
-            </Tooltip>
-            <Tooltip title={forward === null ? 'Nothing to go forward to' : `Forward to ${forward ? placeName(forward) : 'the next screen'} (Alt+→)`}>
-                <Button icon={<RightOutlined />} aria-label={forward === null ? 'Forward (nothing to go forward to)' : `Forward to ${forward ? placeName(forward) : 'the next screen'}`} disabled={forward === null} onClick={() => go(1)} />
-            </Tooltip>
-        </Space.Compact>
-    );
 }
 
 function BranchMenu() {
@@ -489,6 +475,21 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
     // Copilot panel (every screen) and the screen it is told about.
     const [agentOpen, setAgentOpen] = React.useState(false);
+    // Go to anything (Ctrl+K) and the keyboard shortcuts (?).
+    const [goToOpen, setGoToOpen] = React.useState(false);
+    const [helpOpen, setHelpOpen] = React.useState(false);
+    useNavShortcuts(React.useCallback(() => setGoToOpen(true), []), React.useCallback(() => setHelpOpen(true), []));
+    const screens = React.useMemo(() => (Object.entries(PAGE_INFO) as Array<[Page, { title: string; about: string }]>).map(([p, i]) => ({ page: p, title: i.title, about: i.about })), []);
+    const goToActions: GoToAction[] = [
+        { key: 'copilot', label: 'Ask Copilot', hint: 'Open the Copilot chat (Ctrl+I)', run: () => setAgentOpen(true) },
+        { key: 'run', label: 'Run tests', hint: 'Pick features, tags or scenarios and run them', run: () => navigate(['runs'], false, { menu: true }) },
+        { key: 'record', label: 'Record a test', hint: 'Record a browser session as a framework feature', run: () => navigate(['recorder'], false, { menu: true }) },
+        { key: 'load', label: 'New load test', hint: 'Performance: browser, API or database users', run: () => navigate(['perf'], false, { menu: true }) },
+        { key: 'query', label: 'Query a database', hint: 'Database screen', run: () => navigate(['db'], false, { menu: true }) },
+        { key: 'health', label: 'Health check', hint: 'Tools, framework, browsers, configuration', run: () => navigate(['health'], false, { menu: true }) },
+        { key: 'theme', label: dark ? 'Light theme' : 'Dark theme', hint: 'Switch the theme', run: onToggleTheme },
+        { key: 'keys', label: 'Keyboard shortcuts', hint: '?', run: () => setHelpOpen(true) },
+    ];
     // Two conversations side by side: the panel is wider.
     const [agentWide, setAgentWide] = React.useState(false);
     const closeAgent = React.useCallback(() => setAgentOpen(false), []);
@@ -542,7 +543,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     <Typography.Text strong style={{ fontSize: 15 }}>Test Studio</Typography.Text>
                 </Space>
                 <Divider type="vertical" />
-                <BackForward />
+                <NavControls placeName={placeName} onGoTo={() => setGoToOpen(true)} />
                 <RepoSwitcher repoRoot={repoRoot} />
                 <BranchMenu />
                 {status?.upstreamGone && <Tooltip title={`${status.upstream ?? 'The remote branch'} was deleted on the server (often after its pull request was merged). Push publishes it again; or switch to another branch.`}><Badge status="warning" text="remote branch deleted" /></Tooltip>}
@@ -551,6 +552,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                 <Tooltip title="Copilot: ask about this screen or give a task (Ctrl+I)"><Button type={agentOpen ? 'primary' : 'default'} icon={<RobotOutlined />} onClick={() => setAgentOpen((o) => !o)} aria-label="Copilot">Copilot</Button></Tooltip>
                 <Tooltip title={dark ? 'Light theme' : 'Dark theme'}><Button type="text" aria-label={dark ? 'Light theme' : 'Dark theme'} icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={onToggleTheme} /></Tooltip>
             </Layout.Header>
+            <GoToPalette open={goToOpen} onClose={() => setGoToOpen(false)} screens={screens} placeName={placeName} actions={goToActions} />
+            <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
             <Layout>
                 <Layout.Sider width={menuWidth} collapsedWidth={56} collapsed={collapsed} theme="light" style={{ borderRight: '1px solid var(--panel-border)', display: 'flex', flexDirection: 'column', position: 'relative' }}>
                     <div role="separator" aria-orientation="vertical" aria-label="Resize the menu" aria-valuemin={MENU_MIN} aria-valuemax={MENU_MAX} aria-valuenow={collapsed ? 56 : menuWidth} tabIndex={0} className="menu-resizer" title="Drag to resize the menu (double-click: default width)"

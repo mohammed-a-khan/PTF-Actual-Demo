@@ -688,3 +688,18 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 /* Test plans: the suite tree in a resizable pane; long suite names wrap rather than end in "…". */
 .tp-side { width: auto; flex: 1; min-width: 0; }
 .tp-side .ant-tree-title { white-space: normal; overflow-wrap: anywhere; }
+
+/* Navigation: Back / Forward / history / pin as quiet round icons; "Go to…" looks like a search field. */
+.nav-controls .ant-btn-text { color: var(--muted, #8c8c8c); }
+.nav-controls .ant-btn-text:not(:disabled):hover { color: inherit; }
+.goto-button { display: inline-flex; align-items: center; gap: 6px; min-width: 200px; justify-content: flex-start; border-radius: 8px; color: var(--muted, #8c8c8c); margin-left: 6px; }
+.goto-button .goto-text { flex: 1; text-align: left; }
+.goto-button .goto-key { margin: 0; font-size: 11px; line-height: 18px; }
+@media (max-width: 1100px) { .goto-button { min-width: 0; } .goto-button .goto-text, .goto-button .goto-key { display: none; } }
+.goto-group { padding: 8px 16px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #8c8c8c); }
+.goto-item { display: flex; align-items: center; gap: 10px; padding: 7px 16px; cursor: pointer; min-width: 0; }
+.goto-item.active { background: var(--item-selected, rgba(147, 24, 108, .08)); }
+.goto-item .goto-icon { color: var(--muted, #8c8c8c); flex: none; }
+.goto-item .goto-label { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goto-item .goto-hint { flex: 1; min-width: 0; font-size: 12px; }
+.goto-foot { padding: 8px 16px; border-top: 1px solid var(--panel-border); font-size: 12px; color: var(--muted, #8c8c8c); }
