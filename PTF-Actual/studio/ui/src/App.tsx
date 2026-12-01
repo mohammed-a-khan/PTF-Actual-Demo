@@ -2,7 +2,7 @@ import React from 'react';
 import { useSwitchBranch } from './branchSwitch';
 import { Alert, App, Badge, Button, Divider, Drawer, Dropdown, Form, Input, Layout, Menu, Modal, Result, Select, Space, Tooltip, Typography } from 'antd';
 import {
-    ArrowLeftOutlined, LeftOutlined, RightOutlined,
+    ArrowLeftOutlined, HomeOutlined, LeftOutlined, RightOutlined,
     ApiOutlined, ArrowDownOutlined, DashboardOutlined, DatabaseOutlined, FilePdfOutlined, FieldTimeOutlined, LineChartOutlined, PlayCircleOutlined, RiseOutlined, SwapOutlined, ArrowUpOutlined, BranchesOutlined, CloudSyncOutlined, DownOutlined, EnvironmentOutlined,
     VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, TableOutlined, NodeIndexOutlined, HeartOutlined, AuditOutlined, ThunderboltOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
     InboxOutlined,
@@ -56,11 +56,13 @@ import { TestPlans } from './pages/TestPlans';
 import { Coverage } from './pages/Coverage';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
+import { Home } from './pages/Home';
 import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
-type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
+    home: { title: 'My day', about: '' },
     code: { title: 'Code', about: '' },
     runs: { title: 'Run tests', about: 'Pick features, tags or scenarios and run them on this computer.' },
     visual: { title: 'Visual review', about: 'Screenshots and accessibility checks from the runs: see what changed and approve it as the new baseline.' },
@@ -103,7 +105,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -408,7 +410,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     const page: Page = PAGES.includes(route[0] as Page) ? route[0] as Page : 'git';
     React.useEffect(() => {
         if (PAGES.includes(route[0] as Page)) { try { localStorage.setItem('cs-studio-page', route[0]); } catch { /* ignore */ } return; }
-        let last: Page = 'git';
+        let last: Page = 'home';
         try { const p = localStorage.getItem('cs-studio-page') as Page; if (PAGES.includes(p)) last = p; } catch { /* ignore */ }
         // An address that is not a screen (an old bookmark, a typo): said, then the last screen is shown.
         if (route[0]) shellMessage.warning(`"#/${route.join('/')}" is not a Studio screen: showing ${PAGE_INFO[last].title} instead.`);
@@ -561,6 +563,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         onDoubleClick={() => { setCollapsed(false); setMenuWidth(MENU_DEFAULT); saveWidth(MENU_DEFAULT); try { localStorage.setItem('cs-studio-menu', 'open'); } catch { /* ignore */ } }}
                         onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const w = Math.max(MENU_MIN, Math.min(MENU_MAX, menuWidth + (e.key === 'ArrowRight' ? 16 : -16))); setCollapsed(false); setMenuWidth(w); saveWidth(w); } }} />
                     <Menu mode="inline" selectedKeys={[page]} onClick={({ key }) => go(key as Page)} className="side-menu" items={[
+                        { key: 'home', icon: <HomeOutlined />, label: 'My day' },
                         grp('Tests', [
                             { key: 'code', icon: <CodeOutlined />, label: 'Code' },
                             { key: 'runs', icon: <ExperimentOutlined />, label: 'Run tests' },
@@ -634,7 +637,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         const back = from && fromPage && fromPage !== page && PAGE_INFO[fromPage]
                             ? <Button size="small" icon={<ArrowLeftOutlined />} className="back-to" onClick={() => goBack(from)} title={`Back to ${PAGE_INFO[fromPage].title}, as you left it`}>Back to {PAGE_INFO[fromPage].title}</Button>
                             : null;
-                        if (page === 'code') return back ? <div className="page-back">{back}</div> : null;
+                        if (page === 'code' || page === 'home') return back ? <div className="page-back">{back}</div> : null;
                         return <div className="page-head">{back}<h1>{PAGE_INFO[page].title}</h1><span>{PAGE_INFO[page].about}</span></div>;
                     })()}
                     {/* Code stays mounted so open tabs and unsaved edits survive switching screens. */}
@@ -656,6 +659,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'api-runner' && <ApiRunner />}
                     {page === 'api-history' && <ApiHistory />}
                     {page === 'api-mocks' && <ApiMocks />}
+                    {page === 'home' && <Home />}
                     {page === 'quality' && <Quality />}
                     {page === 'healing' && <Healing />}
                     {page === 'visual' && <VisualReview />}
