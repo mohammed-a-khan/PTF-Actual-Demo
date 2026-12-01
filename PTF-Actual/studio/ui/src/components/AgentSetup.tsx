@@ -17,7 +17,16 @@ export function RuntimeSetup({ status, onChange, compact }: { status: AgentStatu
     React.useEffect(() => {
         if (!rt?.install.running) return;
         const t = setInterval(() => {
-            api.agentRuntime().then((r) => { setRt(r); if (!r.install.running) { clearInterval(t); if (r.install.ok) { message.success(`Agents runtime ${r.studioVersion ?? ''} installed.`); onChange(); } } }).catch(() => {});
+            api.agentRuntime().then((r) => {
+                setRt(r);
+                if (r.install.running) return;
+                clearInterval(t);
+                if (!r.install.ok) return;
+                // "Installed" only when the Studio can load it; otherwise the reason (shown on the card as well).
+                if (r.installed) message.success(`Agents runtime ${r.version ?? r.studioVersion ?? ''} installed.`);
+                else message.warning(r.problem ?? 'npm finished, but the Studio cannot load the agents runtime yet: start the Studio again.', 10);
+                onChange();
+            }).catch(() => {});
         }, 1000);
         return () => clearInterval(t);
     }, [rt?.install.running, message, onChange]);

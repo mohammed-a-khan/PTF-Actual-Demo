@@ -215,7 +215,19 @@ export function loadSdk(repoRoot: string, runtimeDir?: string, problems?: string
     const from: Array<[string, 'repository' | 'studio' | 'package']> = [[repoRoot, 'repository'], ...(runtimeDir ? [[runtimeDir, 'studio'] as [string, 'studio']] : []), [path.join(__dirname, '..', '..', '..'), 'package']];
     for (const [base, source] of from) {
         let entry: string;
-        try { entry = require.resolve('@github/copilot-sdk', { paths: [base] }); } catch { continue; }
+        try { entry = require.resolve('@github/copilot-sdk', { paths: [base] }); }
+        catch (e) {
+            // Node's own lookup failed. Where the package is installed (base/node_modules/@github/copilot-sdk), its entry
+            // point is read from its package.json instead: a lookup can fail on an installed package (newer Node.js
+            // versions keep a failed lookup made before the install), and the Studio must not ask to install it again.
+            const direct = directEntry(base);
+            if (direct === null) continue;
+            if (!fs.existsSync(direct)) {
+                problems?.push(`The agents runtime in ${source === 'studio' ? 'the Studio\'s folder' : source === 'repository' ? 'the repository' : 'the Studio\'s package'} is incomplete: ${path.relative(base, direct)} is missing (${(e as NodeJS.ErrnoException).code ?? (e as Error).message.split('\n')[0]}). Install it again.`);
+                continue;
+            }
+            entry = direct;
+        }
         // Found: from here on a failure is a reason the person needs (it is installed but does not start).
         try {
             // The package's exports do not include package.json: find it above the entry point.
@@ -234,6 +246,16 @@ export function loadSdk(repoRoot: string, runtimeDir?: string, problems?: string
         }
     }
     return null;
+}
+
+/** The SDK's entry point for require(), read from its package.json in base/node_modules (null when it is not there). */
+function directEntry(base: string): string | null {
+    const dir = path.join(base, 'node_modules', '@github', 'copilot-sdk');
+    let pkg: { exports?: unknown; main?: string };
+    try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch { return null; }
+    const dot = pkg.exports && typeof pkg.exports === 'object' ? (pkg.exports as Record<string, unknown>)['.'] ?? pkg.exports : pkg.exports;
+    const pick = (v: unknown): string | undefined => (typeof v === 'string' ? v : v && typeof v === 'object' ? pick((v as Record<string, unknown>).require) ?? pick((v as Record<string, unknown>).node) ?? pick((v as Record<string, unknown>).default) : undefined);
+    return path.join(dir, pick(dot) ?? pkg.main ?? 'index.js');
 }
 
 /** Whether a Node version meets an engines range of the simple forms npm packages use (^a.b.c, >=a.b.c, a.x, joined by ||). */
