@@ -57,3 +57,14 @@ test('the catalog sees a feature added or changed outside the Studio at once; th
         assert.deepEqual(allReportFiles(dir).map((f) => path.relative(dir, f).split(path.sep).join('/')), ['reports/test-results-1/reports/report-data.json']);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('where a run\'s time went (from the framework\'s timestamps, coloured or not); Excel and PDF reports only when asked', async () => {
+    const { runPhases, runEnvOf } = await import('../src/run/runner');
+    const t = (s: string) => Date.parse(`2026-12-01T01:${s}Z`);
+    const lines = ['[DEBUG] loading config', '\x1b[36m[2026-12-01T01:25:50.000Z] [INFO]   Scenario: The home page opens\x1b[0m', '[2026-12-01T01:26:58.000Z] [INFO] Test execution completed: 1 scenarios', '[2026-12-01T01:27:56.818Z] [INFO] All reports generated'];
+    assert.deepEqual(runPhases(lines, t('25:00.000'), t('27:59.000')), { startup: 50000, tests: 68000, finish: 61000 });
+    assert.equal(runPhases(['no timestamps here'], t('25:00.000'), t('27:59.000')), null);
+    assert.deepEqual([runEnvOf({ project: 'p', env: 'e' }).GENERATE_EXCEL_REPORT, runEnvOf({ project: 'p', env: 'e' }).GENERATE_PDF_REPORT], ['false', 'false']);
+    assert.equal(runEnvOf({ project: 'p', env: 'e', extraReports: true }).GENERATE_PDF_REPORT, undefined, 'as the project is configured');
+    assert.equal(runEnvOf({ project: 'p', env: 'e', variables: { GENERATE_PDF_REPORT: 'true' } }).GENERATE_PDF_REPORT, 'true', 'a value set for the run wins');
+});

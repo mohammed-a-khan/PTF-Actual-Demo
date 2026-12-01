@@ -546,6 +546,8 @@ export interface RunRequest { rerunOf?: string; project: string; env: string; fe
     retries?: number; device?: string; viewport?: { width: number; height: number }; variables?: Record<string, string>;
     /** Send results to Azure DevOps for this run; not set: as the project is configured. */
     ado?: boolean;
+    /** Also write the Excel and PDF reports (not set: the HTML report only). */
+    extraReports?: boolean;
     /** A debug run: pause before each step and/or on a failure, browser shown, one scenario at a time. */
     debug?: { steps?: boolean; pauseOnFailure?: boolean; slowMo?: number; exceptions?: boolean; /** Set by the server: the saved breakpoints the run started with. */ breakpoints?: Breakpoint[] } }
 export interface DebugPause { kind: 'before-step' | 'after-failure'; step: string; scenario?: string; error?: string; file?: string; line?: number; reason?: 'breakpoint' | 'step' }
@@ -648,7 +650,7 @@ export interface TcDraftItemDef {
     existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };
 }
 export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string; note?: string }
-export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
+export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; phases?: { startup: number; tests: number; finish: number }; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
 export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }
 export interface BisectInfo {
     state: 'running' | 'found' | 'inconclusive' | 'error' | 'stopped'; good: string; bad: string; commits: number; estimate: number; steps: BisectStep[];

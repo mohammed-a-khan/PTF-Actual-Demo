@@ -2380,6 +2380,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             ...(b.variables && typeof b.variables === 'object' && !Array.isArray(b.variables) ? { variables: Object.fromEntries(Object.entries(b.variables as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])) } : {}),
             // "Azure DevOps results" for this run (Don't send / Send); left out: as the project is configured.
             ...(b.ado === true || b.ado === false ? { ado: b.ado } : b.ado !== undefined && b.ado !== null ? (() => { throw new BadRequest('Azure DevOps results: on or off.'); })() : {}),
+            ...(b.extraReports === true ? { extraReports: true } : {}),
             ...(b.debug && typeof b.debug === 'object' ? { debug: {
                 steps: (b.debug as Record<string, unknown>).steps === true,
                 pauseOnFailure: (b.debug as Record<string, unknown>).pauseOnFailure === true,

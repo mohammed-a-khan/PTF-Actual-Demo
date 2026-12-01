@@ -11,7 +11,9 @@ test('run options: retries as --retry, device, window and this run\'s values as 
     assert.deepEqual(buildArgs({ ...base, retries: 0 }), ['--project=shop', '--env=qa', '--retry=0'], '0 is sent: it wins over RETRY_COUNT');
     assert.throws(() => buildArgs({ ...base, retries: 9 }), /0 to 5/);
     assert.deepEqual(runEnvOf({ ...base, device: 'iPhone 15', viewport: { width: 1280, height: 720 }, variables: { BASE_URL: 'https://qa2.example.test', FEATURE_X: 'true' } }),
-        { BROWSER_DEVICE: 'iPhone 15', BROWSER_VIEWPORT_WIDTH: '1280', BROWSER_VIEWPORT_HEIGHT: '720', BASE_URL: 'https://qa2.example.test', FEATURE_X: 'true' });
+        { BROWSER_DEVICE: 'iPhone 15', BROWSER_VIEWPORT_WIDTH: '1280', BROWSER_VIEWPORT_HEIGHT: '720', BASE_URL: 'https://qa2.example.test', FEATURE_X: 'true',
+            // Runs from the Studio write the HTML report only, unless the Excel and PDF ones are asked for.
+            GENERATE_EXCEL_REPORT: 'false', GENERATE_PDF_REPORT: 'false' });
     assert.throws(() => buildArgs({ ...base, device: 'x; rm -rf /' }), /device/);
     assert.throws(() => buildArgs({ ...base, viewport: { width: 10, height: 720 } }), /200 to 7680/);
     assert.throws(() => buildArgs({ ...base, variables: { 'base-url': 'x' } }), /not a configuration key/);

@@ -73,7 +73,7 @@ export function Runs() {
     const projects = disc?.projects ?? [];
     const saved = loadRunTarget();
     const [target, setTarget] = React.useState({ project: saved?.project ?? '', env: saved?.env ?? '', browser: saved?.browser ?? 'chromium', headless: saved?.headless ?? true, workers: saved?.workers ?? 1,
-        retries: saved?.retries ?? 0, device: saved?.device ?? '', width: saved?.width, height: saved?.height, vars: saved?.vars ?? '', ado: saved?.ado as 'on' | 'off' | undefined });
+        retries: saved?.retries ?? 0, device: saved?.device ?? '', width: saved?.width, height: saved?.height, vars: saved?.vars ?? '', ado: saved?.ado as 'on' | 'off' | undefined, extraReports: (saved as { extraReports?: boolean } | null)?.extraReports ?? false });
     const [configs, setConfigs] = React.useState<RunConfigDef[]>([]);
     // The version read: saving over a newer file (another tab, a teammate's pull) is refused, and the screen offers to reload.
     const configsVersion = React.useRef<string | undefined>(undefined);
@@ -307,6 +307,7 @@ export function Runs() {
         ...(target.width && target.height ? { viewport: { width: target.width, height: target.height } } : {}),
         ...(variables() ? { variables: variables() } : {}),
         ...(target.ado ? { ado: target.ado === 'on' } : {}),
+        ...(target.extraReports ? { extraReports: true } : {}),
         ...requestOf(pick, catalog, target.project),
     });
     const [saveTip, setSaveTip] = React.useState(false);
@@ -336,7 +337,7 @@ export function Runs() {
         const r = c.request;
         setTarget({ project: r.project, env: r.env, browser: r.browser ?? 'chromium', headless: r.headless ?? true, workers: r.workers ?? 1, retries: r.retries ?? 0, device: r.device ?? '',
             width: r.viewport?.width, height: r.viewport?.height, vars: Object.entries(r.variables ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'),
-            ado: r.ado === undefined ? undefined : r.ado ? 'on' : 'off' });
+            ado: r.ado === undefined ? undefined : r.ado ? 'on' : 'off', extraReports: r.extraReports === true });
         // What to run, too (features, tags, scenarios), so Run runs what was saved.
         setPick(pickOf(r, catalog));
         message.info(`"${c.name}" is filled in: press Run to start it.`);
@@ -530,6 +531,9 @@ export function Runs() {
                                     <Select id="cs-runs-ado" value={target.ado ?? 'config'} onChange={(v) => setTarget({ ...target, ado: v === 'config' ? undefined : v as 'on' | 'off' })}
                                         options={[{ value: 'config', label: 'As the project is configured' }, { value: 'off', label: "Don't send" }, { value: 'on', label: 'Send' }]} />
                                 </Form.Item>
+                                <Form.Item style={{ marginBottom: 8 }} tooltip="The framework writes the HTML report every time (the Studio shows it). The Excel and PDF reports took most of the time after the tests: written only when ticked. Pipelines and runs outside the Studio write them as the project is configured.">
+                                    <Checkbox checked={target.extraReports} onChange={(e) => setTarget({ ...target, extraReports: e.target.checked })}>Also write the Excel and PDF reports</Checkbox>
+                                </Form.Item>
                                 <Form.Item label="Values for this run" style={{ marginBottom: 8 }} htmlFor="cs-runs-vars" tooltip="One KEY=value per line; they override the project's configuration for this run only (e.g. BASE_URL, a feature flag)"
                                     help={badVars.length ? `Not KEY=value, left out: ${badVars.slice(0, 3).join(', ')}${badVars.length > 3 ? '…' : ''}` : undefined} validateStatus={badVars.length ? 'warning' : undefined}>
                                     <Input.TextArea id="cs-runs-vars" autoSize={{ minRows: 2, maxRows: 8 }} value={target.vars} onChange={(e) => setTarget({ ...target, vars: e.target.value })} placeholder={'BASE_URL=https://qa2.example.test\nFEATURE_NEW_CHECKOUT=true'} style={{ fontFamily: 'var(--mono, monospace)', fontSize: 12 }} />
@@ -607,6 +611,8 @@ export function Runs() {
                                 <Typography.Text type="secondary" className="run-facts">{joinFacts([
                                     <Tooltip key="run" title="From pressing Run to the end, with the framework's start-up, browser launch and report writing"><span>Run time (with start-up) {fmtMs((current.endedAt ? Date.parse(current.endedAt) : now) - Date.parse(current.startedAt))}</span></Tooltip>,
                                     s && s.duration > 0 && <Tooltip key="test" title="The tests' own time, as the framework's HTML report shows it (its header and Timeline)"><span>Test time (report) {fmtMs(s.duration)}</span></Tooltip>,
+                                    current.phases && <Tooltip key="phases" title={<>Where the run time went, from the framework's own timestamps.<br />Start-up: from Run to the first scenario (the framework loading the project, its steps and the browser).<br />Tests: the scenarios.<br />Finish: the reports and closing after the tests (the Excel and PDF reports are written only when ticked under Options).</>}>
+                                        <span>Start-up {fmtMs(current.phases.startup)} · Tests {fmtMs(current.phases.tests)} · Finish {fmtMs(current.phases.finish)}</span></Tooltip>,
                                     current.request.ado !== undefined && <Tooltip key="ado" title={current.request.ado ? 'This run sent its results to Azure DevOps test plans' : "This run did not send its results to Azure DevOps (Don't send was chosen)"}><span>Azure DevOps {current.request.ado ? 'on' : 'off'}</span></Tooltip>,
                                 ])}</Typography.Text>
                                 {s && <Space size={6} className="run-counts">

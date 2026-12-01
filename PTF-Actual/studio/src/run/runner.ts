@@ -44,6 +44,9 @@ export interface RunRequest {
     variables?: Record<string, string>;
     /** Send this run's results to Azure DevOps (ADO_INTEGRATION_ENABLED for this run only); not set: as the project is configured. */
     ado?: boolean;
+    /** Also write the Excel and PDF reports (GENERATE_EXCEL_REPORT / GENERATE_PDF_REPORT). Not set: a run from the
+     *  Studio writes the HTML report only (the Excel and PDF ones took most of the time after the tests). */
+    extraReports?: boolean;
     /** A debug run: pause before each step and/or on a failure (the framework's DEBUG_STEPS / PAUSE_ON_FAILURE),
      *  in a visible browser, one scenario at a time; slowMo slows each browser action (BROWSER_SLOWMO, ms). */
     debug?: {
@@ -83,6 +86,9 @@ export interface RunInfo {
     state: 'running' | 'passed' | 'failed' | 'stopped' | 'error';
     startedAt: string;
     endedAt?: string;
+    /** Where the run's time went (ms), from the framework's own timestamps: start-up (before the first scenario), the
+     *  tests, and the finish (the reports and the closing after the tests). Missing when the output does not show it. */
+    phases?: { startup: number; tests: number; finish: number };
     exitCode?: number | null;
     summary?: RunSummary;
     message?: string;
@@ -194,6 +200,11 @@ export function runEnvOf(r: RunRequest): Record<string, string> {
         if (typeof r.ado !== 'boolean') throw new UserError('Azure DevOps results: on or off.');
         env.ADO_INTEGRATION_ENABLED = r.ado ? 'true' : 'false';
     }
+    // The Excel and PDF reports only when asked (a value set for this run wins).
+    if (r.extraReports !== true) {
+        if (!('GENERATE_EXCEL_REPORT' in env)) env.GENERATE_EXCEL_REPORT = 'false';
+        if (!('GENERATE_PDF_REPORT' in env)) env.GENERATE_PDF_REPORT = 'false';
+    }
     return env;
 }
 
@@ -229,6 +240,22 @@ function reportFiles(root: string, bases: string[]): string[] {
     for (const b of bases) visit(path.resolve(root, b), 2);
     reportLists.set(key, { at: Date.now(), files: out });
     return [...out];
+}
+
+/**
+ * Where a run's time went, from the timestamps the framework prints ([2026-12-01T01:27:19.526Z] ...): start-up until the
+ * first scenario starts, the tests until "Test execution completed", the finish (reports, closing) until the end.
+ */
+export function runPhases(lines: string[], startedAt: number, endedAt: number): { startup: number; tests: number; finish: number } | null {
+    const ts = (l: string) => { const m = /^\s*\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\]/.exec(l); return m ? Date.parse(m[1]) : NaN; };
+    let first = NaN, done = NaN;
+    for (const raw of lines) {
+        const l = raw.replace(/\x1b\[[0-9;]*m/g, ''); // the framework colours its lines even when asked not to
+        if (isNaN(first) && /\b(Scenario|Scenario Outline|Example):\s|\[STEP\]|Starting test/.test(l)) first = ts(l);
+        if (/Test execution completed/.test(l)) { const t = ts(l); if (!isNaN(t)) done = t; }
+    }
+    if (isNaN(first) || isNaN(done) || done < first || first < startedAt - 60_000 || done > endedAt + 60_000) return null;
+    return { startup: Math.max(0, first - startedAt), tests: done - first, finish: Math.max(0, endedAt - done) };
 }
 
 /** Where the framework writes results: REPORTS_BASE_DIR / REPORT_PATH (from config) and the defaults. */
@@ -559,6 +586,8 @@ export class TestRunner extends EventEmitter {
         this.procs.delete(run.id);
         run.exitCode = code;
         run.endedAt = new Date().toISOString();
+        const phases = runPhases((this.logs.get(run.id) ?? []).filter((l) => l.stream !== 'studio').map((l) => l.text), Date.parse(run.startedAt), Date.parse(run.endedAt));
+        if (phases) run.phases = phases;
         const stopped = (run as RunInfo & { stopping?: boolean }).stopping;
         try {
             const summary = findResults(this.base(run), Date.parse(run.startedAt), (run as RunInfo & { before?: Map<string, number> }).before, this.reportDirs);
