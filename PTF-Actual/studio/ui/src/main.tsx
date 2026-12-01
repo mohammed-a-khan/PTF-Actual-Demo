@@ -13,7 +13,9 @@ function Root() {
     const toggle = () => setDark((d) => { try { localStorage.setItem('cs-studio-theme', d ? 'light' : 'dark'); } catch { /* ignore */ } return !d; });
     React.useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, [dark]);
     return (
-        <ConfigProvider theme={{
+        // Dropdown lists as wide as their longest option (at least the box's width), never cut short: long names
+        // (test plans, connections, environments) are shown in full. See .ant-select-dropdown in styles.css.
+        <ConfigProvider popupMatchSelectWidth={false} theme={{
             algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
             // 14 px and darker secondary text: 13 px Segoe UI at normal weight read thin on Windows screens.
             token: { colorPrimary: '#93186C', borderRadius: 6, fontSize: 14, ...(dark ? { colorTextSecondary: 'rgba(255,255,255,0.72)', colorTextTertiary: 'rgba(255,255,255,0.55)' } : { colorText: 'rgba(0,0,0,0.9)', colorTextSecondary: 'rgba(0,0,0,0.66)', colorTextTertiary: 'rgba(0,0,0,0.5)' }) },

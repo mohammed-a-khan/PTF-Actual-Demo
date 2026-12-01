@@ -680,3 +680,11 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 .tc-description { padding: 8px 12px; border: 1px solid var(--panel-border); border-radius: 6px; margin-top: 6px; overflow-x: auto; }
 .tc-description h3 { font-size: 13px; margin: 8px 0 4px; }
 .tc-description pre { white-space: pre-wrap; font-size: 12px; margin: 4px 0; }
+
+/* Dropdown lists: at least the box's width (antd), as wide as the longest option up to a limit, and a very long option
+   wraps instead of being cut off ("Payments Team_Stories_27.1.Iterati…"). */
+.ant-select-dropdown, .ant-cascader-dropdown, .ant-select-tree-dropdown { max-width: min(720px, 92vw); }
+.ant-select-dropdown .ant-select-item-option-content { white-space: normal; overflow-wrap: anywhere; }
+/* Test plans: the suite tree in a resizable pane; long suite names wrap rather than end in "…". */
+.tp-side { width: auto; flex: 1; min-width: 0; }
+.tp-side .ant-tree-title { white-space: normal; overflow-wrap: anywhere; }

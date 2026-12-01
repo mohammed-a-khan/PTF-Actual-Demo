@@ -16,6 +16,7 @@ import { AdoPublishing, AdoScope, api, RepoScenario, TestPlanDef, TestPointDef, 
 import { errText, loadRunTarget, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
 import { SyncReview } from '../components/SyncReview';
+import { Split } from '../components/Split';
 import '../styles-tests.css';
 
 const OUTCOME: Record<string, string> = { passed: 'success', failed: 'error', blocked: 'warning', 'not applicable': 'default', 'in progress': 'processing', paused: 'default', 'not run': 'default' };
@@ -202,15 +203,16 @@ export function TestPlans() {
     const pub = data?.publishing;
 
     return (
-        <div className="panel tp" style={{ height: 'calc(100vh - var(--chrome))', display: 'flex', minHeight: 0 }}>
-            <div className="tp-side">
+        <>
+        <Split id="tp-side" initial={320} min={220} max={900} style={{ height: 'calc(100vh - var(--chrome))' }}>
+            <div className="panel tp-side">
                 <Select showSearch size="small" value={plan?.id} style={{ width: '100%' }} aria-label="Test plan" optionFilterProp="label"
                     onChange={(id) => navigate(['testplans', id])} options={plans.plans.map((p) => ({ value: p.id, label: `${p.name} (${p.id})` }))} />
                 <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', margin: '6px 2px' }}>{plans.adoProject}{plan?.iteration ? ` · ${plan.iteration}` : ''}</Typography.Text>
                 {!suites ? <Spin size="small" /> : <Tree blockNode defaultExpandAll selectedKeys={suite ? [suite.id] : []} treeData={tree as never}
                     onSelect={(k) => k.length && plan && navigate(['testplans', plan.id, Number(k[0])])} />}
             </div>
-            <div className="tp-main">
+            <div className="panel tp-main">
                 <div className="toolbar">
                     {scopeBar}
                     <span style={{ flex: 1 }} />
@@ -283,8 +285,9 @@ export function TestPlans() {
                     ]} />
                 </>}
             </div>
-            {plan && suite && <AddScenarios open={adding} plan={plan} suite={suite} scope={scope} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void loadPoints(); }} />}
-        </div>
+        </Split>
+        {plan && suite && <AddScenarios open={adding} plan={plan} suite={suite} scope={scope} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void loadPoints(); }} />}
+        </>
     );
 }
 
