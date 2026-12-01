@@ -493,12 +493,23 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/health', async () => ({ ok: true, repoRoot: opts.repoRoot, projectId }));
     // The project's logo: logo.png at the top of the repository, the same file the framework's HTML report shows.
     // None (or not a PNG, or too large): 204, and the Studio keeps its own mark.
-    app.get('/api/branding/logo', async (_req, reply) => {
-        const f = path.join(opts.repoRoot, 'logo.png');
-        let data: Buffer;
-        try { const st = fs.statSync(f); if (!st.isFile() || st.size > 2 * 1024 * 1024) return reply.code(204).send(); data = fs.readFileSync(f); } catch { return reply.code(204).send(); }
-        if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return reply.code(204).send();
-        return reply.header('Cache-Control', 'no-cache').type('image/png').send(data);
+    // The project's logo: logo.png (white, for the dark theme, as in the HTML report); logo-light.png for the light
+    // theme. Without logo-light.png the light theme gets logo.png, said in X-Logo-Variant so the page can back it.
+    app.get('/api/branding/logo', async (req, reply) => {
+        const png = (name: string): Buffer | null => {
+            try {
+                const f = path.join(opts.repoRoot, name);
+                const st = fs.statSync(f);
+                if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
+                const data = fs.readFileSync(f);
+                return data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? data : null;
+            } catch { return null; }
+        };
+        const light = (req.query as Record<string, string>).theme === 'light';
+        const own = light ? png('logo-light.png') : null;
+        const data = own ?? png('logo.png');
+        if (!data) return reply.code(204).send();
+        return reply.header('Cache-Control', 'no-cache').header('X-Logo-Variant', own ? 'light' : 'dark').type('image/png').send(data);
     });
     // ---- Health check: what a test run needs, with a fix where the Studio can make one.
     app.get('/api/doctor', async (req) => {

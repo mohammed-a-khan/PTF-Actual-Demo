@@ -510,16 +510,21 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     }, []);
     const changes = status?.files.length ?? 0;
     // The project's logo (logo.png, as in the HTML report) in place of the CS mark, and as the tab's icon.
+    // logo.png is white (the dark theme); logo-light.png is for the light theme. A light theme without logo-light.png
+    // shows logo.png on a dark backing, so a white logo stays visible.
     const [logo, setLogo] = React.useState<string | null>(null);
+    const [logoBacked, setLogoBacked] = React.useState(false);
     React.useEffect(() => {
-        // A newer request (another repository) wins; an image is released only once another one replaced it.
+        // A newer request (another repository, the other theme) wins; an image is released only once another one replaced it.
         let stale = false;
-        api.brandLogo().catch(() => null).then((u) => {
+        api.brandLogo(dark ? 'dark' : 'light').catch(() => null).then((r) => {
+            const u = r?.url ?? null;
             if (stale) { if (u) URL.revokeObjectURL(u); return; }
+            setLogoBacked(!dark && r?.variant === 'dark');
             setLogo((old) => { if (old && old !== u) setTimeout(() => URL.revokeObjectURL(old), 1000); return u; });
         });
         return () => { stale = true; };
-    }, [repoRoot]);
+    }, [repoRoot, dark]);
     React.useEffect(() => {
         let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
         if (!logo) { link?.remove(); return; }
@@ -532,7 +537,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
             <Layout.Header style={{ display: 'flex', alignItems: 'center', gap: 16, paddingInline: 16, height: 56, lineHeight: '56px', background: dark ? '#141414' : '#fff', borderBottom: '1px solid var(--panel-border)' }}>
                 <Space size={10}>
                     {logo
-                        ? <img src={logo} alt="" className="app-logo" style={{ height: 32, maxWidth: 140, objectFit: 'contain', display: 'block' }} />
+                        ? <img src={logo} alt="" className="app-logo" style={{ height: 32, maxWidth: 140, objectFit: 'contain', display: 'block', ...(logoBacked ? { background: '#1f1f1f', borderRadius: 6, padding: '3px 6px', boxSizing: 'border-box' } : {}) }} />
                         : <div style={{ width: 28, height: 28, borderRadius: 6, background: '#93186C', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 13, lineHeight: 1 }}>CS</div>}
                     <Typography.Text strong style={{ fontSize: 15 }}>Test Studio</Typography.Text>
                 </Space>
