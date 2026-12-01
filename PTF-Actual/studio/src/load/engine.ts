@@ -27,6 +27,7 @@ import { projectFileReader } from './prepare';
 import { runPreScripts, withGlobals, runTestScripts, scriptSender } from '../api/scripts';
 import { wsUrl } from '../api/ws';
 import { redactUrl, runExchange } from '../api/messaging';
+import { SqlConn, SqlOpener, sqlOpener } from '../api/sqlAction';
 import { ApmTagging, apmHeaders } from './apm';
 import { LastResponse, PathHost, PathLogic, PathShared, runSteps } from './logic';
 import { BrowserCache, loadResources, pageResources } from './resources';
@@ -92,6 +93,18 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
             const browserCache = new BrowserCache();
             const resourcesLoaded = { requested: 0, fromCache: 0, notModified: 0 };
             const state: { last?: LastResponse } = {};
+            // The user's database sessions (SQL requests): one per connection, opened on its first statement and kept
+            // across its iterations, as a real client keeps its session (a broken one is opened again); closed when the
+            // user stops. Each statement's time is then the statement, not a new connection.
+            const sqlBase = sqlOpener({ config: input.values.config, environment: input.environment, projectRoot: input.projectRoot, timeoutMs: input.timeout });
+            const sqlConns = new Map<string, Promise<SqlConn>>();
+            const sqlOpen: SqlOpener = async (alias) => {
+                let c = sqlConns.get(alias);
+                if (!c) { c = sqlBase(alias); sqlConns.set(alias, c); c.catch(() => sqlConns.delete(alias)); }
+                const conn = await c;
+                return { query: (sql: string) => conn.query(sql).catch((e) => { if (/closed|terminat|ECONNRESET|not connected|connection.*(lost|end)/i.test(String((e as Error)?.message))) { sqlConns.delete(alias); void conn.close().catch(() => undefined); } throw e; }), close: async () => undefined };
+            };
+            const closeSql = async () => { const all = [...sqlConns.values()]; sqlConns.clear(); await Promise.all(all.map((c) => c.then((x) => x.close(), () => undefined).catch(() => undefined))); };
             let initDone = false;
             let lastRes: LastResponse | undefined;
             // One request, measured by the caller: the outcome (and the response, for logic conditions).
@@ -113,7 +126,7 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                 // takes a moment like a failed request (and Stop is seen).
                 if (p.missing.length) { await wait(Math.min(input.timeout, 1000)); return { error: `Not filled in: ${p.missing.join(', ')}`, sample: { user: index, request } }; }
                 if (r.ws) {
-                    const w = await runExchange(r.ws, p, v, input.timeout, input.connection, input.projectRoot, { environment: input.environment });
+                    const w = await runExchange(r.ws, p, v, input.timeout, input.connection, input.projectRoot, { environment: input.environment, sqlOpen });
                     Object.assign(saved, w.saved);
                     if (!w.error) return null;
                     return { error: mask.text(w.error), sample: { user: index, request: { ...request, method: 'WS', url: mask.text(redactUrl(wsUrl(p.url))) }, response: { status: w.connected ? 101 : 0, statusText: w.connected ? 'WebSocket' : 'Not connected', timeMs: w.timeMs, headers: {}, body: cut(mask.text(w.log.map((l) => `${l.dir === 'out' ? '→' : l.dir === 'in' ? '←' : '·'} ${l.t} ms  ${l.text}`).join('\n'))) } } };
@@ -206,7 +219,7 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                     let row = input.row(index);
                     await runSteps(input.logic.end, hostFor(measure, pause, () => false, () => row, (r) => { row = r; }), state);
                 },
-                async close() { pool.close(); },
+                async close() { pool.close(); await closeSql(); },
             };
         },
         async dispose() { /* nothing */ },

@@ -21,6 +21,7 @@ import { changeVerdict, labelOf, sameNameLabels, type ChangeKind } from '../../.
 import { ago } from '../format';
 import { LogicEditor } from '../components/LogicEditor';
 import { RecordPathModal } from '../components/RecordPathModal';
+import { DbStatement, dbUsersCollection } from '../loadDb';
 import { askChangedElsewhere, askUnsaved, FieldProblems, isChangedElsewhere, nameProblem, NumField, SectionTitle, splitTab, useEscapeCloses, useFieldProblems, useInFlight, useNestedFieldProblems, useRouteTab, verdictWords, versionOf, withBase } from '../apiperf-ui';
 
 const C = { users: '#8250df', rps: '#0969da', avg: '#1a7f37', p95: '#bf8700', errors: '#cf222e' };
@@ -37,7 +38,8 @@ type Req = { id: string; name: string; method: string; recordedThinkMs?: number 
 const VERB: Record<string, string> = { click: 'Click', fill: 'Fill', type: 'Fill', select: 'Select', navigate: 'Open', check: 'Check', uncheck: 'Uncheck', hover: 'Hover', press: 'Press', assertion: 'Check', validation: 'Check', verify: 'Check', wait: 'Wait', conditional: 'If', dialog_accept: 'Accept the next dialog', dialog_dismiss: 'Dismiss the next dialog' };
 /** A recorded browser step in words (as in the results: src/load/browserPath.ts actionLabel). */
 /** The New scenario dialog: browser users (a saved path, pages to visit, or a recording) or API requests. */
-type NewForm = { name: string; kind: 'api' | 'browser'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording'; pages: string; rec?: string; signIn: number | null };
+type NewForm = { name: string; kind: 'api' | 'browser' | 'db'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording'; pages: string; rec?: string; signIn: number | null; dbAlias?: string; stmts: DbStatement[] };
+const NEW_STMT: DbStatement = { name: '', sql: '', contains: '' };
 const stepText = (a: BrowserActionDef): string => a.description || `${VERB[a.type] ?? a.type} ${a.semanticOverride || (a.element?.text?.trim() ? `"${a.element.text.trim()}"` : '') || a.selector || a.url || a.key || ''}`.trim();
 const flatRequests = (c: ApiCollectionDef): Req[] => {
     const out: Req[] = [];
@@ -1354,7 +1356,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [reqs, setReqs] = React.useState<Req[] | null>(null);
     const [err, setErr] = React.useState<string | null>(null);
     const [creating, setCreating] = React.useState(false);
-    const [form, setForm] = React.useState<NewForm>({ name: '', kind: 'browser', bsrc: 'pages', pages: '', signIn: null });
+    const [form, setForm] = React.useState<NewForm>({ name: '', kind: 'browser', bsrc: 'pages', pages: '', signIn: null, stmts: [{ ...NEW_STMT }] });
     const [bpath, setBpath] = React.useState<BrowserPathDef | null>(null);
     const [importing, setImporting] = React.useState(false);
     const [fromSpec, setFromSpec] = React.useState<{ text: string; url: string; name: string; writes: boolean; busy?: boolean } | null>(null);
@@ -1488,6 +1490,17 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [recs, setRecs] = React.useState<RecordingInfo[] | null>(null);
     const [made, setMade] = React.useState<{ key: string; r?: BrowserPathMade; error?: string } | null>(null);
     const [creatingBusy, setCreatingBusy] = React.useState(false);
+    // Database users: the project's connections in the chosen environment (Database screen settings).
+    const [dbConns, setDbConns] = React.useState<{ list: Array<{ alias: string; label: string; problem?: string }>; note?: string } | null>(null);
+    React.useEffect(() => {
+        if (!creating || form.kind !== 'db' || dbConns) return;
+        void api.dbConnections(project, env ?? envs[0]).then((r) => {
+            const list = r.connections.map((c) => ({ alias: c.alias, label: `${c.alias} · ${c.type} · ${c.database || c.host}`, ...(c.problems.length ? { problem: c.problems.join(' ') } : {}) }));
+            setDbConns({ list, ...(r.protected ? { note: `${env ?? envs[0]} is protected (${r.protected}): only reads run, changes fail.` } : {}) });
+            setForm((f) => (f.dbAlias ? f : { ...f, dbAlias: list.find((x) => !x.problem)?.alias }));
+        }).catch((e) => setDbConns({ list: [], note: errText(e) }));
+    }, [creating, form.kind]); // eslint-disable-line react-hooks/exhaustive-deps
+    const dbMade = form.kind === 'db' ? dbUsersCollection(form.name.trim() || 'Database users', form.dbAlias ?? '', form.stmts) : null;
     const newPath = form.kind === 'browser' && form.bsrc !== 'saved';
     // Recordings to make a browser path from (the Recorder's, finished ones).
     React.useEffect(() => { if (creating && newPath && form.bsrc === 'recording' && recs === null) void api.recList().then((r) => setRecs(r.recordings.filter((x) => x.state === 'finished'))).catch(() => setRecs([])); }, [creating, newPath, form.bsrc]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1507,15 +1520,22 @@ export function Performance({ mode }: { mode: PerfMode }) {
         const t = setTimeout(() => { void pathRequest(false).then((r) => { if (key === latestKey.current) setMade({ key, r }); }, (e) => { if (key === latestKey.current) setMade({ key, error: errText(e) }); }); }, 400);
         return () => clearTimeout(t);
     }, [creating, madeKey]); // eslint-disable-line react-hooks/exhaustive-deps
-    const formUser = form.kind === 'api' ? form.coll : form.bsrc === 'saved' ? form.bpath : made?.r ? 'new' : undefined;
+    const formUser = form.kind === 'db' ? (dbMade?.collection ? 'new' : undefined) : form.kind === 'api' ? form.coll : form.bsrc === 'saved' ? form.bpath : made?.r ? 'new' : undefined;
     const formNameProblem = nameProblem(form.name, 'scenario');
-    const formUserProblem = formUser ? null : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : (made?.error ?? 'Choose a recording.');
+    const formUserProblem = formUser ? null : form.kind === 'db' ? dbMade!.problems[0] : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : (made?.error ?? 'Choose a recording.');
     useEscapeCloses(creating, () => setCreating(false));
     useEscapeCloses(importing, () => setImporting(false));
     const createScenario = async () => {
                 let user = formUser;
                 setFormTouched(true);
                 if (formNameProblem || formUserProblem || !user || creatingBusy) return;
+                if (form.kind === 'db') {
+                    // The statements are saved as a collection of SQL requests (test/<project>/api/…), the scenario runs it.
+                    setCreatingBusy(true);
+                    try { const r = await api.apiSaveCollection(project, dbMade!.collection!); user = r.file; await refresh(); }
+                    catch (e) { message.error(errText(e)); return; }
+                    finally { setCreatingBusy(false); }
+                }
                 if (newPath) {
                     // The browser path is saved first (test/<project>/load/<name>.browser.json), then the scenario uses it.
                     setCreatingBusy(true);
@@ -1523,7 +1543,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     catch (e) { message.error(errText(e)); return; }
                     finally { setCreatingBusy(false); }
                 }
-                const sc = form.kind === 'api' ? newScenario(form.name.trim(), user) : { ...newScenario(form.name.trim(), ''), browserPath: user, thinkTime: { min: 2000, max: 5000 }, policy: { type: 'ramp' as const, users: 5, duration: 300, rampUp: 60, rampDown: 30 }, slas: [{ target: '*', p95: 5000, errorRate: 1 }], timeout: 45_000 };
+                const sc = form.kind === 'db' ? { ...newScenario(form.name.trim(), user), thinkTime: { min: 100, max: 500 }, slas: [{ target: '*', p95: 500, errorRate: 1 }] } : form.kind === 'api' ? newScenario(form.name.trim(), user) : { ...newScenario(form.name.trim(), ''), browserPath: user, thinkTime: { min: 2000, max: 5000 }, policy: { type: 'ramp' as const, users: 5, duration: 300, rampUp: 60, rampDown: 30 }, slas: [{ target: '*', p95: 5000, errorRate: 1 }], timeout: 45_000 };
                 setCreating(false);
                 leave(() => { setOpen({ file: null, sc, dirty: true }); navigate(['perf'], true); });
     };
@@ -1561,7 +1581,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     </div>}
                     {mode === 'scenarios' && <div className="filter-row">
                         <Tooltip title="Load-test the app's pages with real browsers (UI), or its API with requests">
-                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!project} onClick={() => { setForm({ name: '', kind: 'browser', coll: collections[0]?.file, bpath: paths[0]?.file, bsrc: paths.length ? 'saved' : 'pages', pages: '', signIn: null }); setRecs(null); setMade(null); setFormTouched(false); setCreating(true); }}>New scenario</Button>
+                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!project} onClick={() => { setForm({ name: '', kind: 'browser', coll: collections[0]?.file, bpath: paths[0]?.file, bsrc: paths.length ? 'saved' : 'pages', pages: '', signIn: null, stmts: [{ ...NEW_STMT }] }); setDbConns(null); setRecs(null); setMade(null); setFormTouched(false); setCreating(true); }}>New scenario</Button>
                         </Tooltip>
                         <Tooltip title="Record what an app, a browser or the BDD tests send, as a user path"><Button size="small" disabled={!project} onClick={() => setRecording(true)}>Record</Button></Tooltip>
                         <Tooltip title="An OpenAPI description (its text or its address) becomes an API collection and a load scenario that runs its operations"><Button size="small" icon={<ImportOutlined />} disabled={!project} onClick={() => setFromSpec({ text: '', url: '', name: '', writes: false })}>From OpenAPI</Button></Tooltip>
@@ -1580,7 +1600,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             <div className="item-meta">{ago(r.startedAt)}{r.stopReason === 'stopped' ? ' · stopped' : ''}{r.summary ? ` · p95 ${ms(r.summary.p95)} · ${r.summary.errorRate.toFixed(1)}% errors · ${r.summary.throughput.toFixed(0)}/s` : r.state === 'running' ? ' · running' : ''}</div>
                         </div>))}
                     </> : <>
-                    {meta === null ? <Spin style={{ margin: 16 }} /> : scenarios.length === 0 && !(open && !open.file) ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<>No load scenarios yet.<br />New scenario: browser users on the app's pages, or API requests.</>} />
+                    {meta === null ? <Spin style={{ margin: 16 }} /> : scenarios.length === 0 && !(open && !open.file) ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<>No load scenarios yet.<br />New scenario: browser users on the app's pages, API requests or database statements.</>} />
                         : scenarios.map((s) => (
                             <div key={s.file} className={`item-row${(mode === 'trends' ? trendFile : mode === 'compare' ? compareFile : open?.file) === s.file ? ' selected' : ''}`} onClick={() => (mode === 'trends' || mode === 'compare' ? navigate([mode === 'trends' ? 'perf-trends' : 'perf-compare', ...s.file.split('/')]) : leave(() => { setOpen(null); navigate(['perf', ...s.file.split('/')]); }))}>
                                 <div className="item-title"><DashboardOutlined /><span className="t">{s.name}</span></div>
@@ -1610,7 +1630,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             onShowTheirs={() => { const c = outside.conflict!; setOpenRaw((o) => (o ? { ...o, sc: c.data, version: c.version, dirty: false } : o)); outside.dismissConflict(); }} />}
                         <FieldProblems value={fields.report}><ScenarioEditor routeBase={open.file ? ['perf', ...open.file.split('/')] : null} project={project} env={env} sc={open.sc} onChange={(sc) => setOpen({ ...open, sc, dirty: true })} reqs={reqs} collections={collections} onCollection={() => setReqs(null)} browserPaths={paths} bpath={bpath} /></FieldProblems>
                     </>
-                    : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test the application: <b>browser users</b> (real browsers opening its pages or replaying a recorded journey: page times and Web Vitals under load)<br />or <b>API users</b> (the requests of an API collection), under a load policy, checked against your service levels.</>} />}
+                    : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test the application: <b>browser users</b> (real browsers opening its pages or replaying a recorded journey: page times and Web Vitals under load)<br /><b>API users</b> (the requests of an API collection) or <b>database users</b> (SQL statements and stored procedures, each user with its own session),<br />under a load policy, checked against your service levels. Mix them in one scenario with user paths.</>} />}
             </div>
         </Split>
         <RecordPathModal open={recording} project={project} collections={collections} onClose={() => setRecording(false)} onSaved={() => void refresh()} />
@@ -1619,8 +1639,23 @@ export function Performance({ mode }: { mode: PerfMode }) {
             <Space direction="vertical" style={{ width: '100%' }}>
                 <Input placeholder="Name, e.g. Checkout under peak load" value={form.name} maxLength={200} status={(formTouched || form.name) && formNameProblem ? 'error' : undefined} onChange={(e) => { setForm({ ...form, name: e.target.value }); setFormTouched(true); }} onPressEnter={() => void createScenario()} aria-label="Scenario name" autoFocus />
                 {(formTouched || form.name) && formNameProblem ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{formNameProblem}</Typography.Text> : null}
-                <Segmented block value={form.kind} onChange={(k) => setForm({ ...form, kind: k as 'api' | 'browser' })} options={[{ value: 'browser', label: <Tooltip title="Real browsers using the app's pages (UI load): page times, Web Vitals, errors">Browser users (UI)</Tooltip> }, { value: 'api', label: <Tooltip title={!collections.length ? 'Create an API collection in this project first (API → Requests → New)' : 'The requests of an API collection'}>API requests</Tooltip>, disabled: !collections.length }]} />
-                {form.kind === 'api'
+                <Segmented block value={form.kind} onChange={(k) => setForm({ ...form, kind: k as NewForm['kind'] })} options={[{ value: 'browser', label: <Tooltip title="Real browsers using the app's pages (UI load): page times, Web Vitals, errors">Browser users (UI)</Tooltip> }, { value: 'api', label: <Tooltip title={!collections.length ? 'Create an API collection in this project first (API → Requests → New)' : 'The requests of an API collection'}>API requests</Tooltip>, disabled: !collections.length }, { value: 'db', label: <Tooltip title="Virtual users running SQL statements and stored procedures on a database connection of the project, each with its own session">Database users</Tooltip> }]} />
+                {form.kind === 'db' ? <>
+                    <Select style={{ width: '100%' }} loading={dbConns === null} value={form.dbAlias} onChange={(v) => setForm({ ...form, dbAlias: v })} aria-label="Database connection"
+                        placeholder={dbConns && !dbConns.list.length ? `No database connections in ${project} (${env ?? envs[0]}): add DB_<ALIAS>_* in Environments or on the Database screen` : 'Database connection'}
+                        options={(dbConns?.list ?? []).map((c) => ({ value: c.alias, label: c.problem ? `${c.label} (${c.problem})` : c.label, disabled: !!c.problem }))} />
+                    {dbConns?.note && <Typography.Text type="warning" style={{ fontSize: 12 }}>{dbConns.note}</Typography.Text>}
+                    {form.stmts.map((st, i) => <div key={i} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 8 }}>
+                        <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                            <Input size="small" value={st.name} placeholder={`Statement ${i + 1} (its name in the results)`} aria-label={`Statement ${i + 1} name`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+                            <Button size="small" danger disabled={form.stmts.length === 1} onClick={() => setForm({ ...form, stmts: form.stmts.filter((_x, j) => j !== i) })} aria-label={`Remove statement ${i + 1}`}>Remove</Button>
+                        </div>
+                        <Input.TextArea className="mono" autoSize={{ minRows: 2, maxRows: 8 }} value={st.sql} aria-label={`Statement ${i + 1} SQL`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, sql: e.target.value } : x)) })}
+                            placeholder={"SELECT * FROM orders WHERE customer_id = {{customerId}}\nor a stored procedure: EXEC dbo.GetOrders @customer = {{customerId}}  /  CALL get_orders({{customerId}})"} />
+                        <Input size="small" style={{ marginTop: 6 }} value={st.contains} placeholder='The result must contain (optional), e.g. "rowCount":1 or a value' aria-label={`Statement ${i + 1} check`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, contains: e.target.value } : x)) })} />
+                    </div>)}
+                    <Button size="small" icon={<PlusOutlined />} disabled={form.stmts.length >= 50} onClick={() => setForm({ ...form, stmts: [...form.stmts, { ...NEW_STMT }] })}>Add a statement</Button>
+                </> : form.kind === 'api'
                     ? <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.coll} onChange={(v) => setForm({ ...form, coll: v })} options={collections.map((c) => ({ value: c.file, label: `${c.name} (${c.requests} request${c.requests === 1 ? '' : 's'})` }))} aria-label="Collection" />
                     : <>
                         <Segmented size="small" value={form.bsrc} onChange={(v) => setForm({ ...form, bsrc: v as NewForm['bsrc'], signIn: null })} aria-label="What the browser users do"
@@ -1642,7 +1677,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                         </div>}
                     </>}
                 {formUserProblem && (formTouched || form.kind === 'api' || form.bsrc === 'saved' || !!made?.error) && <Typography.Text type="danger" style={{ fontSize: 12 }}>{formUserProblem}</Typography.Text>}
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{form.kind === 'api' ? 'The virtual users send this collection\'s requests (light: many users per computer).' : 'Each virtual user is a real browser replaying the recorded steps (heavy: tens to a few hundred per computer).'}</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{form.kind === 'db' ? 'Each virtual user keeps its own database session and runs the statements in order; each statement is timed. {{column}} takes a value from the scenario\'s test data. Production-like environments run reads only.' : form.kind === 'api' ? 'The virtual users send this collection\'s requests (light: many users per computer).' : 'Each virtual user is a real browser replaying the recorded steps (heavy: tens to a few hundred per computer).'}</Typography.Text>
             </Space>
         </Modal>
         <Modal open={!!fromSpec} title="A load scenario from an OpenAPI description" okText="Create" confirmLoading={!!fromSpec?.busy} onCancel={() => setFromSpec(null)} destroyOnClose
