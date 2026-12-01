@@ -12,6 +12,9 @@ export interface DbColumnInfo { name: string; type: string; nullable: boolean; k
 
 export const OBJECT_LIMIT = 20000;
 
+/** Oracle's own schemas (dictionary, options, samples): not the application's objects. */
+export const ORACLE_SYSTEM_SCHEMAS = ['SYS', 'SYSTEM', 'SYSMAN', 'SYSBACKUP', 'SYSDG', 'SYSKM', 'SYSRAC', 'AUDSYS', 'DBSNMP', 'OUTLN', 'XDB', 'XS$NULL', 'WMSYS', 'CTXSYS', 'MDSYS', 'MDDATA', 'ORDSYS', 'ORDDATA', 'ORDPLUGINS', 'SI_INFORMTN_SCHEMA', 'OLAPSYS', 'LBACSYS', 'DVSYS', 'DVF', 'GSMADMIN_INTERNAL', 'GSMCATUSER', 'GSMUSER', 'GGSYS', 'OJVMSYS', 'APPQOSSYS', 'DBSFWUSER', 'REMOTE_SCHEDULER_AGENT', 'ANONYMOUS', 'DIP', 'ORACLE_OCM', 'FLOWS_FILES', 'PUBLIC', 'EXFSYS', 'MGMT_VIEW', 'SPATIAL_CSW_ADMIN_USR', 'SPATIAL_WFS_ADMIN_USR', 'OWBSYS', 'OWBSYS_AUDIT', 'SCOTT', 'HR', 'OE', 'PM', 'IX', 'SH', 'BI'];
+
 export function objectsSql(type: DbType | string): string | null {
     switch (type) {
         case 'sqlserver': return `SELECT TOP ${OBJECT_LIMIT} s.name AS schema_name, o.name AS object_name,
@@ -35,8 +38,12 @@ FROM information_schema.tables WHERE table_schema = DATABASE()
 UNION ALL
 SELECT routine_schema, routine_name, LOWER(routine_type), NULL FROM information_schema.routines WHERE routine_schema = DATABASE()
 ORDER BY 1, 2 LIMIT ${OBJECT_LIMIT}`;
-        case 'oracle': return `SELECT USER AS schema_name, object_name, LOWER(object_type) AS kind, NULL AS row_estimate FROM user_objects
-WHERE object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION') ORDER BY object_name FETCH FIRST ${OBJECT_LIMIT} ROWS ONLY`;
+        // Every schema the login can see (an application schema it was granted, not only its own), the login's own first;
+        // Oracle's own schemas left out (by name: ORACLE_MAINTAINED is missing before 12c).
+        case 'oracle': return `SELECT o.owner AS schema_name, o.object_name, LOWER(o.object_type) AS kind, NULL AS row_estimate FROM all_objects o
+WHERE o.object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION') AND o.owner NOT IN (${ORACLE_SYSTEM_SCHEMAS.map((x) => `'${x}'`).join(', ')})
+  AND o.owner NOT LIKE 'APEX\\_%' ESCAPE '\\' AND o.object_name NOT LIKE 'BIN$%'
+ORDER BY CASE WHEN o.owner = USER THEN 0 ELSE 1 END, o.owner, o.object_name FETCH FIRST ${OBJECT_LIMIT} ROWS ONLY`;
         default: return null;
     }
 }
@@ -63,9 +70,9 @@ FROM information_schema.columns c WHERE c.table_schema = ? AND c.table_name = ? 
 FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`, [schema, table]];
         case 'oracle': return [`SELECT column_name, data_type || CASE WHEN data_type IN ('VARCHAR2', 'CHAR', 'NVARCHAR2') THEN '(' || data_length || ')' END AS data_type,
   CASE nullable WHEN 'Y' THEN 1 ELSE 0 END AS nullable,
-  CASE WHEN EXISTS (SELECT 1 FROM user_constraints uc JOIN user_cons_columns cc ON cc.constraint_name = uc.constraint_name
-    WHERE uc.constraint_type = 'P' AND uc.table_name = t.table_name AND cc.column_name = t.column_name) THEN 1 ELSE 0 END AS is_key, NULL AS column_default
-FROM user_tab_columns t WHERE table_name = ? ORDER BY column_id`, [table]];
+  CASE WHEN EXISTS (SELECT 1 FROM all_constraints uc JOIN all_cons_columns cc ON cc.owner = uc.owner AND cc.constraint_name = uc.constraint_name
+    WHERE uc.constraint_type = 'P' AND uc.owner = t.owner AND uc.table_name = t.table_name AND cc.column_name = t.column_name) THEN 1 ELSE 0 END AS is_key, NULL AS column_default
+FROM all_tab_columns t WHERE t.owner = NVL(?, USER) AND t.table_name = ? ORDER BY column_id`, [schema || null, table]];
         default: return null;
     }
 }
@@ -96,7 +103,7 @@ export function selectSql(type: DbType | string, schema: string, table: string, 
         case 'sqlserver': return `SELECT TOP ${limit} * FROM [${schema.replace(/]/g, ']]')}].[${table.replace(/]/g, ']]')}]`;
         case 'postgresql': return `SELECT * FROM "${schema.replace(/"/g, '""')}"."${table.replace(/"/g, '""')}" LIMIT ${limit}`;
         case 'mysql': return `SELECT * FROM \`${table.replace(/`/g, '``')}\` LIMIT ${limit}`;
-        case 'oracle': return `SELECT * FROM "${table.replace(/"/g, '""')}" FETCH FIRST ${limit} ROWS ONLY`;
+        case 'oracle': return `SELECT * FROM ${schema ? `"${schema.replace(/"/g, '""')}".` : ''}"${table.replace(/"/g, '""')}" FETCH FIRST ${limit} ROWS ONLY`;
         case 'mongodb': return `db.${table}.find({}).limit(${limit})`;
         default: return '';
     }

@@ -32,8 +32,10 @@ export interface DbConnectionInfo {
 export function listConnections(values: Record<string, string>): DbConnectionInfo[] {
     const get = (k: string) => values[k] ?? values[k.toUpperCase()] ?? '';
     const aliases = new Set<string>();
-    for (const k of Object.keys(values)) { const m = /^DB_(.+)_TYPE$/.exec(k); if (m && m[1] !== 'QUERY') aliases.add(m[1].toUpperCase()); }
-    for (const a of get('DATABASE_CONNECTIONS').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) aliases.add(a);
+    // DB_<ALIAS>_TYPE; not DB_QUERY_<NAME> (the framework's named queries: a query named …_TYPE is not a connection),
+    // and only alias-like names (a value's text never becomes a connection).
+    for (const k of Object.keys(values)) { const m = /^DB_([A-Za-z0-9]\w{0,63})_TYPE$/i.exec(k); if (m && !/^QUERY(_|$)/i.test(m[1])) aliases.add(m[1].toUpperCase()); }
+    for (const a of get('DATABASE_CONNECTIONS').split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z0-9]\w{0,63}$/.test(x) && !/^QUERY(_|$)/.test(x))) aliases.add(a);
     return [...aliases].sort().map((U) => {
         const k = (name: string) => get(`DB_${U}_${name}`);
         const problems: string[] = [];
