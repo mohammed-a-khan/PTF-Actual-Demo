@@ -1382,6 +1382,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ file: string; path: BrowserPathDef }"
  },
  {
+  "name": "loadBrowserPathFromRecording",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/browser-paths/from-recording",
+  "args": "b: { project: string; name: string; script: string; testIdAttribute?: string; signIn?: number | null; save?: boolean }",
+  "body": "b",
+  "result": "BrowserPathMade"
+ },
+ {
+  "name": "loadBrowserPathFromPages",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/browser-paths/from-pages",
+  "args": "b: { project: string; name: string; pages: string[]; save?: boolean }",
+  "body": "b",
+  "result": "BrowserPathMade"
+ },
+ {
   "name": "loadImportBrowserPaths",
   "area": "load",
   "method": "POST",
@@ -4189,6 +4207,7 @@ export const TYPES: Record<string, string> = {
  "RecDialog": "export interface RecDialog { type: string; message: string; defaultValue: string }",
  "RecProposal": "export interface RecProposal { kind: RecCheckKind; code: string; expected: string; label: string; password?: boolean; attribute?: string; attributes?: Array<{ name: string; value: string }>; /** compare: names remembered so far. */ remembered?: string[]; op?: string; name?: string; plus?: number; /** column: its values now and its header. */ values?: string[]; column?: string; reload?: boolean; seconds?: number }",
  "RecWindowUi": "export interface RecWindowUi { seq: number; select?: { options: Array<{ value: string; label: string; selected: boolean }>; multiple: boolean; label: string }; file?: { label: string; multiple: boolean }; dialog?: RecDialog | null; note?: string }",
+ "BrowserPathMade": "export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; file?: string }",
  "RecordingInfo": "export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string }",
  "RecValueMode": "export type RecValueMode = 'data' | 'fixed' | 'secret' | 'unique' | 'date';",
  "RecSuggestion": "export interface RecSuggestion { kind: RecCheckKind; code: string; expected: string; label: string; why: string }",

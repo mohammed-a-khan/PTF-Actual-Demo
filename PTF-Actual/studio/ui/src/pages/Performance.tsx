@@ -7,7 +7,7 @@ import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
 import { RobotOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
-import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef } from '../api';
+import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
@@ -36,6 +36,8 @@ type Req = { id: string; name: string; method: string; recordedThinkMs?: number 
 /** A recorded browser step in words. */
 const VERB: Record<string, string> = { click: 'Click', fill: 'Fill', type: 'Fill', select: 'Select', navigate: 'Open', check: 'Check', uncheck: 'Uncheck', hover: 'Hover', press: 'Press', assertion: 'Check', validation: 'Check', verify: 'Check', wait: 'Wait', conditional: 'If', dialog_accept: 'Accept the next dialog', dialog_dismiss: 'Dismiss the next dialog' };
 /** A recorded browser step in words (as in the results: src/load/browserPath.ts actionLabel). */
+/** The New scenario dialog: browser users (a saved path, pages to visit, or a recording) or API requests. */
+type NewForm = { name: string; kind: 'api' | 'browser'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording'; pages: string; rec?: string; signIn: number | null };
 const stepText = (a: BrowserActionDef): string => a.description || `${VERB[a.type] ?? a.type} ${a.semanticOverride || (a.element?.text?.trim() ? `"${a.element.text.trim()}"` : '') || a.selector || a.url || a.key || ''}`.trim();
 const flatRequests = (c: ApiCollectionDef): Req[] => {
     const out: Req[] = [];
@@ -1352,7 +1354,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [reqs, setReqs] = React.useState<Req[] | null>(null);
     const [err, setErr] = React.useState<string | null>(null);
     const [creating, setCreating] = React.useState(false);
-    const [form, setForm] = React.useState<{ name: string; kind: 'api' | 'browser'; coll?: string; bpath?: string }>({ name: '', kind: 'api' });
+    const [form, setForm] = React.useState<NewForm>({ name: '', kind: 'browser', bsrc: 'pages', pages: '', signIn: null });
     const [bpath, setBpath] = React.useState<BrowserPathDef | null>(null);
     const [importing, setImporting] = React.useState(false);
     const [fromSpec, setFromSpec] = React.useState<{ text: string; url: string; name: string; writes: boolean; busy?: boolean } | null>(null);
@@ -1483,15 +1485,44 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [recording, setRecording] = React.useState(false);
     // The New scenario dialog: Create stays off while the name is empty; a name of only spaces is said under it.
     const [formTouched, setFormTouched] = React.useState(false);
-    const formUser = form.kind === 'api' ? form.coll : form.bpath;
+    const [recs, setRecs] = React.useState<RecordingInfo[] | null>(null);
+    const [made, setMade] = React.useState<{ key: string; r?: BrowserPathMade; error?: string } | null>(null);
+    const [creatingBusy, setCreatingBusy] = React.useState(false);
+    const newPath = form.kind === 'browser' && form.bsrc !== 'saved';
+    // Recordings to make a browser path from (the Recorder's, finished ones).
+    React.useEffect(() => { if (creating && newPath && form.bsrc === 'recording' && recs === null) void api.recList().then((r) => setRecs(r.recordings.filter((x) => x.state === 'finished'))).catch(() => setRecs([])); }, [creating, newPath, form.bsrc]); // eslint-disable-line react-hooks/exhaustive-deps
+    const pathRequest = async (save: boolean): Promise<BrowserPathMade> => {
+        const name = form.name.trim() || 'Browser path';
+        if (form.bsrc === 'pages') return api.loadBrowserPathFromPages({ project, name, pages: form.pages.split('\n'), save });
+        const rec = await api.recGet(form.rec!);
+        return api.loadBrowserPathFromRecording({ project, name, script: rec.script ?? '', testIdAttribute: rec.testIdAttribute, signIn: form.signIn, save });
+    };
+    // What the browser users will do, previewed while the dialog is filled in.
+    const madeKey = newPath ? JSON.stringify([form.bsrc, form.bsrc === 'pages' ? form.pages : form.rec, form.signIn]) : '';
+    const latestKey = React.useRef('');
+    latestKey.current = madeKey;
+    React.useEffect(() => {
+        if (!creating || !newPath || (form.bsrc === 'pages' ? !form.pages.trim() : !form.rec)) { setMade(null); return; }
+        const key = madeKey;
+        const t = setTimeout(() => { void pathRequest(false).then((r) => { if (key === latestKey.current) setMade({ key, r }); }, (e) => { if (key === latestKey.current) setMade({ key, error: errText(e) }); }); }, 400);
+        return () => clearTimeout(t);
+    }, [creating, madeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    const formUser = form.kind === 'api' ? form.coll : form.bsrc === 'saved' ? form.bpath : made?.r ? 'new' : undefined;
     const formNameProblem = nameProblem(form.name, 'scenario');
-    const formUserProblem = formUser ? null : form.kind === 'api' ? 'Choose a collection.' : 'Choose a browser path.';
+    const formUserProblem = formUser ? null : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : (made?.error ?? 'Choose a recording.');
     useEscapeCloses(creating, () => setCreating(false));
     useEscapeCloses(importing, () => setImporting(false));
-    const createScenario = () => {
-                const user = formUser;
+    const createScenario = async () => {
+                let user = formUser;
                 setFormTouched(true);
-                if (formNameProblem || formUserProblem || !user) return;
+                if (formNameProblem || formUserProblem || !user || creatingBusy) return;
+                if (newPath) {
+                    // The browser path is saved first (test/<project>/load/<name>.browser.json), then the scenario uses it.
+                    setCreatingBusy(true);
+                    try { const r = await pathRequest(true); user = r.file!; await refresh(); if (r.skipped.length) message.warning({ content: `Saved ${r.file}. Not replayed under load: ${r.skipped.length} step(s) (see the path's steps).`, duration: 6 }); }
+                    catch (e) { message.error(errText(e)); return; }
+                    finally { setCreatingBusy(false); }
+                }
                 const sc = form.kind === 'api' ? newScenario(form.name.trim(), user) : { ...newScenario(form.name.trim(), ''), browserPath: user, thinkTime: { min: 2000, max: 5000 }, policy: { type: 'ramp' as const, users: 5, duration: 300, rampUp: 60, rampDown: 30 }, slas: [{ target: '*', p95: 5000, errorRate: 1 }], timeout: 45_000 };
                 setCreating(false);
                 leave(() => { setOpen({ file: null, sc, dirty: true }); navigate(['perf'], true); });
@@ -1529,8 +1560,8 @@ export function Performance({ mode }: { mode: PerfMode }) {
                         </Tooltip>
                     </div>}
                     {mode === 'scenarios' && <div className="filter-row">
-                        <Tooltip title={collections.length || paths.length ? undefined : 'Create an API collection first (API → Requests), or import a recorded browser path.'}>
-                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!collections.length && !paths.length} onClick={() => { setForm({ name: '', kind: collections.length ? 'api' : 'browser', coll: collections[0]?.file, bpath: paths[0]?.file }); setFormTouched(false); setCreating(true); }}>New scenario</Button>
+                        <Tooltip title="Load-test the app's pages with real browsers (UI), or its API with requests">
+                            <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!project} onClick={() => { setForm({ name: '', kind: 'browser', coll: collections[0]?.file, bpath: paths[0]?.file, bsrc: paths.length ? 'saved' : 'pages', pages: '', signIn: null }); setRecs(null); setMade(null); setFormTouched(false); setCreating(true); }}>New scenario</Button>
                         </Tooltip>
                         <Tooltip title="Record what an app, a browser or the BDD tests send, as a user path"><Button size="small" disabled={!project} onClick={() => setRecording(true)}>Record</Button></Tooltip>
                         <Tooltip title="An OpenAPI description (its text or its address) becomes an API collection and a load scenario that runs its operations"><Button size="small" icon={<ImportOutlined />} disabled={!project} onClick={() => setFromSpec({ text: '', url: '', name: '', writes: false })}>From OpenAPI</Button></Tooltip>
@@ -1549,7 +1580,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             <div className="item-meta">{ago(r.startedAt)}{r.stopReason === 'stopped' ? ' · stopped' : ''}{r.summary ? ` · p95 ${ms(r.summary.p95)} · ${r.summary.errorRate.toFixed(1)}% errors · ${r.summary.throughput.toFixed(0)}/s` : r.state === 'running' ? ' · running' : ''}</div>
                         </div>))}
                     </> : <>
-                    {meta === null ? <Spin style={{ margin: 16 }} /> : scenarios.length === 0 && !(open && !open.file) ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={collections.length ? 'No load scenarios yet' : <>No API collections in {project || 'this project'}.<br />Create one under API → Requests first.</>} />
+                    {meta === null ? <Spin style={{ margin: 16 }} /> : scenarios.length === 0 && !(open && !open.file) ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<>No load scenarios yet.<br />New scenario: browser users on the app's pages, or API requests.</>} />
                         : scenarios.map((s) => (
                             <div key={s.file} className={`item-row${(mode === 'trends' ? trendFile : mode === 'compare' ? compareFile : open?.file) === s.file ? ' selected' : ''}`} onClick={() => (mode === 'trends' || mode === 'compare' ? navigate([mode === 'trends' ? 'perf-trends' : 'perf-compare', ...s.file.split('/')]) : leave(() => { setOpen(null); navigate(['perf', ...s.file.split('/')]); }))}>
                                 <div className="item-title"><DashboardOutlined /><span className="t">{s.name}</span></div>
@@ -1579,20 +1610,38 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             onShowTheirs={() => { const c = outside.conflict!; setOpenRaw((o) => (o ? { ...o, sc: c.data, version: c.version, dirty: false } : o)); outside.dismissConflict(); }} />}
                         <FieldProblems value={fields.report}><ScenarioEditor routeBase={open.file ? ['perf', ...open.file.split('/')] : null} project={project} env={env} sc={open.sc} onChange={(sc) => setOpen({ ...open, sc, dirty: true })} reqs={reqs} collections={collections} onCollection={() => setReqs(null)} browserPaths={paths} bpath={bpath} /></FieldProblems>
                     </>
-                    : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test your APIs: virtual users run the requests of an API collection<br />under a load policy, and the results are checked against your service levels.</>} />}
+                    : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test the application: <b>browser users</b> (real browsers opening its pages or replaying a recorded journey: page times and Web Vitals under load)<br />or <b>API users</b> (the requests of an API collection), under a load policy, checked against your service levels.</>} />}
             </div>
         </Split>
         <RecordPathModal open={recording} project={project} collections={collections} onClose={() => setRecording(false)} onSaved={() => void refresh()} />
-        <Modal open={creating} title="New load scenario" okText="Create" onCancel={() => setCreating(false)} destroyOnClose
-            okButtonProps={{ disabled: !form.name.trim() || !!formUserProblem }} onOk={createScenario}>
+        <Modal open={creating} title="New load scenario" okText="Create" onCancel={() => setCreating(false)} destroyOnClose width={640}
+            okButtonProps={{ disabled: !form.name.trim() || !!formUserProblem, loading: creatingBusy }} onOk={() => void createScenario()}>
             <Space direction="vertical" style={{ width: '100%' }}>
-                <Input placeholder="Name, e.g. Checkout under peak load" value={form.name} maxLength={200} status={(formTouched || form.name) && formNameProblem ? 'error' : undefined} onChange={(e) => { setForm({ ...form, name: e.target.value }); setFormTouched(true); }} onPressEnter={createScenario} aria-label="Scenario name" autoFocus />
+                <Input placeholder="Name, e.g. Checkout under peak load" value={form.name} maxLength={200} status={(formTouched || form.name) && formNameProblem ? 'error' : undefined} onChange={(e) => { setForm({ ...form, name: e.target.value }); setFormTouched(true); }} onPressEnter={() => void createScenario()} aria-label="Scenario name" autoFocus />
                 {(formTouched || form.name) && formNameProblem ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{formNameProblem}</Typography.Text> : null}
-                <Segmented block value={form.kind} onChange={(k) => setForm({ ...form, kind: k as 'api' | 'browser' })} options={[{ value: 'api', label: <Tooltip title={!collections.length ? 'Create an API collection in this project first (API → Requests → New)' : undefined}>API requests</Tooltip>, disabled: !collections.length }, { value: 'browser', label: <Tooltip title={!paths.length ? 'Import a recorded browser path first' : 'Real browsers running a recorded user path'}>Browser users</Tooltip>, disabled: !paths.length }]} />
+                <Segmented block value={form.kind} onChange={(k) => setForm({ ...form, kind: k as 'api' | 'browser' })} options={[{ value: 'browser', label: <Tooltip title="Real browsers using the app's pages (UI load): page times, Web Vitals, errors">Browser users (UI)</Tooltip> }, { value: 'api', label: <Tooltip title={!collections.length ? 'Create an API collection in this project first (API → Requests → New)' : 'The requests of an API collection'}>API requests</Tooltip>, disabled: !collections.length }]} />
                 {form.kind === 'api'
                     ? <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.coll} onChange={(v) => setForm({ ...form, coll: v })} options={collections.map((c) => ({ value: c.file, label: `${c.name} (${c.requests} request${c.requests === 1 ? '' : 's'})` }))} aria-label="Collection" />
-                    : <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.bpath} onChange={(v) => setForm({ ...form, bpath: v })} options={paths.map((b) => ({ value: b.file, label: `${b.name} (${b.actions} steps)` }))} aria-label="Browser path" />}
-                {formUserProblem && <Typography.Text type="danger" style={{ fontSize: 12 }}>{formUserProblem}</Typography.Text>}
+                    : <>
+                        <Segmented size="small" value={form.bsrc} onChange={(v) => setForm({ ...form, bsrc: v as NewForm['bsrc'], signIn: null })} aria-label="What the browser users do"
+                            options={[{ value: 'pages', label: 'Pages to visit' }, { value: 'recording', label: 'A recorded journey' }, { value: 'saved', label: `A saved path${paths.length ? ` (${paths.length})` : ''}`, disabled: !paths.length }]} />
+                        {form.bsrc === 'saved' && <Select showSearch optionFilterProp="label" style={{ width: '100%' }} value={form.bpath} onChange={(v) => setForm({ ...form, bpath: v })} options={paths.map((b) => ({ value: b.file, label: `${b.name} (${b.actions} steps)` }))} aria-label="Browser path" />}
+                        {form.bsrc === 'pages' && <Input.TextArea className="mono" autoSize={{ minRows: 4, maxRows: 10 }} value={form.pages} onChange={(e) => setForm({ ...form, pages: e.target.value })} aria-label="Page addresses"
+                            placeholder={'One address per line, opened in turn by every user:\nhttps://shop.example.test/\n/products\n/cart'} />}
+                        {form.bsrc === 'recording' && <Space.Compact style={{ width: '100%' }}>
+                            <Select showSearch optionFilterProp="label" style={{ flex: 1 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
+                                placeholder={recs?.length === 0 ? 'No recordings yet: record one in Tests → Recorder' : 'A recording made in the Recorder'}
+                                options={(recs ?? []).map((r) => ({ value: r.id, label: `${r.name || r.url} · ${ago(r.endedAt ?? r.startedAt)}` }))} />
+                            <Tooltip title="Record a journey in a browser (Tests → Recorder); then come back here"><Button onClick={() => { setCreating(false); navigate(['recorder']); }}>Record…</Button></Tooltip>
+                        </Space.Compact>}
+                        {form.bsrc === 'recording' && made?.r && <Select size="small" style={{ width: '100%' }} aria-label="Sign-in steps" value={form.signIn ?? -1} onChange={(v: number) => setForm({ ...form, signIn: v < 0 ? null : v })}
+                            options={[{ value: -1, label: 'No sign-in: every step on every iteration' }, ...made.r.steps.filter((x) => x.index > 0 && !x.skipped).map((x) => ({ value: x.index, label: `Steps 1–${x.index + 1} sign in, once per user (up to: ${x.text})` }))]} />}
+                        {newPath && made?.r && <div className="ap-note" style={{ maxHeight: 180, overflow: 'auto', fontSize: 12, border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>Each browser user: opens {made.r.path.startUrl}{made.r.path.signIn.length ? `, signs in once (${made.r.path.signIn.length} steps)` : ''}, then repeats {made.r.path.actions.length} step{made.r.path.actions.length === 1 ? '' : 's'}. Each step is timed.</Typography.Text>
+                            <ol style={{ margin: '4px 0 0', paddingLeft: 20 }}>{made.r.steps.map((x) => <li key={x.index} style={x.skipped ? { color: 'var(--muted)', textDecoration: 'line-through' } : undefined} title={x.skipped ? 'Not replayed under load' : undefined}>{x.text}{form.signIn !== null && x.index <= form.signIn && x.index > 0 ? <Tag bordered={false} color="purple" style={{ marginLeft: 6 }}>sign-in</Tag> : null}</li>)}</ol>
+                        </div>}
+                    </>}
+                {formUserProblem && (formTouched || form.kind === 'api' || form.bsrc === 'saved' || !!made?.error) && <Typography.Text type="danger" style={{ fontSize: 12 }}>{formUserProblem}</Typography.Text>}
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>{form.kind === 'api' ? 'The virtual users send this collection\'s requests (light: many users per computer).' : 'Each virtual user is a real browser replaying the recorded steps (heavy: tens to a few hundred per computer).'}</Typography.Text>
             </Space>
         </Modal>

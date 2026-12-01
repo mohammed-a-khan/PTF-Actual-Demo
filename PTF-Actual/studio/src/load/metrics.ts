@@ -84,6 +84,9 @@ export function statsOf(h: Histogram, errors: number, seconds: number): Interval
     return { count: h.count, errors, errorRate: h.count ? (100 * errors) / h.count : 0, avg: r1(h.avg), p90: r1(h.percentile(90)), p95: r1(h.percentile(95)), p99: r1(h.percentile(99)), throughput: seconds > 0 ? h.count / seconds : 0 };
 }
 
+/** A measurement a browser user reports about its page (Web Vitals: cwv:<metric>:<page>), not a request. */
+export const isMeasurement = (id: string): boolean => /(^|[:/])cwv:/.test(id);
+
 export class RunMetrics {
     readonly tx = new Map<string, { name: string; h: Histogram; errors: number; messages: Map<string, number>; samples: Map<string, ErrorSample[]>; timeline: TxSecond[]; phases?: { n: number; sum: Timings } }>();
     readonly all = new Histogram();
@@ -101,7 +104,10 @@ export class RunMetrics {
     record(id: string, name: string, ms: number, error: string | null, now: number, users: number, sample?: Omit<ErrorSample, 't'>, timings?: Timings) {
         let x = this.tx.get(id);
         if (!x) { x = { name, h: new Histogram(), errors: 0, messages: new Map(), samples: new Map(), timeline: [] }; this.tx.set(id, x); }
-        x.h.add(ms); this.all.add(ms);
+        // A browser's own measurement (Web Vitals) is a row of its own, not a request: it stays out of the totals
+        // (requests, throughput, response times, the "all requests" service level).
+        const own = isMeasurement(id);
+        x.h.add(ms); if (!own) this.all.add(ms);
         if (timings) {
             const p = x.phases ?? (x.phases = { n: 0, sum: zeroTimings() });
             p.n++;
@@ -115,7 +121,7 @@ export class RunMetrics {
             if (list.length < RunMetrics.SAMPLES && x.samples.size < 50) { list.push({ t: Math.round((now - this.start) / 100) / 10, ...(sample ?? {}) }); x.samples.set(m, list); }
         }
         const s = this.second(now, users);
-        s.h.add(ms); if (error) s.errors++;
+        if (!own) { s.h.add(ms); if (error) s.errors++; }
         let st = s.tx.get(id);
         if (!st) { st = { h: new Histogram(), errors: 0 }; s.tx.set(id, st); }
         st.h.add(ms); if (error) st.errors++;

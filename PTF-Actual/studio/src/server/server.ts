@@ -99,6 +99,7 @@ import { LoadScenario, parseCsv, SlaProfile, validScenario, validSlaProfile } fr
 import { maxUsers } from '../load/policy';
 import { prepareLoad, projectFileReader, scenarioFileOk, valuesFor, withVault } from '../load/prepare';
 import { BrowserPathDef, importRecordedScenarios, readBrowserPath } from '../load/browserPath';
+import { browserPathFromActions, browserPathFromPages } from '../load/browserFromRecording';
 import { DEFAULT_REPORT_TEMPLATE, loadReportHtml, loadReportXlsx, REPORT_SECTIONS } from '../load/report';
 import { differentScenarios, htmlToPdf, loadComparisonDocx, loadComparisonHtml, loadReportDocx } from '../load/reportDocs';
 import { compareRuns as compareLoadRuns, explainRun } from '../load/explain';
@@ -5139,6 +5140,45 @@ export function createServer(opts: ServerOptions): StudioServer {
         }
         log('load.browser.import', `Imported ${files.length} recorded browser path(s)`, { files: files.join(', ') });
         return { files };
+    });
+    // UI load tests without the performance app: a browser path from a Studio recording (or a Playwright script), or
+    // from pages to open in turn. A preview unless `save`; saved as test/<project>/load/<name>.browser.json.
+    const saveBrowserPath = (project: string, d: BrowserPathDef): string => {
+        let file = `test/${project}/load/${slug(d.name)}.browser.json`;
+        for (let i = 2; fs.existsSync(path.join(opts.repoRoot, file)); i++) file = `test/${project}/load/${slug(d.name)}-${i}.browser.json`;
+        fs.mkdirSync(path.dirname(path.join(opts.repoRoot, file)), { recursive: true });
+        fs.writeFileSync(path.join(opts.repoRoot, file), JSON.stringify(d, null, 2) + '\n');
+        return file;
+    };
+    const pathBrowser = (v: unknown): BrowserPathDef['browser'] => (v === 'firefox' || v === 'webkit' ? v : 'chromium');
+    const pathName = (v: unknown): string => { const n = str(v, 'name', { max: 80 }).trim(); if (!/[\p{L}\p{N}]/u.test(n)) throw new BadRequest('Name the browser path (letters or digits).'); return n; };
+    app.post('/api/load/browser-paths/from-recording', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const script = str(b.script, 'script', { max: 2 * 1024 * 1024 });
+        const ts = require('typescript') as typeof import('typescript');
+        const conv = convertScript(ts, script, { testIdAttribute: typeof b.testIdAttribute === 'string' && /^[\w-]{1,60}$/.test(b.testIdAttribute) ? b.testIdAttribute : undefined });
+        if (!conv.actions.length) throw new BadRequest('Nothing recorded yet: record a few steps first.');
+        let made;
+        try { made = browserPathFromActions(name, conv.actions, { signInUntil: Number.isInteger(b.signIn) ? (b.signIn as number) : null, browser: pathBrowser(b.browser) }); } catch (e) { throw new BadRequest((e as Error).message); }
+        const skipped = [...conv.warnings, ...made.skipped];
+        if (b.save !== true) return { path: made.path, skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.record', `Saved the browser path ${made.path.name} from a recording`, { file });
+        return { path: made.path, skipped, steps: made.steps, file };
+    });
+    app.post('/api/load/browser-paths/from-pages', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const pages = Array.isArray(b.pages) ? b.pages.filter((x): x is string => typeof x === 'string' && x.length <= 4000) : [];
+        let made;
+        try { made = browserPathFromPages(name, pages, pathBrowser(b.browser)); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.pages', `Saved the browser path ${made.path.name} (${pages.length} pages)`, { file });
+        return { path: made.path, skipped: made.skipped, steps: made.steps, file };
     });
     app.delete('/api/load/scenario', async (req) => {
         const q = req.query as Record<string, string>;
