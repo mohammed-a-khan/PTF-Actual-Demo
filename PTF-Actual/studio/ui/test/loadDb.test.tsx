@@ -13,3 +13,12 @@ test('database users: statements become SQL requests on the connection, each a n
     assert.match(dbUsersCollection('x', 'A', [{ name: 'a', sql: '' }]).problems[0], /write its SQL/);
     assert.match(dbUsersCollection('x', 'A', [{ name: 'a', sql: '1' }, { name: 'a', sql: '2' }]).problems[0], /named "a"/);
 });
+
+test('database users: a value of one statement kept for the next ones', () => {
+    const r = dbUsersCollection('Orders', 'SHOP', [{ name: 'New order', sql: "INSERT INTO orders(customer_id) VALUES (1) RETURNING id", keep: { column: 'id', as: 'orderId' } }, { name: 'Read it', sql: 'SELECT * FROM orders WHERE id = {{orderId}}' }]);
+    assert.deepEqual(r.problems, []);
+    const first = (r.collection!.items[0] as { ws: { steps: Array<{ kind: string; text: string; save?: { path: string; variable: string } }> } }).ws.steps;
+    assert.deepEqual(first[1], { kind: 'expect', text: '', timeoutMs: 30000, save: { path: '$.rows[0].id', variable: 'orderId' } });
+    assert.match(dbUsersCollection('x', 'A', [{ name: 'a', sql: 'select {{orderId}}' }, { name: 'b', sql: 'select 1', keep: { column: 'id', as: 'orderId' } }]).problems[0], /uses \{\{orderId\}\} before statement 2 keeps it/);
+    assert.match(dbUsersCollection('x', 'A', [{ name: 'a', sql: 'select 1', keep: { column: 'id x', as: 'v' } }]).problems[0], /column name/);
+});

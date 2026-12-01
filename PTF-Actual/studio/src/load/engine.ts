@@ -27,7 +27,7 @@ import { projectFileReader } from './prepare';
 import { runPreScripts, withGlobals, runTestScripts, scriptSender } from '../api/scripts';
 import { wsUrl } from '../api/ws';
 import { redactUrl, runExchange } from '../api/messaging';
-import { SqlConn, SqlOpener, sqlOpener } from '../api/sqlAction';
+import { SqlConn, SqlOpener, sqlAlias, sqlOpener } from '../api/sqlAction';
 import { ApmTagging, apmHeaders } from './apm';
 import { LastResponse, PathHost, PathLogic, PathShared, runSteps } from './logic';
 import { BrowserCache, loadResources, pageResources } from './resources';
@@ -103,6 +103,16 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                 if (!c) { c = sqlBase(alias); sqlConns.set(alias, c); c.catch(() => sqlConns.delete(alias)); }
                 const conn = await c;
                 return { query: (sql: string) => conn.query(sql).catch((e) => { if (/closed|terminat|ECONNRESET|not connected|connection.*(lost|end)/i.test(String((e as Error)?.message))) { sqlConns.delete(alias); void conn.close().catch(() => undefined); } throw e; }), close: async () => undefined };
+            };
+            // A SQL request's session opened before its statement, timed as its own row ("Connect to ALIAS"), so each
+            // statement's time is the statement alone; false: the connection failed (an error of that row), the request is not run.
+            const sqlReady = async (r0: ApiRequest, measure: Measure): Promise<boolean> => {
+                if (r0.ws?.protocol !== 'sql') return true;
+                let alias: string;
+                try { alias = sqlAlias(fill(r0.url, { ...input.values, vars: { ...input.values.vars } }, new Set())); } catch { return true; }
+                if (sqlConns.has(alias)) return true;
+                const err = await measure(`_connect:${alias}`, `Connect to ${alias}`, async () => { try { await sqlOpen(alias); return null; } catch (e) { return mask.text(String((e as Error)?.message ?? e)); } });
+                return !err;
             };
             const closeSql = async () => { const all = [...sqlConns.values()]; sqlConns.clear(); await Promise.all(all.map((c) => c.then((x) => x.close(), () => undefined).catch(() => undefined))); };
             let initDone = false;
@@ -187,6 +197,7 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                     request: async (id) => {
                         const r0 = byId.get(id);
                         if (!r0) return { error: `No request ${id}` };
+                        if (!(await sqlReady(r0, measure))) return { error: `Not connected to the database of ${r0.name}` };
                         const error = await measure(r0.id, r0.name, (timed) => one(r0, getRow(), timed));
                         return { error, ...(lastRes ? { last: lastRes } : {}) };
                     },
@@ -204,7 +215,7 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                     if (!input.logic) {
                         for (const r0 of input.requests) {
                             if (stopped()) return;
-                            await measure(r0.id, r0.name, (timed) => one(r0, row, timed));
+                            if (await sqlReady(r0, measure)) await measure(r0.id, r0.name, (timed) => one(r0, row, timed));
                             // Think time after every request, the last one too (a user reads the page before going on).
                             await pause();
                         }

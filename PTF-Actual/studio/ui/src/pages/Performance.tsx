@@ -1674,6 +1674,10 @@ export function Performance({ mode }: { mode: PerfMode }) {
                         <Input.TextArea className="mono" autoSize={{ minRows: 2, maxRows: 8 }} value={st.sql} aria-label={`Statement ${i + 1} SQL`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, sql: e.target.value } : x)) })}
                             placeholder={"SELECT * FROM orders WHERE customer_id = {{customerId}}\nor a stored procedure: EXEC dbo.GetOrders @customer = {{customerId}}  /  CALL get_orders({{customerId}})"} />
                         <Input size="small" style={{ marginTop: 6 }} value={st.contains} placeholder='The result must contain (optional), e.g. "rowCount":1 or a value' aria-label={`Statement ${i + 1} check`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, contains: e.target.value } : x)) })} />
+                        <Space.Compact size="small" style={{ marginTop: 6, width: '100%' }}>
+                            <Input size="small" addonBefore="Keep column" value={st.keep?.column ?? ''} placeholder="order_id (optional)" aria-label={`Statement ${i + 1} column to keep`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, keep: { column: e.target.value, as: x.keep?.as ?? '' } } : x)) })} />
+                            <Input size="small" addonBefore="as" value={st.keep?.as ?? ''} placeholder="orderId → {{orderId}} later" aria-label={`Statement ${i + 1} keep as`} onChange={(e) => setForm({ ...form, stmts: form.stmts.map((x, j) => (j === i ? { ...x, keep: { column: x.keep?.column ?? '', as: e.target.value } } : x)) })} />
+                        </Space.Compact>
                     </div>)}
                     <Button size="small" icon={<PlusOutlined />} disabled={form.stmts.length >= 50} onClick={() => setForm({ ...form, stmts: [...form.stmts, { ...NEW_STMT }] })}>Add a statement</Button>
                 </> : form.kind === 'api'
