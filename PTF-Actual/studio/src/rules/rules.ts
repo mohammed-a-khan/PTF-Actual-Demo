@@ -29,7 +29,8 @@ export type RuleAction =
     | { do: 'run-tests'; project: string; env: string; tags?: string }
     | { do: 'mission'; agent: string; inputs?: Record<string, string> }
     | { do: 'comment'; text: string }
-    | { do: 'notify'; text?: string };
+    | { do: 'notify'; text?: string }
+    | { do: 'ui-check'; project: string; env: string };
 export interface Rule {
     id: string; name: string; enabled: boolean;
     when: RuleEvent; then: RuleAction[];
@@ -45,7 +46,7 @@ export const RULES_FILE = '.cs-studio/rules.json';
 /** What happened: the values actions use ({workItem}, {build}, {env}…). */
 export interface Happening { key: string; title: string; url?: string; vars: Record<string, string> }
 export type EventStatus = 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'skipped';
-export interface ActionResult { do: RuleAction['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission'; id: string } }
+export interface ActionResult { do: RuleAction['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission' | 'ui-check'; id: string; project?: string } }
 export interface RuleFiring {
     id: string; rule: string; ruleName: string; at: string; title: string; url?: string; vars: Record<string, string>;
     status: EventStatus; note?: string; actions: ActionResult[]; decidedBy?: string; decidedAt?: string;
@@ -58,7 +59,7 @@ export const EVENT_TEXT: Record<RuleEvent['on'], string> = {
     'pull-request': 'A pull request is opened',
     'keeps-failing': 'A scenario keeps failing',
 };
-export const ACTION_TEXT: Record<RuleAction['do'], string> = { 'run-tests': 'Run tests', mission: 'Start a mission', comment: 'Comment in Azure DevOps', notify: 'Notify the team' };
+export const ACTION_TEXT: Record<RuleAction['do'], string> = { 'run-tests': 'Run tests', mission: 'Start a mission', comment: 'Comment in Azure DevOps', notify: 'Notify the team', 'ui-check': 'Check the UI for changes' };
 /** The values each event fills (for the screen's hints and checks). */
 export const EVENT_VARS: Record<RuleEvent['on'], string[]> = {
     'work-item-state': ['workItem', 'title', 'type', 'state', 'assignedTo', 'url'],
@@ -80,6 +81,7 @@ export function describeAction(a: RuleAction): string {
         case 'mission': return `Start the mission "${a.agent}"`;
         case 'comment': return 'Comment on the work item or pull request';
         case 'notify': return 'Notify the team';
+        case 'ui-check': return `Check the UI of ${a.project} on ${a.env} for changes`;
     }
 }
 
@@ -139,6 +141,7 @@ export function validRule(x: unknown, known: { agents?: string[] } = {}): Rule {
             }
             case 'comment': return { do: 'comment', text: text(a.text, `${n}: comment`, 4000) };
             case 'notify': return { do: 'notify', ...(a.text ? { text: text(a.text, `${n}: message`, 2000) } : {}) };
+            case 'ui-check': return { do: 'ui-check', project: text(a.project, `${n}: project`, 100), env: text(a.env, `${n}: environment`, 60) };
             default: throw new Error(`${n}: choose what to do.`);
         }
     });
@@ -198,6 +201,7 @@ export interface RuleActions {
     mission: (agent: string, inputs: Record<string, string>, why: string) => Promise<{ id: string; title: string }>;
     comment: (vars: Record<string, string>, text: string, project?: string) => Promise<string>;
     notify: (title: string, text: string) => Promise<string>;
+    uiCheck: (a: { project: string; env: string }, why: string) => Promise<{ id: string; project: string; summary: string }>;
 }
 
 interface State { seen: Record<string, Record<string, string>>; firings: RuleFiring[] }
@@ -301,6 +305,11 @@ export class RulesEngine {
                     case 'notify':
                         f.actions.push({ do: a.do, status: 'done', detail: await this.o.actions.notify(`${r.name}: ${f.title}`, a.text ? fill(a.text, f.vars) : f.title) });
                         break;
+                    case 'ui-check': {
+                        const c = await this.o.actions.uiCheck({ project: fill(a.project, f.vars), env: fill(a.env, f.vars) }, why);
+                        f.actions.push({ do: a.do, status: 'done', detail: c.summary, ref: { kind: 'ui-check', id: c.id, project: c.project } });
+                        break;
+                    }
                 }
             } catch (e) {
                 if (e instanceof ProtectedEnvironment && !approved) {

@@ -43,6 +43,7 @@ function lab() {
             mission: async (agent, inputs) => { calls.push(`mission ${agent} ${JSON.stringify(inputs)}`); return { id: `m-${calls.length}`, title: agent }; },
             comment: async (vars, text) => { calls.push(`comment #${vars.workItem ?? vars.pr} ${text}`); return 'Commented'; },
             notify: async (title) => { calls.push(`notify ${title}`); return 'Sent'; },
+            uiCheck: async (a) => { calls.push(`ui-check ${a.project} ${a.env}`); return { id: 'c1', project: a.project, summary: 'UI check: 2 missing' }; },
         },
     });
     return { dir, now, world, calls, engine, logs, setProtected: (e: string) => { protectedEnv = e; } };
@@ -84,24 +85,25 @@ test('rules: the first check records only; new events wait in the inbox; approve
 test('rules: a deployment runs smoke tests at once (auto); a protected environment still asks; the daily limit skips', async () => {
     const l = lab();
     try {
-        writeRules(l.dir, [validRule({ id: 'sit-smoke', name: 'Smoke after SIT deploy', enabled: true, approval: 'auto', maxPerDay: 2, when: { on: 'deployed', pipeline: 'shop-deploy', environment: 'SIT' }, then: [{ do: 'run-tests', project: 'shop', env: '{env}', tags: '@smoke' }, { do: 'notify', text: 'Build {build} on {env}: smoke started' }] })]);
+        writeRules(l.dir, [validRule({ id: 'sit-smoke', name: 'Smoke after SIT deploy', enabled: true, approval: 'auto', maxPerDay: 2, when: { on: 'deployed', pipeline: 'shop-deploy', environment: 'SIT' }, then: [{ do: 'run-tests', project: 'shop', env: '{env}', tags: '@smoke' }, { do: 'notify', text: 'Build {build} on {env}: smoke started' }, { do: 'ui-check', project: 'shop', env: '{env}' }] })]);
         const dep = (n: number, env = 'SIT'): Happening => ({ key: String(n), title: `shop-deploy 3.4.${n} deployed to ${env}`, vars: { pipeline: 'shop-deploy', build: `3.4.${n}`, env, runId: String(n), url: '' } });
         await l.engine.check();
         l.world.deploys = [dep(1)];
         const [f] = await l.engine.check();
         assert.equal(f.status, 'done');
-        assert.deepEqual(l.calls, ['run shop SIT @smoke', 'notify Smoke after SIT deploy: shop-deploy 3.4.1 deployed to SIT']);
+        assert.deepEqual(l.calls, ['run shop SIT @smoke', 'notify Smoke after SIT deploy: shop-deploy 3.4.1 deployed to SIT', 'ui-check shop SIT']);
         assert.equal(f.actions[0].ref?.id, 'run-1');
+        assert.deepEqual(f.actions[2].ref, { kind: 'ui-check', id: 'c1', project: 'shop' });
         // Protected: waits for approval, then runs.
         l.setProtected('SIT');
         l.world.deploys = [dep(1), dep(2)];
         const [g] = await l.engine.check();
         assert.equal(g.status, 'waiting');
         assert.match(g.note ?? '', /SIT is protected: waiting for approval/);
-        assert.equal(l.calls.length, 2);
+        assert.equal(l.calls.length, 3);
         const done = await l.engine.decide(g.id, true, 'mohammed');
         assert.equal(done.status, 'done');
-        assert.equal(l.calls[2], 'run shop SIT @smoke');
+        assert.equal(l.calls[3], 'run shop SIT @smoke');
         // Third today: over the limit of 2.
         l.world.deploys = [dep(1), dep(2), dep(3)];
         const [h] = await l.engine.check();

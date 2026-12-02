@@ -2974,6 +2974,42 @@ export const CALLS: CatalogCall[] = [
   "result": "RulesView"
  },
  {
+  "name": "uiChanges",
+  "area": "ui-changes",
+  "method": "GET",
+  "path": "/api/ui-changes",
+  "args": "project: string, id?: string",
+  "query": "{ project, id }",
+  "result": "UiChangesView"
+ },
+ {
+  "name": "uiCheck",
+  "area": "ui-changes",
+  "method": "POST",
+  "path": "/api/ui-changes/check",
+  "args": "o: { project: string; env: string; url?: string; maxPages?: number; extraUrls?: string[]; ignoreHttpsErrors?: boolean }",
+  "body": "o",
+  "result": "UiCheckDef"
+ },
+ {
+  "name": "uiPreview",
+  "area": "ui-changes",
+  "method": "POST",
+  "path": "/api/ui-changes/preview",
+  "args": "project: string, id: string, picks: Array<{ className: string; prop: string }>",
+  "body": "{ project, id, picks }",
+  "result": "{ files: Array<{ file: string; changes: Array<{ className: string; prop: string; line: number; before: string; after: string }> }> }"
+ },
+ {
+  "name": "uiApply",
+  "area": "ui-changes",
+  "method": "POST",
+  "path": "/api/ui-changes/apply",
+  "args": "o: { project: string; id: string; picks: Array<{ className: string; prop: string }>; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }",
+  "body": "o",
+  "result": "{ mode: string; files: string[]; branch?: string; pr?: { id: number; url: string } }"
+ },
+ {
   "name": "teamTrends",
   "area": "ado",
   "method": "GET",
@@ -4489,6 +4525,12 @@ export const TYPES: Record<string, string> = {
  "RuleEventDef": "export type RuleEventDef =\n    | { on: 'work-item-state'; state: string; types?: string[]; tag?: string; areaPath?: string }",
  "RuleActionDef": "export type RuleActionDef =\n    | { do: 'run-tests'; project: string; env: string; tags?: string }",
  "RuleDef": "export interface RuleDef { id: string; name: string; enabled: boolean; when: RuleEventDef; then: RuleActionDef[]; approval: 'ask' | 'auto'; maxPerDay: number; project?: string; updatedAt?: string; updatedBy?: string }",
- "RuleFiringDef": "export interface RuleFiringDef { id: string; rule: string; ruleName: string; at: string; title: string; url?: string; vars: Record<string, string>; status: 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'skipped'; note?: string;\n    actions: Array<{ do: RuleActionDef['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission'; id: string } }>; decidedBy?: string; decidedAt?: string }",
- "RulesView": "export interface RulesView { rules: RuleDef[]; problems: string[]; version: string; firings: RuleFiringDef[]; agents: Array<{ key: string; title: string; inputs: Array<{ key: string; label: string; required: boolean }> }>; events: Record<RuleEventDef['on'], string[]>; file: string }"
+ "RuleFiringDef": "export interface RuleFiringDef { id: string; rule: string; ruleName: string; at: string; title: string; url?: string; vars: Record<string, string>; status: 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'skipped'; note?: string;\n    actions: Array<{ do: RuleActionDef['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission' | 'ui-check'; id: string; project?: string } }>; decidedBy?: string; decidedAt?: string }",
+ "RulesView": "export interface RulesView { rules: RuleDef[]; problems: string[]; version: string; firings: RuleFiringDef[]; agents: Array<{ key: string; title: string; inputs: Array<{ key: string; label: string; required: boolean }> }>; events: Record<RuleEventDef['on'], string[]>; file: string }",
+ "UiFingerprintDef": "export interface UiFingerprintDef { tag: string; role?: string; name?: string; text?: string; id?: string; testId?: string; nameAttr?: string; placeholder?: string; type?: string; href?: string }",
+ "UiElementDef": "export interface UiElementDef { prop: string; description?: string; locator: string; status: 'ok' | 'changed' | 'several' | 'missing'; count: number; changes?: string[]; note?: string;\n    proposal?: { key: string; value: string; confidence: number; why: string; weak?: boolean; candidate: UiFingerprintDef } }",
+ "UiPageDef": "export interface UiPageDef { className: string; id: string; file: string; url?: string; elements: UiElementDef[]; notFound?: boolean; frames?: boolean }",
+ "UiScreenChangeDef": "export interface UiScreenChangeDef { pattern: string; url?: string; change: 'added' | 'removed' | 'changed'; fields: Array<{ form: string; field: string; change: 'added' | 'removed' | 'changed'; before?: string; after?: string }>;\n    buttonsAdded: string[]; buttonsRemoved: string[]; headingsBefore?: string[]; headingsAfter?: string[]; titleBefore?: string; titleAfter?: string }",
+ "UiCheckDef": "export interface UiCheckDef { id: string; project: string; env: string; url: string; at: string; ms: number; trigger: { kind: 'manual' | 'rule'; by: string; ref?: string };\n    screens: { checked: number; changes: UiScreenChangeDef[]; firstMap: boolean }; pages: UiPageDef[];\n    totals: { pages: number; elements: number; ok: number; changed: number; several: number; missing: number; proposals: number }; errors: Array<{ url: string; error: string }>; notes: string[] }",
+ "UiChangesView": "export interface UiChangesView { checks: Array<{ id: string; env: string; at: string; trigger: UiCheckDef['trigger']; totals: UiCheckDef['totals']; screenChanges: number }>; check: UiCheckDef | null;\n    running: { project: string; env: string; at: string; step: string } | null; branch: string | null; pageObjects: number }"
 };

@@ -852,3 +852,25 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 .rule-step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: #93186C; color: #fff; font-size: 12px; align-items: center; justify-content: center; flex: none; }
 .rule-preview { margin-top: 12px; }
 @media (max-width: 700px) { .rules-list { grid-template-columns: 1fr; } }
+
+/* ---- UI changes (Tests → UI changes) ---- */
+.uic { display: flex; flex-direction: column; gap: 12px; }
+.uic-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.uic-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.uic-tile { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; background: var(--surface, #fff); }
+.uic-tile span { font-size: 12px; color: var(--muted, #6b6d7a); } .uic-tile b { font-size: 22px; } .uic-tile small { font-size: 12px; color: var(--muted, #6b6d7a); }
+.uic-bad { color: #C2412D; } .uic-ok { color: #2F9E6A; }
+:root[data-theme="dark"] .uic-bad { color: #F0705A; } :root[data-theme="dark"] .uic-ok { color: #3FB57D; }
+.uic-section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.uic-page { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 12px; padding: 10px 12px; background: var(--surface, #fff); display: flex; flex-direction: column; gap: 6px; }
+.uic-page-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.uic-file { font-size: 12px; }
+.uic-code { font-size: 12px; word-break: break-all; }
+.uic-new { background: rgba(47,158,106,.12); border-radius: 4px; padding: 1px 4px; }
+.uic-screen { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.uic-was { text-decoration: line-through; color: var(--muted, #8c8c8c); }
+.uic-diff { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow: auto; }
+.uic-diff-item { margin: 6px 0; }
+.uic-diff pre { margin: 0; font-size: 12px; white-space: pre-wrap; padding: 2px 6px; border-radius: 4px; }
+.uic-del { background: var(--del-bg, #ffebe9); color: var(--del-fg, #82071e); } .uic-add { background: var(--add-bg, #dafbe1); color: var(--add-fg, #116329); }
+@media (max-width: 800px) { .uic-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

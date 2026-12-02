@@ -18,7 +18,7 @@ const EVENT_LABEL: Record<RuleEventDef['on'], string> = {
     'pull-request': 'A pull request is opened',
     'keeps-failing': 'A scenario keeps failing',
 };
-const ACTION_LABEL: Record<RuleActionDef['do'], string> = { 'run-tests': 'Run tests', mission: 'Start a mission', comment: 'Comment in Azure DevOps', notify: 'Notify the team' };
+const ACTION_LABEL: Record<RuleActionDef['do'], string> = { 'run-tests': 'Run tests', mission: 'Start a mission', comment: 'Comment in Azure DevOps', notify: 'Notify the team', 'ui-check': 'Check the UI for changes' };
 const STATUS: Record<RuleFiringDef['status'], { color: string; label: string }> = {
     waiting: { color: 'gold', label: 'Waiting for approval' }, running: { color: 'processing', label: 'Running' }, done: { color: 'success', label: 'Done' },
     failed: { color: 'error', label: 'Failed' }, rejected: { color: 'default', label: 'Rejected' }, skipped: { color: 'default', label: 'Skipped' },
@@ -38,6 +38,7 @@ export function describeThen(a: RuleActionDef, agents: RulesView['agents']): str
         case 'mission': return `Start "${agents.find((x) => x.key === a.agent)?.title ?? a.agent}"`;
         case 'comment': return `Comment: "${a.text.length > 60 ? `${a.text.slice(0, 59)}…` : a.text}"`;
         case 'notify': return 'Notify the team';
+        case 'ui-check': return `Check the UI of ${a.project} on ${a.env}`;
     }
 }
 
@@ -50,6 +51,9 @@ function starters(project: string, env: string): Array<{ key: string; label: str
         { key: 'deploy', label: 'App deployed to SIT → run the smoke tests', rule: { name: 'Smoke tests after a SIT deployment', enabled: true, approval: 'auto', maxPerDay: 10,
             when: { on: 'deployed', pipeline: 'deploy', environment: 'SIT' },
             then: [{ do: 'run-tests', project, env: env || 'sit', tags: '@smoke' }, { do: 'notify', text: '{pipeline} {build} is on {env}: smoke tests started.' }] } },
+        { key: 'ui', label: 'App deployed to SIT → check the UI for changes', rule: { name: 'UI changes after a SIT deployment', enabled: true, approval: 'auto', maxPerDay: 5,
+            when: { on: 'deployed', pipeline: 'deploy', environment: 'SIT' },
+            then: [{ do: 'ui-check', project, env: env || 'sit' }, { do: 'notify', text: '{pipeline} {build} is on {env}: UI checked for changes (Tests → UI changes).' }] } },
         { key: 'pr', label: 'App pull request opened → review its tests', rule: { name: 'Review the tests of new pull requests', enabled: true, approval: 'ask', maxPerDay: 10,
             when: { on: 'pull-request', target: 'main' },
             then: [{ do: 'mission', agent: 'review-pr', inputs: { repository: '{repository}', pr: '{pr}' } }] } },
@@ -78,7 +82,7 @@ function RuleEditor({ view, rule, isNew, onClose, onSave }: { view: RulesView; r
     const setWhen = (w: Partial<RuleEventDef>) => setR((x) => ({ ...x, when: { ...x.when, ...w } as RuleEventDef }));
     const setAct = (i: number, a: Partial<RuleActionDef>) => setR((x) => ({ ...x, then: x.then.map((y, j) => (j === i ? ({ ...y, ...a } as RuleActionDef) : y)) }));
     const newWhen = (on: RuleEventDef['on']): RuleEventDef => (on === 'work-item-state' ? { on, state: 'Ready for QA' } : on === 'deployed' ? { on, pipeline: '', environment: 'SIT' } : on === 'pull-request' ? { on } : { on, runs: 3 });
-    const newAct = (d: RuleActionDef['do']): RuleActionDef => (d === 'run-tests' ? { do: d, project: projects[0] ?? '', env: envsOf(projects[0] ?? '')[0] ?? '', tags: '@smoke' } : d === 'mission' ? { do: d, agent: view.agents[0]?.key ?? '' } : d === 'comment' ? { do: d, text: '' } : { do: d });
+    const newAct = (d: RuleActionDef['do']): RuleActionDef => (d === 'run-tests' ? { do: d, project: projects[0] ?? '', env: envsOf(projects[0] ?? '')[0] ?? '', tags: '@smoke' } : d === 'mission' ? { do: d, agent: view.agents[0]?.key ?? '' } : d === 'comment' ? { do: d, text: '' } : d === 'ui-check' ? { do: d, project: projects[0] ?? '', env: envsOf(projects[0] ?? '')[0] ?? '' } : { do: 'notify' });
     const hasComment = r.then.some((a) => a.do === 'comment');
     const save = async () => { setSaving(true); try { await onSave(r); } finally { setSaving(false); } };
     const tryIt = async () => {
@@ -138,6 +142,10 @@ function RuleEditor({ view, rule, isNew, onClose, onSave }: { view: RulesView; r
                             : <Input value={a.inputs?.[inp.key] ?? ''} onChange={(e) => setAct(i, { inputs: { ...(a.inputs ?? {}), [inp.key]: e.target.value } })} placeholder={vars.length ? `e.g. {${vars[0]}}` : ''} aria-label={`Mission input ${inp.label}`} />}
                     </Form.Item>)}
                 </>}
+                {a.do === 'ui-check' && <Space wrap align="start">
+                    <Form.Item label="Project" extra="Its page objects are checked." style={{ minWidth: 180, marginBottom: 8 }}><Select value={a.project} onChange={(v) => setAct(i, { project: v })} options={projects.map((p) => ({ value: p, label: p }))} aria-label="UI check project" /></Form.Item>
+                    <Form.Item label="Environment" extra="Its BASE_URL is opened." style={{ minWidth: 160, marginBottom: 8 }}><Select showSearch value={a.env} onChange={(v) => setAct(i, { env: v })} options={envsOf(a.project).map((e) => ({ value: e, label: e }))} aria-label="UI check environment" /></Form.Item>
+                </Space>}
                 {a.do === 'comment' && <Form.Item label="Comment" extra="Posted on the work item or pull request of the event (always asks first)." style={{ marginBottom: 8 }}><Input.TextArea autoSize={{ minRows: 2 }} value={a.text} onChange={(e) => setAct(i, { text: e.target.value })} aria-label="Comment text" /></Form.Item>}
                 {a.do === 'notify' && <Form.Item label="Message" extra="Sent to the notification channels (Settings → Notifications)." style={{ marginBottom: 8 }}><Input value={a.text ?? ''} onChange={(e) => setAct(i, { text: e.target.value || undefined })} placeholder="What happened (the default)" aria-label="Notify message" /></Form.Item>}
             </div>)}
@@ -250,7 +258,7 @@ export function Rules() {
                 { title: 'Rule', dataIndex: 'ruleName', width: 220 },
                 { title: 'What happened', dataIndex: 'title', render: (v: string, f) => <Space direction="vertical" size={2}>{f.url ? <a href={f.url} target="_blank" rel="noreferrer">{v}</a> : v}
                     {f.actions.map((a, i) => <Typography.Text key={i} type={a.status === 'failed' ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
-                        {a.status === 'failed' ? '✗' : a.status === 'waiting' ? '…' : '✓'} {a.detail}{a.ref && <> · <a onClick={() => navigate(a.ref!.kind === 'run' ? ['runs', a.ref!.id] : ['missions', a.ref!.id])}>Open {a.ref.kind === 'run' ? 'the run' : 'the mission'}</a></>}
+                        {a.status === 'failed' ? '✗' : a.status === 'waiting' ? '…' : '✓'} {a.detail}{a.ref && <> · <a onClick={() => navigate(a.ref!.kind === 'run' ? ['runs', a.ref!.id] : a.ref!.kind === 'ui-check' ? ['uichanges'] : ['missions', a.ref!.id])}>Open {a.ref.kind === 'run' ? 'the run' : a.ref.kind === 'ui-check' ? 'the UI check' : 'the mission'}</a></>}
                     </Typography.Text>)}
                     {f.note && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{f.note}</Typography.Text>}</Space> },
                 { title: 'Status', dataIndex: 'status', width: 230, render: (s: RuleFiringDef['status'], f) => s === 'waiting'

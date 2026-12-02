@@ -191,7 +191,9 @@ import { FaultProxy, FaultProxyDef, FaultRule, validRule } from '../fault/proxy'
 import { checkAgainstSpec, contractFromExchanges, diffSpecs, Pact, verifyPact } from '../contract/contract';
 import { AppCoverage, attribute, closeShared, CoverageRecorder, inspectorSocket, ScenarioTime, testsForFiles } from '../coverage/appCoverage';
 import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
-import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
+import { crawlApp, MapScreen, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
+import { Baseline, mapDiff, probePageObjects, totalsOf, UiCheck } from '../explore/uiChanges';
+import { parsePageObjects, type ExistingPage } from '../framework/code';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
 export interface ServerOptions {
@@ -6321,7 +6323,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 if (b.confirmActive !== true) throw new BadRequest('The active scan sends attacks (SQL injection, XSS…) to the site: confirm it is a test environment you may attack.');
                 if (project && b.env) {
                     const env = envParam(b.env);
-                    const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+                    const values = (() => { try { return Object.fromEntries(resolveFor(project, env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
                     const prot = protectedEnvironment(env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${env}` : null);
                     if (prot) throw new BadRequest(`${env} is protected (${prot}): no active scan there.`);
                 }
@@ -6522,7 +6524,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const b = body(req);
         const project = apiProject(b.project);
         const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
-        const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const values = (() => { try { return Object.fromEntries(resolveFor(project, env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
         const url = (str(b.url, 'url', { optional: true, max: 2000 }) ?? '').trim() || values.BASE_URL || values.APP_URL || '';
         try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address to map.' : `No address: give one, or set BASE_URL for ${project}/${env}.`); }
         const n = personal().network;
@@ -6544,6 +6546,180 @@ export function createServer(opts: ServerOptions): StudioServer {
         const ideas = (Array.isArray(b.ideas) ? b.ideas : []).slice(0, 60).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { screen: String(o.screen ?? ''), title: String(o.title ?? ''), steps: Array.isArray(o.steps) ? (o.steps as unknown[]).map(String).slice(0, 30) : [], risk: (['high', 'medium', 'low'].includes(String(o.risk)) ? String(o.risk) : 'medium') as TestIdea['risk'], why: String(o.why ?? '') }; });
         if (!ideas.length) throw new BadRequest('Choose at least one test idea.');
         return { text: planText(str(b.app ?? 'the application', 'app', { max: 300 }), ideas) };
+    });
+    // ---- UI changes after a deployment (explore/uiChanges.ts): the screens compared with the last map of the
+    // environment, every page-object locator looked for on them, and a new locator proposed for each one lost.
+    const uiChangesDir = (project: string) => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'ui-changes', project);
+    const uiRead = <T,>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
+    const uiWrite = (f: string, v: unknown) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+    const uiChecksOf = (project: string): UiCheck[] => {
+        const dir = path.join(uiChangesDir(project), 'checks');
+        let files: string[] = [];
+        try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse(); } catch { return []; }
+        return files.slice(0, 30).map((f) => uiRead<UiCheck>(path.join(dir, f))).filter((x): x is UiCheck => !!x);
+    };
+    /** The project's page objects (every @CSPage class under test/<project>/). */
+    const projectPageObjects = (project: string): ExistingPage[] => {
+        const ts = require('typescript') as typeof import('typescript');
+        const out: ExistingPage[] = [];
+        const root = path.join(opts.repoRoot, 'test', project);
+        const walk = (dir: string, depth: number) => {
+            if (depth > 8 || out.length > 300) return;
+            let entries: fs.Dirent[] = [];
+            try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const e of entries) {
+                const a = path.join(dir, e.name);
+                if (e.isDirectory() && !['node_modules', 'dist', 'reports'].includes(e.name)) walk(a, depth + 1);
+                else if (e.isFile() && /\.ts$/.test(e.name) && !e.name.endsWith('.d.ts')) {
+                    try { const text = fs.readFileSync(a, 'utf8'); if (text.includes('@CSPage(')) out.push(...parsePageObjects(ts, text, path.relative(opts.repoRoot, a).split(path.sep).join('/'))); } catch { /* unreadable */ }
+                }
+            }
+        };
+        walk(root, 0);
+        return out;
+    };
+    let uiRunning: { project: string; env: string; at: string; step: string } | null = null;
+    const runUiCheck = async (o: { project: string; env: string; url?: string; maxPages?: number; extraUrls?: string[]; ignoreHttpsErrors?: boolean; trigger: UiCheck['trigger'] }): Promise<UiCheck> => {
+        if (uiRunning) throw new BadRequest(`A UI check of ${uiRunning.project} / ${uiRunning.env} is running: wait for it to finish.`);
+        const values = (() => { try { return Object.fromEntries(resolveFor(o.project, o.env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
+        const url = (o.url ?? '').trim() || values.BASE_URL || values.APP_URL || '';
+        try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address of the application.' : `No address: give one, or set BASE_URL for ${o.project}/${o.env}.`); }
+        const pages = projectPageObjects(o.project);
+        if (!pages.length) throw new BadRequest(`No page objects (@CSPage classes) under test/${o.project}/.`);
+        const n = personal().network;
+        const proxy = n.proxyMode === 'manual' && n.proxyUrl ? { proxy: { server: n.proxyUrl, bypass: n.bypass.join(',') } } : {};
+        let pw: unknown;
+        try { pw = loadPlaywright(opts.repoRoot); } catch { pw = require('playwright'); }
+        const envDir = path.join(uiChangesDir(o.project), o.env.replace(/[^\w.-]/g, '_'));
+        const t0 = Date.now();
+        uiRunning = { project: o.project, env: o.env, at: new Date().toISOString(), step: 'Mapping the screens' };
+        try {
+            const map = await crawlApp(pw, { url, maxPages: Math.max(1, Math.min(150, o.maxPages ?? 40)), perPattern: 1, ignoreHttpsErrors: !!o.ignoreHttpsErrors, ...proxy, onPage: (u, i) => { if (uiRunning) uiRunning.step = `Mapping the screens (${i}): ${u}`; } });
+            const before = uiRead<{ screens: MapScreen[] }>(path.join(envDir, 'map.json'));
+            const changes = before ? mapDiff(before.screens, map.screens) : [];
+            const extra = (o.extraUrls ?? []).map((u) => { try { return new URL(u, url).toString(); } catch { return ''; } }).filter(Boolean);
+            const screenUrls = [...new Set([...map.screens.filter((x) => !x.error).map((x) => x.urls[0]), ...extra])];
+            const baseline = uiRead<Baseline>(path.join(envDir, 'baseline.json'));
+            const probe = await probePageObjects(pw, { urls: screenUrls, pages, baseline, ignoreHttpsErrors: !!o.ignoreHttpsErrors, ...proxy, onPage: (u, i) => { if (uiRunning) uiRunning.step = `Looking for the page objects' elements (${i}/${screenUrls.length}): ${u}`; } });
+            const check: UiCheck = {
+                id: `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`, project: o.project, env: o.env, url, at: new Date().toISOString(), ms: Date.now() - t0, trigger: o.trigger,
+                screens: { checked: probe.checked, changes, firstMap: !before }, pages: probe.pages, totals: totalsOf(probe.pages),
+                errors: [...map.errors, ...probe.errors].slice(0, 50),
+                notes: [...(probe.pages.some((p) => p.frames) ? ['Page objects inside frames are not checked yet.'] : []), ...(!baseline ? ['First check of this environment: what was found is the baseline; an element missing now is matched by its old locator and description (weaker guesses).'] : [])],
+            };
+            uiWrite(path.join(envDir, 'map.json'), { at: check.at, screens: map.screens });
+            uiWrite(path.join(envDir, 'baseline.json'), probe.baseline);
+            uiWrite(path.join(uiChangesDir(o.project), 'checks', `${check.id}.json`), check);
+            // Keep the last 30 checks.
+            try { const dir = path.join(uiChangesDir(o.project), 'checks'); for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort().reverse().slice(30)) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* */ }
+            log('ui.check', `UI check of ${o.project}/${o.env}: ${check.screens.changes.length} screen change(s); ${check.totals.missing} element(s) missing, ${check.totals.proposals} new locator(s) proposed`, { project: o.project, env: o.env, id: check.id });
+            return check;
+        } finally { uiRunning = null; }
+    };
+    /** The chosen proposals as edits of the page-object files (on the given text of each file). */
+    const uiEdits = (check: UiCheck, picks: Array<{ className: string; prop: string }>, textOf: (file: string) => string | null) => {
+        const ts = require('typescript') as typeof import('typescript');
+        const byFile = new Map<string, { before: string; after: string; changes: Array<{ className: string; prop: string; line: number; before: string; after: string }> }>();
+        for (const pk of picks) {
+            const pg = check.pages.find((x) => x.className === pk.className);
+            const el = pg?.elements.find((x) => x.prop === pk.prop);
+            if (!pg || !el?.proposal) throw new BadRequest(`No proposal for ${pk.className}.${pk.prop}.`);
+            let cur = byFile.get(pg.file);
+            if (!cur) { const t = textOf(pg.file); if (t === null) throw new BadRequest(`${pg.file} is not in the repository.`); cur = { before: t, after: t, changes: [] }; byFile.set(pg.file, cur); }
+            const e = proposeEdit(ts, cur.after, pg.className, el.prop, `${el.proposal.key}:${el.proposal.value}`);
+            if (!e) throw new BadRequest(`@CSGetElement "${el.prop}" of ${pg.className} was not found in ${pg.file}: it changed since the check.`);
+            cur.after = e.text;
+            cur.changes.push({ className: pg.className, prop: el.prop, line: e.line, before: e.before, after: e.after });
+        }
+        return byFile;
+    };
+    const uiPicks = (b: Record<string, unknown>) => {
+        const picks = (Array.isArray(b.picks) ? b.picks : []).slice(0, 200).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { className: str(o.className, 'className', { max: 200 }), prop: str(o.prop, 'prop', { max: 200 }) }; });
+        if (!picks.length) throw new BadRequest('Choose at least one proposed locator.');
+        return picks;
+    };
+    const uiCheckOf = (project: string, id: string) => {
+        if (!/^[\w-]{1,60}$/.test(id)) throw new BadRequest('Invalid check.');
+        const c = uiRead<UiCheck>(path.join(uiChangesDir(project), 'checks', `${id}.json`));
+        if (!c) throw new BadRequest('No such check.');
+        return c;
+    };
+    app.get('/api/ui-changes', async (req) => {
+        const q = req.query as Record<string, string>;
+        const project = apiProject(q.project);
+        const checks = uiChecksOf(project);
+        const pick = q.id ? checks.find((c) => c.id === q.id) ?? null : checks[0] ?? null;
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
+        return { checks: checks.map((c) => ({ id: c.id, env: c.env, at: c.at, trigger: c.trigger, totals: c.totals, screenChanges: c.screens.changes.length })), check: pick, running: uiRunning, branch: branch && branch !== 'HEAD' ? branch : null, pageObjects: projectPageObjects(project).length };
+    });
+    app.post('/api/ui-changes/check', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
+        const extraUrls = (Array.isArray(b.extraUrls) ? b.extraUrls : []).slice(0, 30).map((u) => str(u, 'address', { max: 2000 }));
+        try {
+            return await runUiCheck({ project, env, url: str(b.url, 'url', { optional: true, max: 2000 }) ?? '', maxPages: Number(b.maxPages) || 40, extraUrls, ignoreHttpsErrors: b.ignoreHttpsErrors === true, trigger: { kind: 'manual', by: opts.userName ?? 'you' } });
+        } catch (e) { if (e instanceof BadRequest) throw e; throw new BadRequest((e as Error).message.split('\n')[0]); }
+    });
+    app.post('/api/ui-changes/preview', async (req) => {
+        const b = body(req);
+        const check = uiCheckOf(apiProject(b.project), str(b.id, 'id', { max: 60 }));
+        const edits = uiEdits(check, uiPicks(b), (f) => { const r = ws.read(f); return r.binary ? null : r.content; });
+        return { files: [...edits.entries()].map(([file, e]) => ({ file, changes: e.changes })) };
+    });
+    app.post('/api/ui-changes/apply', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const check = uiCheckOf(project, str(b.id, 'id', { max: 60 }));
+        const picks = uiPicks(b);
+        if (b.mode !== 'pull-request') {
+            const hashes = new Map<string, string>();
+            const edits = uiEdits(check, picks, (f) => { const r = ws.read(f); if (r.binary) return null; hashes.set(f, r.hash); return r.content; });
+            for (const [file, e] of edits) ws.write(file, e.after, hashes.get(file)!);
+            log('ui.apply', `Updated ${picks.length} locator(s) in ${edits.size} page object file(s) from the UI check ${check.id}`, { project, files: [...edits.keys()].join(', ') });
+            return { mode: 'working-copy', files: [...edits.keys()] };
+        }
+        // A pull request: a commit made from HEAD (the working copy and the branch checked out are not touched),
+        // pushed as a new branch, then the pull request.
+        confirmed(b, 'pushing a branch and opening a pull request');
+        const branch = str(b.branch, 'branch', { max: 200 });
+        if (!/^[\w./-]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) throw new BadRequest('Branch: letters, digits and . _ / - only.');
+        const head = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.repoRoot })).stdout.trim();
+        const show = async (f: string) => { const r = await runGit(['show', `HEAD:${f}`], { cwd: opts.repoRoot, allowFailure: true }); return r.code === 0 ? r.stdout : null; };
+        const texts = new Map<string, string | null>();
+        for (const pk of picks) { const f = check.pages.find((x) => x.className === pk.className)?.file; if (f && !texts.has(f)) texts.set(f, await show(f)); }
+        const edits = uiEdits(check, picks, (f) => texts.get(f) ?? null);
+        const idx = path.join(os.tmpdir(), `cs-ui-index-${randomBytes(6).toString('hex')}`);
+        const env = { GIT_INDEX_FILE: idx };
+        let commit = '';
+        try {
+            await runGit(['read-tree', head], { cwd: opts.repoRoot, env });
+            for (const [file, e] of edits) {
+                const blob = (await runGit(['hash-object', '-w', '--stdin'], { cwd: opts.repoRoot, input: e.after })).stdout.trim();
+                const mode = (await runGit(['ls-tree', head, '--', file], { cwd: opts.repoRoot })).stdout.split(/\s+/)[0] || '100644';
+                await runGit(['update-index', '--add', '--cacheinfo', `${mode},${blob},${file}`], { cwd: opts.repoRoot, env });
+            }
+            const tree = (await runGit(['write-tree'], { cwd: opts.repoRoot, env })).stdout.trim();
+            const msg = `Update page-object locators after UI changes on ${check.env}\n\n${[...edits.values()].flatMap((e) => e.changes.map((c) => `- ${c.className}.${c.prop}: ${c.after.trim()}`)).join('\n')}`;
+            commit = (await runGit(['commit-tree', tree, '-p', head, '-m', msg], { cwd: opts.repoRoot })).stdout.trim();
+        } finally { fs.rmSync(idx, { force: true }); }
+        const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+        const name = remote.includes('origin') ? 'origin' : remote[0];
+        if (!name) throw new BadRequest('This repository has no remote to push to.');
+        const push = await runGit(['push', name, `${commit}:refs/heads/${branch}`], { cwd: opts.repoRoot, allowFailure: true });
+        if (push.code !== 0) throw new BadRequest(`Could not push ${branch}: ${push.stderr.trim().split('\n').pop()}`);
+        const { pr } = await prsFor(b as Record<string, string>);
+        const rows = [...edits.entries()].flatMap(([file, e]) => e.changes.map((c) => {
+            const el = check.pages.find((x) => x.className === c.className)?.elements.find((x) => x.prop === c.prop);
+            return `| ${c.className}.${c.prop} | \`${(el?.locator ?? '').replace(/\|/g, '\\|')}\` | \`${c.after.trim().replace(/\|/g, '\\|')}\` | ${el?.proposal?.confidence ?? ''}% | ${file} |`;
+        }));
+        const description = [`Locators of page objects that no longer find their element on **${check.env}** (${check.url}), found by the UI check of ${new Date(check.at).toLocaleString()}.`, '',
+            '| Element | Was | Now | Alike | File |', '|---|---|---|---|---|', ...rows, '', 'Run the scenarios that use these page objects before completing.'].join('\n');
+        try {
+            const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || `Page-object locators after UI changes on ${check.env}`, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
+            log('ui.pr', `Opened pull request ${r.id} with ${picks.length} locator update(s) from the UI check ${check.id}`, { id: r.id, branch });
+            return { mode: 'pull-request', files: [...edits.keys()], branch, commit, pr: r };
+        } catch (e) { throw new BadRequest(`The branch ${branch} was pushed, but the pull request could not be opened: ${(e as Error).message}`); }
     });
     // ---- Production monitors: page checks and scenario runs on a schedule against live environments, uptime and
     // incidents, alerts after failures in a row. The team's definitions: .cs-studio/monitors.json; results on this
@@ -8220,6 +8396,11 @@ export function createServer(opts: ServerOptions): StudioServer {
                     return `Commented on pull request !${vars.pr}`;
                 }
                 throw new Error('Nothing to comment on: the event has no work item or pull request.');
+            },
+            uiCheck: async (a, why) => {
+                const c = await runUiCheck({ project: configProjectParam(a.project), env: envParam(a.env), trigger: { kind: 'rule', by: 'rule', ref: why.slice(0, 200) } });
+                const t = c.totals;
+                return { id: c.id, project: c.project, summary: `UI check: ${c.screens.firstMap ? 'first map of the screens' : `${c.screens.changes.length} screen change(s)`}; ${t.missing} of ${t.elements} page-object element(s) missing, ${t.proposals} new locator(s) proposed` };
             },
             notify: async (title, textIn) => {
                 const chans = notifyChannels().filter((c) => c.enabled);
