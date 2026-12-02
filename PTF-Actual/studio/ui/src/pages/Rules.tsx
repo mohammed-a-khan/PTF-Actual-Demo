@@ -84,7 +84,7 @@ function RuleEditor({ view, rule, isNew, onClose, onSave }: { view: RulesView; r
     const newWhen = (on: RuleEventDef['on']): RuleEventDef => (on === 'work-item-state' ? { on, state: 'Ready for QA' } : on === 'deployed' ? { on, pipeline: '', environment: 'SIT' } : on === 'pull-request' ? { on } : { on, runs: 3 });
     const newAct = (d: RuleActionDef['do']): RuleActionDef => (d === 'run-tests' ? { do: d, project: projects[0] ?? '', env: envsOf(projects[0] ?? '')[0] ?? '', tags: '@smoke' } : d === 'mission' ? { do: d, agent: view.agents[0]?.key ?? '' } : d === 'comment' ? { do: d, text: '' } : d === 'ui-check' ? { do: d, project: projects[0] ?? '', env: envsOf(projects[0] ?? '')[0] ?? '' } : { do: 'notify' });
     const hasComment = r.then.some((a) => a.do === 'comment');
-    const save = async () => { setSaving(true); try { await onSave(r); } finally { setSaving(false); } };
+    const save = async () => { setSaving(true); try { await onSave(r); } catch { /* said by the save (message) */ } finally { setSaving(false); } };
     const tryIt = async () => {
         setPreview({ busy: true });
         try { const p = await api.previewRule(r); setPreview(p); } catch (e) { setPreview({ error: errText(e) }); }

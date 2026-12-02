@@ -48,7 +48,16 @@ export const DEFAULT_SETTINGS: DashSettings = {
 export const SETTINGS_FILE = '.cs-studio/release-dashboard.json';
 
 const isRegex = (s: string) => { try { new RegExp(s, 'i'); return true; } catch { return false; } };
+/** What each setting is called on the screen (Rules drawer). */
+const SETTING_LABEL: Record<keyof DashSettings, string> = { releaseTagPattern: 'Release tags', automatedTags: 'Tags that mark a test case automated', manualTags: 'Tags that mark a test case manual',
+    bugEnvironmentField: 'Bug environment field', testingTaskPattern: 'Testing tasks', smokePattern: 'Smoke stage', deployPipelinePattern: 'Deployment pipelines', environments: 'Environments' };
 export function validSettings(x: unknown): DashSettings {
+    try { return checkSettings(x); } catch (e) {
+        const m = /^(\w+): (.*)$/s.exec((e as Error).message);
+        throw new Error(m && m[1] in SETTING_LABEL ? `${SETTING_LABEL[m[1] as keyof DashSettings]}: ${m[2]}` : (e as Error).message);
+    }
+}
+function checkSettings(x: unknown): DashSettings {
     const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     const str = (k: keyof DashSettings, max = 300) => { const v = o[k]; if (v === undefined) return DEFAULT_SETTINGS[k] as string; if (typeof v !== 'string' || v.length > max) throw new Error(`${k}: text, at most ${max} characters.`); return v.trim(); };
     const re = (k: keyof DashSettings) => { const v = str(k); if (v && !isRegex(v)) throw new Error(`${k}: not a valid pattern (${v}).`); return v; };

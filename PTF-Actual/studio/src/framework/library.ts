@@ -147,7 +147,20 @@ export function analyseLibrary(ts: Ts, input: LibraryInput): Library {
     const methodOf = (d: Pick<StepDef, 'file' | 'line' | 'pattern'>) => methods.find((m) => m.file === d.file && m.pattern === d.pattern && Math.abs(m.line - d.line) <= 3);
     const usagesOf = new Map<StepDef, ReturnType<typeof stepUsages>>();
     const mine = input.defs.filter((d) => !d.builtIn);
-    for (const d of mine) usagesOf.set(d, stepUsages(d, input.features, input.defsFor));
+    // One pass over the feature steps: the definition each one runs (as stepUsages decides it, for all definitions at once).
+    const byKey = new Map(mine.map((d) => [`${d.file}:${d.line}:${d.pattern}`, d]));
+    for (const d of mine) usagesOf.set(d, []);
+    for (const f of input.features) {
+        const defs = input.defsFor(f.path);
+        for (const s of featureSteps(f.text)) {
+            const seen = new Set<StepDef>();
+            for (const v of s.variants) {
+                const r = runningDef(v, defs);
+                const d = r && byKey.get(`${r.file}:${r.line}:${r.pattern}`);
+                if (d && !seen.has(d)) { seen.add(d); usagesOf.get(d)!.push({ path: f.path, line: s.line, column: s.column, text: s.text, keyword: s.keyword }); }
+            }
+        }
+    }
     const key = (d: Pick<StepDef, 'file' | 'line'>) => `${d.file}:${d.line}`;
     const handled = new Set<string>();
 

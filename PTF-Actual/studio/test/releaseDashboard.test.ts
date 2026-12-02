@@ -160,8 +160,8 @@ test('release dashboard settings: validated, saved in the repository, defaults w
         const st = validSettings({ releaseTagPattern: '^R\\d+', environments: ['DEV', 'PROD'], bugEnvironmentField: 'Custom.Environment' });
         writeSettings(dir, st);
         assert.deepEqual(readSettings(dir), st);
-        assert.throws(() => validSettings({ releaseTagPattern: '(' }), /not a valid pattern/);
-        assert.throws(() => validSettings({ environments: [] }), /at least one/);
+        assert.throws(() => validSettings({ releaseTagPattern: '(' }), /^Error: Release tags: not a valid pattern/);
+        assert.throws(() => validSettings({ environments: [] }), /^Error: Environments: at least one/);
         assert.throws(() => validSettings({ bugEnvironmentField: 'x; drop' }), /reference name/);
         assert.throws(() => validSettings({ automatedTags: 'automated' }), /list/);
         fs.writeFileSync(path.join(dir, '.cs-studio', 'release-dashboard.json'), '{ broken');

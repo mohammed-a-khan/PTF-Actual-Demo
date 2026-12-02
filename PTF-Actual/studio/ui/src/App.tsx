@@ -511,6 +511,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     // Screens stay loaded when hidden: a dialog still open on the screen left behind is closed with it.
     const prevPage = React.useRef(page);
     React.useEffect(() => { if (prevPage.current !== page) { Modal.destroyAll(); questionClosed(); prevPage.current = page; } }, [page]);
+    // The current screen's menu item in view (a screen low in the menu, opened from a link or Go to).
+    React.useEffect(() => { const t = window.setTimeout(() => document.querySelector('.side-menu .ant-menu-item-selected')?.scrollIntoView({ block: 'nearest' }), 50); return () => window.clearTimeout(t); }, [page]);
     React.useEffect(() => { setAgentScreen({ page: PAGE_INFO[page].title, screen: page, route: route.join('/') }); }, [page, route.join('/')]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => {
         const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); setAgentOpen((o) => !o); } };

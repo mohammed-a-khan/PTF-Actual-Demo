@@ -90,3 +90,5 @@
 .rel-level { font-size: 12px; margin-inline-start: auto; }
 .rel-detail { margin: 4px 0 0 24px; word-break: break-word; }
 .rel-items { margin: 6px 0 0 24px; padding-inline-start: 16px; }
+/* A wide table scrolls inside its tab instead of widening the tab past its pane. */
+.tests-panel-tabs, .tests-panel-tabs > .ant-tabs-content-holder, .tests-panel-tabs > .ant-tabs-content-holder > .ant-tabs-content, .tests-panel-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane { min-width: 0; }

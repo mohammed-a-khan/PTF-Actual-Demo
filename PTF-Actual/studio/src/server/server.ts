@@ -432,6 +432,11 @@ export function createServer(opts: ServerOptions): StudioServer {
         return resolveConfig({ repoRoot: opts.repoRoot, project, environment, secretEnv, processEnv, osEnv });
     };
 
+    /** The effective values of a project's environment (sensitive ones masked: use secretsAsEnv for those); {} without a configuration. */
+    const configValues = (project: string, environment: string): Record<string, string> => {
+        try { return Object.fromEntries(resolveFor(project, environment).entries.map((e) => [e.key, e.value ?? ''])); } catch { return {}; }
+    };
+
     app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
         const host = String(req.headers.host ?? '');
         const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
@@ -1560,7 +1565,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const lines = Array.isArray(b.lines) && b.lines.length ? (b.lines as unknown[]).map((x) => posInt(x, 'line')).filter((l) => all.includes(l)) : all;
         if (!lines.length) throw new BadRequest(`No scenario in ${file}.`);
         const t = adoTarget({ ...(typeof b.project === 'string' ? { project: b.project } : { project: projectOf(file) ?? '' }), ...(typeof b.env === 'string' ? { env: b.env } : {}) } as Record<string, string>);
-        const config = resolveFor(t.project, t.env).values ?? {};
+        const config = configValues(t.project, t.env);
         const deps: FactsDeps = {
             readFile: (rel) => { try { const r = ws.read(rel); return r.binary ? null : r.content; } catch { return null; } },
             stepDefs: stepDefs(file), config, env: t.env,
@@ -3404,7 +3409,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 return [...new Set(out)];
             } catch { return []; }
         };
-        const values = (() => { try { return resolveFor(t.project, t.env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const values = configValues(t.project, t.env);
         const fw = (() => { try { return JSON.parse(fs.readFileSync(path.join(opts.repoRoot, 'node_modules', '@mdakhan.mak', 'cs-playwright-test-framework', 'package.json'), 'utf8')).version as string; } catch { return undefined; } })();
         commit ??= (await runGit(['rev-parse', '--short', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim() || undefined;
         const branch = (await runGit(['branch', '--show-current'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
@@ -6325,7 +6330,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 if (b.confirmActive !== true) throw new BadRequest('The active scan sends attacks (SQL injection, XSS…) to the site: confirm it is a test environment you may attack.');
                 if (project && b.env) {
                     const env = envParam(b.env);
-                    const values = (() => { try { return Object.fromEntries(resolveFor(project, env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
+                    const values = configValues(project, env);
                     const prot = protectedEnvironment(env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${env}` : null);
                     if (prot) throw new BadRequest(`${env} is protected (${prot}): no active scan there.`);
                 }
@@ -6526,7 +6531,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const b = body(req);
         const project = apiProject(b.project);
         const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
-        const values = (() => { try { return Object.fromEntries(resolveFor(project, env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
+        const values = configValues(project, env);
         const url = (str(b.url, 'url', { optional: true, max: 2000 }) ?? '').trim() || values.BASE_URL || values.APP_URL || '';
         try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address to map.' : `No address: give one, or set BASE_URL for ${project}/${env}.`); }
         const n = personal().network;
@@ -6611,7 +6616,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     let uiRunning: { project: string; env: string; at: string; step: string } | null = null;
     const runUiCheck = async (o: { project: string; env: string; url?: string; maxPages?: number; extraUrls?: string[]; ignoreHttpsErrors?: boolean; trigger: UiCheck['trigger'] }): Promise<UiCheck> => {
         if (uiRunning) throw new BadRequest(`A UI check of ${uiRunning.project} / ${uiRunning.env} is running: wait for it to finish.`);
-        const values = (() => { try { return Object.fromEntries(resolveFor(o.project, o.env).entries.map((e) => [e.key, e.value ?? ''])) as Record<string, string>; } catch { return {} as Record<string, string>; } })();
+        const values = configValues(o.project, o.env);
         const url = (o.url ?? '').trim() || values.BASE_URL || values.APP_URL || '';
         try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address of the application.' : `No address: give one, or set BASE_URL for ${o.project}/${o.env}.`); }
         const pages = projectPageObjects(o.project);
