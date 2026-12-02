@@ -2886,6 +2886,51 @@ export const CALLS: CatalogCall[] = [
   "result": "{ file: string; tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }"
  },
  {
+  "name": "releaseDashOptions",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/release-dashboard/options",
+  "args": "o: { project?: string; adoProject?: string; refresh?: boolean }",
+  "query": "o",
+  "result": "{ releases: string[]; areas: string[]; iterations: Array<{ path: string; start?: string; finish?: string }>; plans: Array<{ id: number; name: string }>; notes: string[]; adoProject: string }"
+ },
+ {
+  "name": "releaseDash",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/release-dashboard",
+  "args": "o: { release: string; areas?: string; iterations?: string; plan?: number; person?: string; project?: string; adoProject?: string }",
+  "query": "o",
+  "body": "undefined",
+  "result": "ReleaseDash & { adoProject: string; web: string }"
+ },
+ {
+  "name": "releaseDashSummary",
+  "area": "ado",
+  "method": "POST",
+  "path": "/api/ado/release-dashboard/summary",
+  "args": "dashboard: ReleaseDash, model?: string",
+  "body": "{ dashboard, model }",
+  "result": "{ by: 'copilot' | 'rules'; text: string; note?: string }"
+ },
+ {
+  "name": "releaseDashSettings",
+  "area": "ado",
+  "method": "GET",
+  "path": "/api/ado/release-dashboard/settings",
+  "args": "",
+  "result": "{ settings: ReleaseDashSettings; defaults: ReleaseDashSettings }"
+ },
+ {
+  "name": "saveReleaseDashSettings",
+  "area": "ado",
+  "method": "PUT",
+  "path": "/api/ado/release-dashboard/settings",
+  "args": "settings: ReleaseDashSettings",
+  "body": "{ settings }",
+  "result": "{ settings: ReleaseDashSettings }"
+ },
+ {
   "name": "teamTrends",
   "area": "ado",
   "method": "GET",
@@ -4394,5 +4439,8 @@ export const TYPES: Record<string, string> = {
  "SyncStateDef": "export type SyncStateDef = 'in-sync' | 'code-changed' | 'ado-changed' | 'both-changed' | 'no-baseline' | 'missing';",
  "SyncStepDef": "export interface SyncStepDef { action: string; expected: string }",
  "SyncRefDef": "export interface SyncRefDef { testCase: number; file: string; line: number; name: string }",
- "SyncItemDef": "export interface SyncItemDef extends SyncRefDef {\n    state: SyncStateDef; adoChanged: string[]; codeChanged: boolean;\n    ado?: { rev: number; title: string; steps: SyncStepDef[]; shared: number; parameters?: { names: string[]; rows: number }; changedBy?: string; changedDate?: string; state?: string };\n    base?: { title: string; steps: SyncStepDef[]; at: string };\n    changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;\n    scenarioSteps: SyncStepDef[];\n}"
+ "SyncItemDef": "export interface SyncItemDef extends SyncRefDef {\n    state: SyncStateDef; adoChanged: string[]; codeChanged: boolean;\n    ado?: { rev: number; title: string; steps: SyncStepDef[]; shared: number; parameters?: { names: string[]; rows: number }; changedBy?: string; changedDate?: string; state?: string };\n    base?: { title: string; steps: SyncStepDef[]; at: string };\n    changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;\n    scenarioSteps: SyncStepDef[];\n}",
+ "RdCategory": "export type RdCategory = 'new' | 'active' | 'qa' | 'done' | 'removed';",
+ "ReleaseDash": "export interface ReleaseDash {\n    release: string;\n    window: { from: string; to: string };\n    scope: { features: number; stories: number; points: number; bugs: number; testingTasks: number; testCases: number; applications: number };\n    kpis: {\n        storiesDone: number; storiesQa: number; storiesDev: number; storiesTotal: number; pointsDone: number; pointsTotal: number;\n        pointsPassed: number; pointsFailed: number; pointsBlocked: number; pointsNotRun: number; pointsTotalPlan: number;\n        automated: number; testCases: number; smokePassed: number; smokeTotal: number; bugsOpen: number; bugsOpenByEnv: Record<string, number>;\n        storiesWithoutTests: number;\n    };\n    features: Array<{ id: number; title: string; url: string; done: number; qa: number; dev: number; points: number; testCases: number; passed: number; automated: number; openBugs: number }>;\n    burndown: { total: number; days: Array<{ date: string; remaining: number | null }>; ideal: Array<number> } | null;\n    workTable: Array<{ type: string; new: number; active: number; qa: number; blocked: number; done: number; total: number }>;\n    testingTasks: Array<{ kind: string; done: number; total: number }>;\n    suites: Array<{ id: number; name: string; passed: number; failed: number; blocked: number; notRun: number }>;\n    automation: { byField: number; byTagOnly: number; byScenarioOnly: number; manual: number; mismatched: Array<{ id: number; title: string; url: string }> };\n    execution: { days: Array<{ date: string; smoke: number; automated: number; manual: number }>; kinds: Array<{ kind: 'smoke' | 'automated' | 'manual'; runs: number; results: number; passed: number }> };\n    stories: Array<{ id: number; title: string; url: string; state: string; category: RdCategory; tests: number; result: 'passed' | 'failed' | 'notrun' | 'none'; failed: number }>;\n    deployments: {\n        environments: string[];\n        apps: Array<{ pipelineId: number; name: string; cells: Record<string, { build: string; runId: number; url: string; when: string; state: 'ok' | 'bad' | 'wait' | 'running' | 'deployed'; smoke: { passed: number; total: number } | null } | null> }>;\n        runs: Array<{ pipeline: string; build: string; runId: number; url: string; when: string; environments: string[]; stages: Array<{ name: string; state: 'ok' | 'bad' | 'wait' | 'skip' | 'running' }>; smoke: { passed: number; total: number; state: 'ok' | 'bad' } | null }>;\n    };\n    bugs: { field: string | null; byEnv: Array<{ env: string; open: number; resolved: number }>; openBySeverity: Record<'critical' | 'high' | 'medium' | 'low', number>; open: Array<{ id: number; title: string; url: string; env: string; severity: string; state: string }> };\n    prs: Array<{ id: number; title: string; repository: string; status: string; url: string; created?: string; votes: { approved: number; waiting: number; rejected: number } }>;\n    watch: Array<{ level: 'high' | 'medium' | 'low'; text: string }>;\n    notes: string[];\n}",
+ "ReleaseDashSettings": "export interface ReleaseDashSettings { releaseTagPattern: string; automatedTags: string[]; manualTags: string[]; bugEnvironmentField: string; testingTaskPattern: string; smokePattern: string; deployPipelinePattern: string; environments: string[] }"
 };

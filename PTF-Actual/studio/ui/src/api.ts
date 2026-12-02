@@ -1251,6 +1251,11 @@ export const api = {
     runs: () => request<RunInfo[]>('GET', '/api/runs'),
     mergeTools: () => request<{ tools: Array<{ name: string; label: string; userDefined?: boolean }>; default?: string; runs: Record<string, { tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }> }>('GET', '/api/git/mergetools'),
     openMergeTool: (file: string, tool: string) => request<{ file: string; tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }>('POST', '/api/git/mergetool', { file, tool }),
+    releaseDashOptions: (o: { project?: string; adoProject?: string; refresh?: boolean }) => request<{ releases: string[]; areas: string[]; iterations: Array<{ path: string; start?: string; finish?: string }>; plans: Array<{ id: number; name: string }>; notes: string[]; adoProject: string }>('GET', '/api/ado/release-dashboard/options' + q(o)),
+    releaseDash: (o: { release: string; areas?: string; iterations?: string; plan?: number; person?: string; project?: string; adoProject?: string }, signal?: AbortSignal) => request<ReleaseDash & { adoProject: string; web: string }>('GET', '/api/ado/release-dashboard' + q(o), undefined, signal),
+    releaseDashSummary: (dashboard: ReleaseDash, model?: string) => request<{ by: 'copilot' | 'rules'; text: string; note?: string }>('POST', '/api/ado/release-dashboard/summary', { dashboard, model }),
+    releaseDashSettings: () => request<{ settings: ReleaseDashSettings; defaults: ReleaseDashSettings }>('GET', '/api/ado/release-dashboard/settings'),
+    saveReleaseDashSettings: (settings: ReleaseDashSettings) => request<{ settings: ReleaseDashSettings }>('PUT', '/api/ado/release-dashboard/settings', { settings }),
     teamTrends: (o: { days: number; pipeline?: string; branch?: string; workflow?: 'Build' | 'Release'; project?: string; adoProject?: string }) => request<TeamTrends>('GET', '/api/ado/analytics/tests' + q(o)),
     bisectSuggest: (scenario: string) => request<{ bad: string; good?: string; goodRun?: { id: string; at: string }; warning?: string; commits: Array<{ commit: string; subject: string; author: string; date: string }> }>('GET', '/api/bisect/suggest' + q({ scenario })),
     bisectRange: (good: string, bad?: string) => request<{ good: string; bad: string; commits: number; estimate: number }>('GET', '/api/bisect/range' + q({ good, bad })),
@@ -1467,3 +1472,34 @@ export interface SyncItemDef extends SyncRefDef {
     changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;
     scenarioSteps: SyncStepDef[];
 }
+
+export type RdCategory = 'new' | 'active' | 'qa' | 'done' | 'removed';
+export interface ReleaseDash {
+    release: string;
+    window: { from: string; to: string };
+    scope: { features: number; stories: number; points: number; bugs: number; testingTasks: number; testCases: number; applications: number };
+    kpis: {
+        storiesDone: number; storiesQa: number; storiesDev: number; storiesTotal: number; pointsDone: number; pointsTotal: number;
+        pointsPassed: number; pointsFailed: number; pointsBlocked: number; pointsNotRun: number; pointsTotalPlan: number;
+        automated: number; testCases: number; smokePassed: number; smokeTotal: number; bugsOpen: number; bugsOpenByEnv: Record<string, number>;
+        storiesWithoutTests: number;
+    };
+    features: Array<{ id: number; title: string; url: string; done: number; qa: number; dev: number; points: number; testCases: number; passed: number; automated: number; openBugs: number }>;
+    burndown: { total: number; days: Array<{ date: string; remaining: number | null }>; ideal: Array<number> } | null;
+    workTable: Array<{ type: string; new: number; active: number; qa: number; blocked: number; done: number; total: number }>;
+    testingTasks: Array<{ kind: string; done: number; total: number }>;
+    suites: Array<{ id: number; name: string; passed: number; failed: number; blocked: number; notRun: number }>;
+    automation: { byField: number; byTagOnly: number; byScenarioOnly: number; manual: number; mismatched: Array<{ id: number; title: string; url: string }> };
+    execution: { days: Array<{ date: string; smoke: number; automated: number; manual: number }>; kinds: Array<{ kind: 'smoke' | 'automated' | 'manual'; runs: number; results: number; passed: number }> };
+    stories: Array<{ id: number; title: string; url: string; state: string; category: RdCategory; tests: number; result: 'passed' | 'failed' | 'notrun' | 'none'; failed: number }>;
+    deployments: {
+        environments: string[];
+        apps: Array<{ pipelineId: number; name: string; cells: Record<string, { build: string; runId: number; url: string; when: string; state: 'ok' | 'bad' | 'wait' | 'running' | 'deployed'; smoke: { passed: number; total: number } | null } | null> }>;
+        runs: Array<{ pipeline: string; build: string; runId: number; url: string; when: string; environments: string[]; stages: Array<{ name: string; state: 'ok' | 'bad' | 'wait' | 'skip' | 'running' }>; smoke: { passed: number; total: number; state: 'ok' | 'bad' } | null }>;
+    };
+    bugs: { field: string | null; byEnv: Array<{ env: string; open: number; resolved: number }>; openBySeverity: Record<'critical' | 'high' | 'medium' | 'low', number>; open: Array<{ id: number; title: string; url: string; env: string; severity: string; state: string }> };
+    prs: Array<{ id: number; title: string; repository: string; status: string; url: string; created?: string; votes: { approved: number; waiting: number; rejected: number } }>;
+    watch: Array<{ level: 'high' | 'medium' | 'low'; text: string }>;
+    notes: string[];
+}
+export interface ReleaseDashSettings { releaseTagPattern: string; automatedTags: string[]; manualTags: string[]; bugEnvironmentField: string; testingTaskPattern: string; smokePattern: string; deployPipelinePattern: string; environments: string[] }

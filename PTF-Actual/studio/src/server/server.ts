@@ -39,6 +39,7 @@ import { changeCount } from '../agents/hunks';
 import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, classify as syncClassify, PULL_INSTRUCTIONS, pullPrompt, replaceBlock, scenarioBlock, scenarioFingerprint, stepChanges, SyncBaseline } from '../ado/syncReview';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
+import { collectDashboard, dashboardOptions, readSettings as readDashSettings, writeSettings as writeDashSettings, validSettings as validDashSettings, DEFAULT_SETTINGS as DASH_DEFAULTS, summaryFacts, rulesSummary, SUMMARY_INSTRUCTIONS, type DashSettings, type Dashboard } from '../ado/releaseDashboard';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
 import { PageAtFailure, pageAtFailure, traceTextOf } from '../quality/pageAtFailure';
 import { ChangedElsewhere, checkVersion as checkAgentVersion, fileVersion as agentFileVersion, textVersion } from '../agents/version';
@@ -1189,6 +1190,57 @@ export function createServer(opts: ServerOptions): StudioServer {
             if (r.value.length < 500) break;
         }
         return { projects: names.sort((a, b) => a.localeCompare(b)), configured: adoSettingsFor(opts.repoRoot, opts.store, projectId, t.project, t.env, process.env, personal()).project };
+    });
+    // ---- Release dashboard (Azure DevOps menu)
+    const dashFor = (q: Record<string, string>) => {
+        const t = adoTarget(q);
+        const base = adoClient(t.project, t.env);
+        const client = q.adoProject ? base.forProject(str(q.adoProject, 'adoProject', { max: 64 })) : base;
+        return { ...t, client, web: `${client.orgUrl.replace(/\/$/, '')}/${encodeURIComponent(client.projectName)}` };
+    };
+    const dashOptions = new Map<string, { at: number; value: Awaited<ReturnType<typeof dashboardOptions>> }>();
+    const listParam = (v: unknown, name: string) => (typeof v === 'string' && v ? v.split('|').map((x) => str(x, name, { max: 400 })).slice(0, 30) : []);
+    app.get('/api/ado/release-dashboard/settings', async () => ({ settings: readDashSettings(opts.repoRoot), defaults: DASH_DEFAULTS }));
+    app.put('/api/ado/release-dashboard/settings', async (req) => {
+        let st: DashSettings;
+        try { st = validDashSettings((req.body as { settings?: unknown })?.settings); } catch (e) { throw new BadRequest((e as Error).message); }
+        writeDashSettings(opts.repoRoot, st);
+        dashOptions.clear();
+        return { settings: st };
+    });
+    app.get('/api/ado/release-dashboard/options', async (req) => {
+        const q = req.query as Record<string, string>;
+        const d = dashFor(q);
+        const key = `${d.project}|${d.env}|${d.client.projectName}`;
+        const hit = dashOptions.get(key);
+        if (hit && q.refresh !== 'true' && Date.now() - hit.at < 5 * 60_000) return { ...hit.value, adoProject: d.client.projectName };
+        const value = await dashboardOptions(d.client, readDashSettings(opts.repoRoot));
+        dashOptions.set(key, { at: Date.now(), value });
+        return { ...value, adoProject: d.client.projectName };
+    });
+    app.get('/api/ado/release-dashboard', async (req) => {
+        const q = req.query as Record<string, string>;
+        if (!q.release) throw new BadRequest('Choose a release.');
+        const d = dashFor(q);
+        const st = readDashSettings(opts.repoRoot);
+        const plan = q.plan ? Number(q.plan) : undefined;
+        if (plan !== undefined && (!Number.isInteger(plan) || plan < 1)) throw new BadRequest('Invalid test plan.');
+        const iterations = listParam(q.iterations, 'iterations');
+        let iterationDates = dashOptions.get(`${d.project}|${d.env}|${d.client.projectName}`)?.value.iterations;
+        if (iterations.length && !iterationDates) { try { iterationDates = (await dashboardOptions(d.client, st)).iterations; } catch { /* window: the last 30 days */ } }
+        const linked = new Set([...automatedScenarios(opts.repoRoot).keys()].map(Number).filter(Number.isFinite));
+        const dash = await collectDashboard(d.client, { release: str(q.release, 'release', { max: 200 }), areas: listParam(q.areas, 'areas'), iterations, plan, person: q.person ? str(q.person, 'person', { max: 200 }) : undefined },
+            st, { webBase: d.web, scenarioLinked: linked, iterationDates });
+        return { ...dash, adoProject: d.client.projectName, web: d.web };
+    });
+    app.post('/api/ado/release-dashboard/summary', async (req) => {
+        const b = (req.body ?? {}) as { dashboard?: Dashboard; model?: string };
+        if (!b.dashboard || typeof b.dashboard !== 'object' || typeof b.dashboard.release !== 'string') throw new BadRequest('Send the dashboard to summarise.');
+        const facts = summaryFacts(b.dashboard);
+        const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Release summary: ${b.dashboard.release}`, instructions: SUMMARY_INSTRUCTIONS,
+            message: `Dashboard data:\n${JSON.stringify(facts, null, 1).slice(0, 60_000)}`, timeoutMs: 120_000, ...(typeof b.model === 'string' && b.model ? { model: b.model.slice(0, 100) } : {}) });
+        if (!r.error && r.answer.trim()) return { by: 'copilot', text: maskAll(r.answer.trim()) };
+        return { by: 'rules', text: rulesSummary(b.dashboard), note: r.error ? `Copilot did not answer: ${r.error}` : undefined };
     });
     app.get('/api/ado/pipelines/definitions', async (req) => {
         const q = req.query as Record<string, string>;

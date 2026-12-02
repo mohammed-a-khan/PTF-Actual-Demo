@@ -54,12 +54,13 @@ import { Healing } from './pages/Healing';
 import { VisualReview } from './pages/VisualReview';
 import { TestPlans } from './pages/TestPlans';
 import { Coverage } from './pages/Coverage';
+import { ReleaseDashboard } from './pages/ReleaseDashboard';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 import { Home } from './pages/Home';
 import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
-type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     home: { title: 'My day', about: '' },
@@ -93,6 +94,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     db: { title: 'Database', about: 'Query the project\'s databases with its own settings, browse tables, save queries and turn them into tests.' },
     git: { title: 'Source control', about: 'Commit your changes, switch branches, look at history and stashes.' },
     prs: { title: 'Pull requests', about: 'Review a pull request, run its tests and vote.' },
+    release: { title: 'Release dashboard', about: '' },
     coverage: { title: 'Requirements coverage', about: 'Each requirement with the test cases that test it, the scenarios that automate them, and their latest results.' },
     testplans: { title: 'Test plans', about: 'Test plans, suites and test cases in Azure DevOps, their latest outcomes, and the scenarios that automate them.' },
     pipelines: { title: 'Pipelines', about: 'Pipeline runs in Azure DevOps and their test results.' },
@@ -105,7 +107,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -606,6 +608,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'git', icon: <BranchesOutlined />, label: <span className="side-label">Source control{changes > 0 && <Badge count={changes} size="small" color="#93186C" />}{status?.hasConflicts && <Badge status="error" />}</span> },
                         ]),
                         grp('Azure DevOps', [
+                            { key: 'release', icon: <DashboardOutlined />, label: 'Release dashboard' },
                             { key: 'prs', icon: <PullRequestOutlined />, label: 'Pull requests' },
                             { key: 'pipelines', icon: <DeploymentUnitOutlined />, label: 'Pipelines' },
                             { key: 'work', icon: <ProfileOutlined />, label: 'Work items' },
@@ -637,7 +640,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         const back = from && fromPage && fromPage !== page && PAGE_INFO[fromPage]
                             ? <Button size="small" icon={<ArrowLeftOutlined />} className="back-to" onClick={() => goBack(from)} title={`Back to ${PAGE_INFO[fromPage].title}, as you left it`}>Back to {PAGE_INFO[fromPage].title}</Button>
                             : null;
-                        if (page === 'code' || page === 'home') return back ? <div className="page-back">{back}</div> : null;
+                        if (page === 'code' || page === 'home' || page === 'release') return back ? <div className="page-back">{back}</div> : null;
                         return <div className="page-head">{back}<h1>{PAGE_INFO[page].title}</h1><span>{PAGE_INFO[page].about}</span></div>;
                     })()}
                     {/* Code stays mounted so open tabs and unsaved edits survive switching screens. */}
@@ -672,6 +675,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'work' && <WorkItems />}
                     {page === 'testplans' && <TestPlans />}
                     {page === 'coverage' && <Coverage />}
+                    {page === 'release' && <ReleaseDashboard />}
                     {page === 'pipelines' && <Pipelines />}
                     {page === 'env' && <Environments />}
                     {page === 'secrets' && <Secrets />}
