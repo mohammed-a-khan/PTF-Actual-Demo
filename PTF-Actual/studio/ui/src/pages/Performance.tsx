@@ -114,9 +114,24 @@ function WanEditor({ value, onChange }: { value?: LoadWanDef; onChange: (w: Load
 
 function PolicyEditor({ p, onChange }: { p: LoadPolicyDef; onChange: (p: LoadPolicyDef) => void }) {
     // Users and seconds are whole numbers (rates may have decimals): what is typed stays, with the reason under it.
+    // Changing "Run for" (or a ramp) keeps ramp-up + ramp-down within the run: the field just changed is kept, the
+    // other shrinks to fit, so the dependent fields adjust instead of showing an "out of range" error.
+    const apply = (key: keyof LoadPolicyDef, v: number | undefined) => {
+        const next = { ...p, [key]: v } as LoadPolicyDef;
+        const dur = next.duration ?? 0;
+        let up = next.rampUp ?? 0, down = next.rampDown ?? 0;
+        if ((next.rampUp !== undefined || next.rampDown !== undefined) && up + down > dur) {
+            if (key === 'rampUp') down = Math.max(0, dur - up);
+            else if (key === 'rampDown') up = Math.max(0, dur - down);
+            else { if (up > dur) up = dur; down = Math.max(0, Math.min(down, dur - up)); }
+            if (next.rampUp !== undefined) next.rampUp = up;
+            if (next.rampDown !== undefined) next.rampDown = down;
+        }
+        onChange(next);
+    };
     const num = (label: string, key: keyof LoadPolicyDef, o: { min?: number; max?: number; suffix?: string; tip?: string; decimals?: number; required?: boolean } = {}) => (
         <Form.Item label={label} tooltip={o.tip} className="field">
-            <NumField size="small" min={o.min ?? 0} max={o.max ?? (o.suffix === 's' ? 604800 : 100000)} decimals={o.decimals} optional={!o.required} value={p[key] as number | undefined} onChange={(v) => onChange({ ...p, [key]: v })} width={130} label={label} addonAfter={o.suffix} />
+            <NumField size="small" min={o.min ?? 0} max={o.max ?? (o.suffix === 's' ? 604800 : 100000)} decimals={o.decimals} optional={!o.required} value={p[key] as number | undefined} onChange={(v) => apply(key, v)} width={130} label={label} addonAfter={o.suffix} />
         </Form.Item>
     );
     const err = validPolicy(p);
@@ -127,13 +142,13 @@ function PolicyEditor({ p, onChange }: { p: LoadPolicyDef; onChange: (p: LoadPol
     const arrival = p.type === 'arrival';
     return (
         <Space direction="vertical" style={{ width: '100%' }} size={8}>
-            <Segmented size="small" className="ap-seg-wrap" style={{ maxWidth: '100%' }} value={p.type} onChange={(t) => onChange({ ...p, type: t as LoadPolicyDef['type'], ...(t === 'arrival' && !p.rate ? { rate: 10 } : {}), ...(t === 'custom' && !p.points?.length ? { points: [{ t: 0, users: 0 }, { t: Math.round(p.duration / 3), users: p.users }, { t: Math.round((2 * p.duration) / 3), users: p.users }, { t: p.duration, users: 0 }] } : {}) })} options={Object.entries(shape).map(([value, label]) => ({ value, label }))} />
+            <Segmented size="small" className="ap-seg-wrap" style={{ maxWidth: '100%' }} value={p.type} onChange={(t) => onChange({ ...p, type: t as LoadPolicyDef['type'], ...(t === 'constant' ? { rampUp: undefined, rampDown: undefined, startUsers: undefined } : {}), ...(t === 'arrival' && !p.rate ? { rate: 10 } : {}), ...(t === 'custom' && !p.points?.length ? { points: [{ t: 0, users: 0 }, { t: Math.round(p.duration / 3), users: p.users }, { t: Math.round((2 * p.duration) / 3), users: p.users }, { t: p.duration, users: 0 }] } : {}) })} options={Object.entries(shape).map(([value, label]) => ({ value, label }))} />
             <FieldProblems value={fields.report}><Form layout="vertical" size="small" className="field-row ap-field-top">
                 {p.type !== 'custom' && num('Run for', 'duration', { min: 1, suffix: 's', required: true })}
                 {arrival && num('Rate', 'rate', { min: 0.1, max: 10000, suffix: '/ s', decimals: 2, required: true, tip: 'Iterations started per second, however long each takes (open model)' })}
                 {p.type !== 'custom' && num(arrival ? 'Most users' : p.type === 'peaks' ? 'Base users' : p.type === 'steps' ? 'Up to users' : p.type === 'wave' ? 'Middle users' : 'Users', 'users', { min: 1, required: true, ...(arrival ? { tip: 'Users at most at once: an iteration due when all are busy is dropped (the system cannot keep the rate)' } : {}) })}
-                {p.type !== 'custom' && num('Ramp up', 'rampUp', { suffix: 's', tip: arrival ? 'Seconds to reach the rate at the start' : 'Seconds to reach the users at the start' })}
-                {p.type !== 'custom' && num('Ramp down', 'rampDown', { suffix: 's', tip: 'Seconds to go back to 0 at the end' })}
+                {p.type !== 'custom' && p.type !== 'constant' && num('Ramp up', 'rampUp', { suffix: 's', tip: arrival ? 'Seconds to reach the rate at the start' : 'Seconds to reach the users at the start' })}
+                {p.type !== 'custom' && p.type !== 'constant' && num('Ramp down', 'rampDown', { suffix: 's', tip: 'Seconds to go back to 0 at the end' })}
                 {arrival && num('Start rate', 'startRate', { suffix: '/ s', max: 10000, decimals: 2, tip: 'The rate at the start of the ramp-up' })}
                 {(p.type === 'ramp' || p.type === 'steps' || p.type === 'wave') && num('Start with', 'startUsers', { tip: 'Users at the very start' })}
                 {p.type === 'steps' && <>{num('Add', 'stepUsers', { min: 1, suffix: 'users' })}{num('Every', 'stepEvery', { min: 1, suffix: 's' })}</>}
@@ -1151,7 +1166,7 @@ function RunView({ id, runs, onChanged }: { id: string; runs: LoadRunInfoDef[]; 
                     description={<div className="mono" style={{ fontSize: 12 }}>{s.alerts.slice(-8).map((a, k) => <div key={k}>{a.level === 'critical' ? '🔴' : a.level === 'warning' ? '🟠' : '🟢'} {Math.round(a.t)} s · {a.message}</div>)}</div>} />}
                 {s?.overload && <Alert type="warning" showIcon message="The load generator was the bottleneck" description={s.overload} />}
                 {!!d.generators?.length && <GeneratorsHealth gens={d.generators} />}
-                {live && <Progress percent={Math.min(100, Math.round(((s?.elapsed ?? 0) / d.duration) * 100))} format={() => `${dur(s?.elapsed ?? 0)} of ${dur(d.duration)}`} />}
+                {live && <Progress percent={Math.min(100, Math.round(((s?.elapsed ?? 0) / d.duration) * 100))} status={(s?.total?.errorRate ?? 0) > 0 ? 'exception' : 'active'} strokeColor={(s?.total?.errorRate ?? 0) > 0 ? '#cf222e' : undefined} format={() => `${dur(s?.elapsed ?? 0)} of ${dur(d.duration)}${(s?.total?.errorRate ?? 0) > 0 ? ` · ${s!.total.errorRate.toFixed(0)}% errors` : ''}`} />}
                 {s && <div style={{ display: 'flex', gap: 22, flexWrap: 'wrap' }}>
                     <Kpi label="Users now" value={s.users} />
                     <Kpi label="Requests" value={<>{s.total.count.toLocaleString()}{bt && <Delta a={s.total.count} b={bt.count} kind="rate" />}</>} />
@@ -1740,7 +1755,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                                 onChange={(v) => setForm({ ...form, feature: v, scenario: bddCat?.find((f) => f.path === v)?.scenarios[0]?.name, bddRun: undefined, signIn: null })}
                                 options={(bddCat ?? []).map((f) => ({ value: f.path, label: `${f.name} · ${f.path}` }))} />
                             <Space.Compact style={{ width: '100%' }}>
-                                <Select showSearch optionFilterProp="label" style={{ flex: 1 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
+                                <Select showSearch optionFilterProp="label" style={{ flex: 1, minWidth: 0 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
                                     onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined, signIn: null })}
                                     options={(bddCat?.find((f) => f.path === form.feature)?.scenarios ?? []).map((x) => ({ value: x.name, label: x.outline ? `${x.name} (outline: the first example)` : x.name }))} />
                                 <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace): its browser actions become the users' steps, each Given / When / Then one transaction">
@@ -1766,7 +1781,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
                                 </Space> : undefined} />}
                         </>}
                         {form.bsrc === 'recording' && <Space.Compact style={{ width: '100%' }}>
-                            <Select showSearch optionFilterProp="label" style={{ flex: 1 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
+                            <Select showSearch optionFilterProp="label" style={{ flex: 1, minWidth: 0 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
                                 placeholder={recs?.length === 0 ? 'No recordings yet: record one in Tests → Recorder' : 'A recording made in the Recorder'}
                                 options={(recs ?? []).map((r) => ({ value: r.id, label: `${r.name || r.url} · ${ago(r.endedAt ?? r.startedAt)}` }))} />
                             <Tooltip title="Record a journey in a browser (Tests → Recorder); then come back here"><Button onClick={() => { setCreating(false); navigate(['recorder']); }}>Record…</Button></Tooltip>

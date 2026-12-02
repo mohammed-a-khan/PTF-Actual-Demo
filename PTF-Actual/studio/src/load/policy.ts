@@ -93,7 +93,7 @@ export function validPolicy(p: LoadPolicy): string | null {
     if (!n(p.duration) || p.duration < 1 || p.duration > 7 * 24 * 3600) return 'The duration must be between 1 second and 7 days.';
     if (!n(p.users) || p.users < 1 || p.users > 100_000) return 'The number of users must be between 1 and 100000.';
     for (const k of ['rampUp', 'rampDown', 'startUsers', 'stepUsers', 'stepEvery', 'peakUsers', 'peakEvery', 'peakLength', 'amplitude', 'period', 'rate', 'startRate'] as const) if (p[k] !== undefined && !n(p[k])) return `"${k}" must be a positive number.`;
-    if ((p.rampUp ?? 0) + (p.rampDown ?? 0) > p.duration) return 'Ramp-up and ramp-down are longer than the run.';
+    if (p.type !== 'constant' && (p.rampUp ?? 0) + (p.rampDown ?? 0) > p.duration) return 'Ramp-up and ramp-down are longer than the run.';
     if (p.type === 'steps' && (!p.stepUsers || !p.stepEvery)) return 'Steps need "users per step" and "seconds per step".';
     if (p.type === 'peaks' && (!p.peakUsers || !p.peakEvery || !p.peakLength)) return 'Peaks need the peak users, how often and how long.';
     if (p.type === 'wave' && (!p.period || p.amplitude === undefined)) return 'A wave needs its amplitude and period.';
@@ -142,7 +142,7 @@ export function usersAt(p: LoadPolicy, t: number): number {
         default: u = p.users; // constant, ramp
     }
     // Ramp-up from `start`, ramp-down to 0: linear, applied to every shape.
-    const up = p.rampUp ?? 0, down = p.rampDown ?? 0;
+    const up = p.type === 'constant' ? 0 : (p.rampUp ?? 0), down = p.type === 'constant' ? 0 : (p.rampDown ?? 0);
     if (up > 0 && t < up) u = start + (u - start) * (t / up);
     if (down > 0 && t >= p.duration - down) u = u * ((p.duration - t) / down);
     return Math.max(0, Math.round(u));

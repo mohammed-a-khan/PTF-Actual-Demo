@@ -24,6 +24,17 @@ test('load policies: users at each second, ramp-up and ramp-down on every shape'
     assert.equal(validPolicy(ramp), null);
 });
 
+test('constant load is flat: it ignores any ramp (even a stale one on a saved file), and its ramp is not an error', () => {
+    const flat: LoadPolicy = { type: 'constant', users: 8, duration: 30 };
+    assert.deepEqual([0, 1, 15, 29].map((t) => usersAt(flat, t)), [8, 8, 8, 8]);
+    // A constant policy that still carries rampUp/rampDown (e.g. switched from "ramp" in an older file): held flat, not flagged.
+    const stale: LoadPolicy = { type: 'constant', users: 8, duration: 30, rampUp: 10, rampDown: 10 };
+    assert.deepEqual([0, 5, 15, 29].map((t) => usersAt(stale, t)), [8, 8, 8, 8]);
+    assert.equal(validPolicy(stale), null);
+    // The same ramps on a real ramp policy still ramp and still validate.
+    assert.equal(usersAt({ type: 'ramp', users: 8, duration: 30, rampUp: 10, rampDown: 10 }, 5), 4);
+});
+
 test('percentiles from the histogram are within about 1% of the exact values', () => {
     const h = new Histogram();
     const xs: number[] = [];
