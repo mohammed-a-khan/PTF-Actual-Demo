@@ -159,7 +159,7 @@ export type AgentTriggerDef =
     | { on: 'schedule'; cron: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean }
     | { on: 'work-item'; query: string; input?: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean }
     | { on: 'pull-request'; target?: string; repository?: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean };
-export interface InboxItemDef { id: string; kind: 'question' | 'plan' | 'approval' | 'review' | 'regression'; title: string; detail?: string; source: { type: 'mission' | 'conversation' | 'evaluation'; id: string; title: string }; at: string; options?: string[]; actions: Array<'answer' | 'approve' | 'approve-session' | 'reject' | 'open'>; who?: string }
+export interface InboxItemDef { id: string; kind: 'question' | 'plan' | 'approval' | 'review' | 'regression'; title: string; detail?: string; source: { type: 'mission' | 'conversation' | 'evaluation' | 'rule'; id: string; title: string }; at: string; options?: string[]; actions: Array<'answer' | 'approve' | 'approve-session' | 'reject' | 'open'>; who?: string }
 export type EvalCheckDef =
     | { kind: 'contains' | 'not-contains'; text: string } | { kind: 'matches'; pattern: string } | { kind: 'tool-called'; tool: string; args?: string } | { kind: 'tool-not-called'; tool: string }
     | { kind: 'cites-knowledge' } | { kind: 'max-calls'; calls: number } | { kind: 'max-seconds'; seconds: number } | { kind: 'judge'; criteria: string };
@@ -1256,6 +1256,11 @@ export const api = {
     releaseDashSummary: (dashboard: ReleaseDash, model?: string) => request<{ by: 'copilot' | 'rules'; text: string; note?: string }>('POST', '/api/ado/release-dashboard/summary', { dashboard, model }),
     releaseDashSettings: () => request<{ settings: ReleaseDashSettings; defaults: ReleaseDashSettings }>('GET', '/api/ado/release-dashboard/settings'),
     saveReleaseDashSettings: (settings: ReleaseDashSettings) => request<{ settings: ReleaseDashSettings }>('PUT', '/api/ado/release-dashboard/settings', { settings }),
+    rules: () => request<RulesView>('GET', '/api/rules'),
+    saveRules: (rules: RuleDef[], version?: string, force?: boolean) => request<RulesView>('PUT', '/api/rules', { rules, version, ...(force ? { force } : {}) }),
+    checkRules: () => request<RulesView & { fired: number }>('POST', '/api/rules/check'),
+    previewRule: (rule: RuleDef) => request<{ matches: Array<{ title: string; url?: string; vars: Record<string, string> }>; total: number }>('POST', '/api/rules/preview', { rule }),
+    decideRuleEvent: (id: string, action: 'approve' | 'reject') => request<RulesView>('POST', `/api/rules/events/${encodeURIComponent(id)}`, { action }),
     teamTrends: (o: { days: number; pipeline?: string; branch?: string; workflow?: 'Build' | 'Release'; project?: string; adoProject?: string }) => request<TeamTrends>('GET', '/api/ado/analytics/tests' + q(o)),
     bisectSuggest: (scenario: string) => request<{ bad: string; good?: string; goodRun?: { id: string; at: string }; warning?: string; commits: Array<{ commit: string; subject: string; author: string; date: string }> }>('GET', '/api/bisect/suggest' + q({ scenario })),
     bisectRange: (good: string, bad?: string) => request<{ good: string; bad: string; commits: number; estimate: number }>('GET', '/api/bisect/range' + q({ good, bad })),
@@ -1503,3 +1508,18 @@ export interface ReleaseDash {
     notes: string[];
 }
 export interface ReleaseDashSettings { releaseTagPattern: string; automatedTags: string[]; manualTags: string[]; bugEnvironmentField: string; testingTaskPattern: string; smokePattern: string; deployPipelinePattern: string; environments: string[] }
+
+export type RuleEventDef =
+    | { on: 'work-item-state'; state: string; types?: string[]; tag?: string; areaPath?: string }
+    | { on: 'deployed'; pipeline: string; environment: string }
+    | { on: 'pull-request'; repository?: string; target?: string }
+    | { on: 'keeps-failing'; runs: number; project?: string };
+export type RuleActionDef =
+    | { do: 'run-tests'; project: string; env: string; tags?: string }
+    | { do: 'mission'; agent: string; inputs?: Record<string, string> }
+    | { do: 'comment'; text: string }
+    | { do: 'notify'; text?: string };
+export interface RuleDef { id: string; name: string; enabled: boolean; when: RuleEventDef; then: RuleActionDef[]; approval: 'ask' | 'auto'; maxPerDay: number; project?: string; updatedAt?: string; updatedBy?: string }
+export interface RuleFiringDef { id: string; rule: string; ruleName: string; at: string; title: string; url?: string; vars: Record<string, string>; status: 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'skipped'; note?: string;
+    actions: Array<{ do: RuleActionDef['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission'; id: string } }>; decidedBy?: string; decidedAt?: string }
+export interface RulesView { rules: RuleDef[]; problems: string[]; version: string; firings: RuleFiringDef[]; agents: Array<{ key: string; title: string; inputs: Array<{ key: string; label: string; required: boolean }> }>; events: Record<RuleEventDef['on'], string[]>; file: string }

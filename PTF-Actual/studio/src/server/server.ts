@@ -39,6 +39,7 @@ import { changeCount } from '../agents/hunks';
 import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, classify as syncClassify, PULL_INSTRUCTIONS, pullPrompt, replaceBlock, scenarioBlock, scenarioFingerprint, stepChanges, SyncBaseline } from '../ado/syncReview';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
+import { RulesEngine, ProtectedEnvironment, validRule as validEventRule, writeRules, describeAction, EVENT_VARS, RULES_FILE, type Rule } from '../rules/rules';
 import { collectDashboard, dashboardOptions, readSettings as readDashSettings, writeSettings as writeDashSettings, validSettings as validDashSettings, DEFAULT_SETTINGS as DASH_DEFAULTS, summaryFacts, rulesSummary, SUMMARY_INSTRUCTIONS, type DashSettings, type Dashboard } from '../ado/releaseDashboard';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
 import { PageAtFailure, pageAtFailure, traceTextOf } from '../quality/pageAtFailure';
@@ -141,7 +142,7 @@ import { Cell, cellText } from '../db/cells';
 import { xlsx, zip } from '../core/xlsx';
 import { importHar } from '../api/har';
 import { wsAsResponse, wsExchange, wsUrl } from '../api/ws';
-import { automatedScenarios, testCaseIdsAt, branchNameFor, scenarioFromTestCase, WorkItems } from '../ado/workItems';
+import { automatedScenarios, testCaseIdsAt, branchNameFor, scenarioFromTestCase, WorkItems, wiqlString } from '../ado/workItems';
 import { prDraft, PullRequests, remoteForRepository, VOTE_LABEL } from '../ado/pullRequests';
 import type { PrFinish } from '../ado/pullRequests';
 import { checkoutBase, checkoutPr, fetchPrSource, existingCheckout, prFileDiff, remotes as prRemotes, removeCheckout } from '../git/prWorktree';
@@ -8126,8 +8127,148 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!r) throw new BadRequest('No such evaluation run.');
         return r;
     });
+    // ---- Rules: when something happens in Azure DevOps or the runs, do something, with approval (rules/rules.ts).
+    const ruleAdo = (project?: string) => { const t = adoTarget(project ? { project } : {}); const c = adoClient(t.project, t.env); return { c, web: `${c.orgUrl.replace(/\/$/, '')}/${encodeURIComponent(c.projectName)}` }; };
+    const ruleAgents = () => missionTemplates(opts.repoRoot).map((t) => t.key);
+    const rules = new RulesEngine({
+        repoRoot: opts.repoRoot,
+        stateFile: path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'rules-state.json'),
+        agents: ruleAgents,
+        log: (a, t, d) => log(a, t, d),
+        pollers: {
+            workItemsInState: async (e, project) => {
+                const { c, web } = ruleAdo(project);
+                const where = [`[System.TeamProject] = @project`, `[System.State] = ${wiqlString(e.state)}`, `[System.ChangedDate] >= @today - 30`];
+                if (e.types?.length) where.push(`[System.WorkItemType] IN (${e.types.map(wiqlString).join(', ')})`);
+                if (e.tag) where.push(`[System.Tags] CONTAINS ${wiqlString(e.tag)}`);
+                if (e.areaPath) where.push(`[System.AreaPath] UNDER ${wiqlString(e.areaPath)}`);
+                const ids = (await c.post<{ workItems: Array<{ id: number }> }>('wit/wiql?$top=200', { query: `SELECT [System.Id] FROM WorkItems WHERE ${where.join(' AND ')} ORDER BY [System.ChangedDate] DESC` })).workItems.map((w) => w.id);
+                if (!ids.length) return [];
+                const r = await c.post<{ value: Array<{ id: number; fields: Record<string, any> }> }>('wit/workitemsbatch', { ids, fields: ['System.Title', 'System.WorkItemType', 'System.State', 'System.AssignedTo'], errorPolicy: 'omit' });
+                return (r.value ?? []).filter(Boolean).map((w) => ({ key: String(w.id), title: `${w.fields['System.WorkItemType']} #${w.id} ${w.fields['System.Title']} moved to ${w.fields['System.State']}`, url: `${web}/_workitems/edit/${w.id}`,
+                    vars: { workItem: String(w.id), title: String(w.fields['System.Title'] ?? ''), type: String(w.fields['System.WorkItemType'] ?? ''), state: String(w.fields['System.State'] ?? ''), assignedTo: String(w.fields['System.AssignedTo']?.displayName ?? ''), url: `${web}/_workitems/edit/${w.id}` } }));
+            },
+            deployments: async (e, project, known) => {
+                const { c } = ruleAdo(project);
+                const p = new Pipelines(c);
+                const re = new RegExp(e.pipeline, 'i');
+                const env = new RegExp(`(^|[^a-z0-9])${e.environment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i');
+                const out: Array<{ key: string; title: string; url: string; vars: Record<string, string> }> = [];
+                const defs = (await p.definitions({ top: 500 })).items.filter((d) => re.test(`${d.folder} ${d.name}`)).slice(0, 10);
+                for (const d of defs) {
+                    for (const run of (await p.runs({ pipelineId: d.id, top: 5 })).items) {
+                        const key = String(run.id);
+                        // A run seen before is not asked again; a run still going is asked again next time.
+                        if (known.has(key)) { out.push({ key, title: '', url: run.url, vars: {} }); continue; }
+                        let stages;
+                        try { stages = Pipelines.stages(await p.rawTimeline(run.id)); } catch { continue; }
+                        const mine = stages.filter((x) => env.test(`${x.name} ${x.identifier ?? ''}`) && !/smoke|test/i.test(`${x.name} ${x.identifier ?? ''}`));
+                        const deployed = mine.length > 0 && mine.every((x) => x.state === 'completed' && /succeeded/i.test(x.result ?? ''));
+                        if (!deployed) continue;
+                        out.push({ key, title: `${d.name} ${run.number} deployed to ${e.environment}`, url: run.url, vars: { pipeline: d.name, build: run.number, env: e.environment, runId: key, url: run.url } });
+                    }
+                }
+                return out;
+            },
+            pullRequests: async (e, project) => {
+                const { c, web } = ruleAdo(project);
+                const q = new URLSearchParams({ 'searchCriteria.status': 'active', $top: '100', ...(e.target ? { 'searchCriteria.targetRefName': `refs/heads/${e.target}` } : {}) });
+                const r = await c.get<{ value: Array<{ pullRequestId: number; title: string; repository: { name: string }; createdBy?: { displayName?: string }; targetRefName: string }> }>(`git/pullrequests?${q.toString()}`, 'project', 'Code (Read)');
+                return r.value.filter((x) => !e.repository || x.repository.name.toLowerCase() === e.repository.toLowerCase()).map((x) => {
+                    const url = `${web}/_git/${encodeURIComponent(x.repository.name)}/pullrequest/${x.pullRequestId}`;
+                    return { key: `${x.repository.name}/${x.pullRequestId}`, title: `Pull request !${x.pullRequestId} opened in ${x.repository.name}: ${x.title}`, url,
+                        vars: { repository: x.repository.name, pr: String(x.pullRequestId), title: x.title, author: x.createdBy?.displayName ?? '', target: x.targetRefName.replace(/^refs\/heads\//, ''), url } };
+                });
+            },
+            failing: (e) => {
+                const { catalog, runs, project } = qualityRuns(e.project ? { project: e.project } : { project: 'all' });
+                const report = buildQuality({ runs, catalog, window: Math.max(e.runs + 1, 10), project, gate: readQualityState().gate });
+                return report.scenarios.filter((x) => x.failingFor >= e.runs && !x.quarantined).map((x) => ({
+                    // One event a failing streak: the key holds the run the streak started in.
+                    key: `${x.key}\u0000${x.results.filter((r) => r.status !== 'skipped').slice(-x.failingFor)[0]?.run ?? ''}`,
+                    title: `${x.name} failed ${x.failingFor} runs in a row`,
+                    vars: { scenario: x.name, feature: x.feature, runs: String(x.failingFor), project: x.project ?? '', env: x.env ?? '', lastRun: x.lastRun },
+                }));
+            },
+        },
+        actions: {
+            runTests: async (a, why, approved) => {
+                const rr: RunRequest = { project: configProjectParam(a.project), env: envParam(a.env), ...(a.tags ? { tags: a.tags } : {}), headless: true };
+                try { buildArgs(rr); } catch (e) { throw new Error((e as Error).message); }
+                let values: Record<string, string> = {};
+                try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
+                const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
+                if (prot && !approved) throw new ProtectedEnvironment(`${rr.env} is protected (${prot})`);
+                const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
+                const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env));
+                log('test.run', `${why}: started tests ${run.command.slice(1).join(' ')}`, { id: run.id, ...(prot ? { protected: prot } : {}) });
+                return { id: run.id };
+            },
+            mission: async (agent, inputs, why) => {
+                const m = await missions.start(agent, inputs, { trigger: { kind: 'rule', by: 'rule', ref: why.slice(0, 200) }, queue: true });
+                return { id: m.id, title: m.title };
+            },
+            comment: async (vars, textIn, project) => {
+                const { c } = ruleAdo(project);
+                const t = maskAll(textIn);
+                if (vars.workItem) {
+                    await c.post(`wit/workItems/${encodeURIComponent(vars.workItem)}/comments?api-version=7.1-preview.4`, { text: t }, 'project', 'Work Items (Read & write)');
+                    return `Commented on work item #${vars.workItem}`;
+                }
+                if (vars.repository && vars.pr) {
+                    await c.post(`git/repositories/${encodeURIComponent(vars.repository)}/pullRequests/${encodeURIComponent(vars.pr)}/threads`, { comments: [{ parentCommentId: 0, content: t, commentType: 1 }], status: 1 }, 'project', 'Code (Read & write)');
+                    return `Commented on pull request !${vars.pr}`;
+                }
+                throw new Error('Nothing to comment on: the event has no work item or pull request.');
+            },
+            notify: async (title, textIn) => {
+                const chans = notifyChannels().filter((c) => c.enabled);
+                const note = { id: `rule:${Date.now()}`, kind: 'rule', title: maskAll(title), detail: maskAll(textIn), source: { type: 'rule', id: 'rules', title: 'Rules' }, at: new Date().toISOString() };
+                let sent = 0;
+                for (const c of chans) { const url = webhookOf(c); if (!url) continue; const d = await deliverInbox(c, url, note, netConnection()); recordDelivery(d); if (d.ok) sent++; }
+                return sent ? `Sent to ${sent} channel${sent === 1 ? '' : 's'}` : 'No notification channel is set up (Settings → Notifications): kept in the activity only';
+            },
+        },
+    });
+    const rulesView = () => {
+        const { rules: list, problems, raw } = rules.rules();
+        return { rules: list, problems, version: contentVersion(raw), firings: rules.firings().slice(0, 100), agents: missionTemplates(opts.repoRoot).map((t) => ({ key: t.key, title: t.title, inputs: t.inputs.map((i) => ({ key: i.key, label: i.label, required: !!i.required })) })),
+            events: EVENT_VARS, file: RULES_FILE };
+    };
+    app.get('/api/rules', async () => rulesView());
+    app.put('/api/rules', async (req) => {
+        const b = body(req) as { rules?: unknown[]; version?: string; force?: boolean };
+        if (!Array.isArray(b.rules)) throw new BadRequest('Send the rules.');
+        checkVersion(b.version, contentVersion(rules.rules().raw), b.force);
+        const agentsKnown = ruleAgents();
+        const old = new Map(rules.rules().rules.map((r) => [r.id, r]));
+        let list: Rule[];
+        try { list = b.rules.map((r) => validEventRule(r, { agents: agentsKnown })); writeRules(opts.repoRoot, list.map((r) => (JSON.stringify({ ...old.get(r.id), updatedAt: undefined, updatedBy: undefined }) === JSON.stringify({ ...r, updatedAt: undefined, updatedBy: undefined }) ? r : { ...r, updatedAt: new Date().toISOString(), updatedBy: opts.userName ?? 'unknown' }))); }
+        catch (e) { throw new BadRequest((e as Error).message); }
+        log('rules.save', `Saved ${list.length} rule(s)`, { file: RULES_FILE });
+        return rulesView();
+    });
+    app.post('/api/rules/check', async () => { const fired = await rules.check(); return { fired: fired.length, ...rulesView() }; });
+    app.post('/api/rules/preview', async (req) => {
+        let r: Rule;
+        try { r = validEventRule((body(req) as { rule?: unknown }).rule, { agents: ruleAgents() }); } catch (e) { throw new BadRequest((e as Error).message); }
+        const found = await rules.preview(r);
+        return { matches: found.filter((h) => h.title).slice(0, 20).map((h) => ({ title: h.title, url: h.url, vars: h.vars })), total: found.filter((h) => h.title).length };
+    });
+    app.post('/api/rules/events/:id', async (req) => {
+        const b = body(req) as { action?: string };
+        if (b.action !== 'approve' && b.action !== 'reject') throw new BadRequest('approve or reject.');
+        try { await rules.decide(str((req.params as { id: string }).id, 'id', { max: 80 }), b.action === 'approve', opts.userName ?? 'unknown'); } catch (e) { throw new BadRequest((e as Error).message); }
+        return rulesView();
+    });
+    // Azure DevOps rules every 5 minutes (only while one is on); "keeps failing" rules after each run.
+    const rulesTimer = setInterval(() => { if (rules.hasPolled()) void rules.check(['work-item-state', 'deployed', 'pull-request']).catch(() => undefined); }, Number(process.env.CS_STUDIO_RULES_TICK_MS) || 5 * 60_000);
+    rulesTimer.unref?.();
+    app.addHook('onClose', async () => { clearInterval(rulesTimer); });
+    runner.on('ended', () => { if (rules.hasPolled(['keeps-failing'])) void rules.check(['keeps-failing']).catch(() => undefined); });
     // ---- The inbox: everything agents wait for a person on (agents/inbox.ts), answered in place, sent to channels once.
-    const inboxItems = () => collectInbox({ missions: () => missions.list(), conversations: () => agents.conversationsWaiting(), evaluations: () => evals.latestAll() });
+    const inboxItems = () => collectInbox({ missions: () => missions.list(), conversations: () => agents.conversationsWaiting(), evaluations: () => evals.latestAll(),
+        rules: () => { const all = rules.rules().rules; return rules.waiting().map((f) => ({ id: f.id, rule: f.rule, ruleName: f.ruleName, title: f.title, at: f.at, note: f.note, actions: (all.find((r) => r.id === f.rule)?.then ?? []).map(describeAction) })); } });
     const inboxNotifier = new InboxNotifier((item) => {
         for (const c of notifyChannels().filter((x) => x.enabled && x.inbox)) {
             const url = webhookOf(c);
@@ -8138,6 +8279,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     // What waits now is not sent again; from here on each new item is sent once (at once for missions, else within 5 s).
     inboxCheck();
     missions.onChange(() => inboxCheck());
+    rules.onChange(() => inboxCheck());
     const inboxTimer = setInterval(inboxCheck, 5000);
     inboxTimer.unref?.();
     app.addHook('onClose', async () => { clearInterval(inboxTimer); });
@@ -8155,6 +8297,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             if (type === 'm' && part === 'cp') missions.answer(sid, rest, str(b.text, 'text', { max: 20000 }), by);
             else if (type === 'm' && part === 'ap') missions.approve(sid, rest, action === 'approve' ? 'once' : action === 'approve-session' ? 'session' : 'reject', by);
             else if (type === 'c') agents.decide(sid, part, action === 'approve' ? 'once' : action === 'approve-session' ? 'session' : 'reject');
+            else if (type === 'r') await rules.decide(id.slice(2), action === 'approve', by);
             else throw new Error('Nothing to do here: open it.');
         } catch (e) { throw new BadRequest((e as Error).message); }
         log('inbox.act', `${by} ${action === 'answer' ? 'answered' : action === 'reject' ? 'rejected' : 'approved'} from the inbox: ${item.title.slice(0, 200)}`, { inbox: id });

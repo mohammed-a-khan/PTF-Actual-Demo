@@ -202,10 +202,10 @@ export function previousState(runs: Array<import('../run/runner').RunInfo>, run:
 
 /** What waits for a person, as a notification (the inbox). */
 export interface InboxNote { id: string; kind: string; title: string; detail?: string; source: { type: string; id: string; title: string }; who?: string; at: string }
-const KIND_TEXT: Record<string, string> = { question: 'A question for you', plan: 'A plan to approve', approval: 'An approval for you', review: 'Work to review', regression: 'An agent got worse' };
+const KIND_TEXT: Record<string, string> = { question: 'A question for you', plan: 'A plan to approve', approval: 'An approval for you', review: 'Work to review', regression: 'An agent got worse', rule: 'A rule fired' };
 export function inboxPayload(kind: NotifyKind, n: InboxNote): unknown {
     const head = `🔔 ${KIND_TEXT[n.kind] ?? 'Waiting for you'}: ${cut(n.title, 200)}`;
-    const from = `${n.source.type === 'mission' ? 'Mission' : n.source.type === 'conversation' ? 'Agent conversation' : 'Evaluation'}: ${cut(n.source.title, 150)}${n.who ? ` (${n.who})` : ''}`;
+    const from = `${n.source.type === 'mission' ? 'Mission' : n.source.type === 'conversation' ? 'Agent conversation' : n.source.type === 'rule' ? 'Rule' : 'Evaluation'}: ${cut(n.source.title, 150)}${n.who ? ` (${n.who})` : ''}`;
     const detail = n.detail ? cut(n.detail, 400) : '';
     if (kind === 'webhook') return { event: 'inbox.item', item: n };
     if (kind === 'slack') return { text: head, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `*${head}*${detail ? `\n${detail}` : ''}` } }, { type: 'context', elements: [{ type: 'mrkdwn', text: `${from} · answer it in CS Test Studio → Inbox` }] }] };

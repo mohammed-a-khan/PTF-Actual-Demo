@@ -831,3 +831,24 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 .rd-notes { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 @media (max-width: 900px) { .rd-summary { grid-template-columns: 1fr; } .rd-watch { border-left: 0; padding-left: 0; border-top: 1px solid var(--rd-line); padding-top: 14px; } .rd-grid2 { grid-template-columns: 1fr; } }
 @media print { .rd-noprint, .ant-layout-sider, .ant-layout-header { display: none !important; } .rd { margin: 0; background: #fff; } .rd-card, .rd-kpi { break-inside: avoid; } .rd-tall { max-height: none; } }
+
+/* ---- Rules (Azure DevOps → Rules) ---- */
+.rules-page { display: flex; flex-direction: column; gap: 12px; }
+.rules-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rules-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 12px; }
+.rule-card { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface, #fff); }
+.rule-off { opacity: .6; }
+.rule-card-head { display: flex; align-items: center; gap: 8px; }
+.rule-name { font-size: 14px; }
+.rule-flow { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; font-size: 13px; }
+.rule-when, .rule-then { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.rule-kw { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #93186C; }
+:root[data-theme="dark"] .rule-kw { color: #e07bbe; }
+.rule-arrow { color: var(--muted, #8c8c8c); }
+.rule-chip { background: var(--row-hover, rgba(0,0,0,.04)); border: 1px solid var(--panel-border, #e4e5ea); border-radius: 6px; padding: 1px 8px; }
+.rules-activity-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.rule-action { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 10px; padding: 10px 12px 2px; margin: 8px 0; }
+.rule-action-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rule-step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: #93186C; color: #fff; font-size: 12px; align-items: center; justify-content: center; flex: none; }
+.rule-preview { margin-top: 12px; }
+@media (max-width: 700px) { .rules-list { grid-template-columns: 1fr; } }

@@ -55,12 +55,13 @@ import { VisualReview } from './pages/VisualReview';
 import { TestPlans } from './pages/TestPlans';
 import { Coverage } from './pages/Coverage';
 import { ReleaseDashboard } from './pages/ReleaseDashboard';
+import { Rules } from './pages/Rules';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 import { Home } from './pages/Home';
 import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
-type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'rules' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     home: { title: 'My day', about: '' },
@@ -95,6 +96,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     git: { title: 'Source control', about: 'Commit your changes, switch branches, look at history and stashes.' },
     prs: { title: 'Pull requests', about: 'Review a pull request, run its tests and vote.' },
     release: { title: 'Release dashboard', about: '' },
+    rules: { title: 'Rules', about: 'When something happens in Azure DevOps or the runs, do something: with approval.' },
     coverage: { title: 'Requirements coverage', about: 'Each requirement with the test cases that test it, the scenarios that automate them, and their latest results.' },
     testplans: { title: 'Test plans', about: 'Test plans, suites and test cases in Azure DevOps, their latest outcomes, and the scenarios that automate them.' },
     pipelines: { title: 'Pipelines', about: 'Pipeline runs in Azure DevOps and their test results.' },
@@ -107,7 +109,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'rules', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -614,6 +616,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'work', icon: <ProfileOutlined />, label: 'Work items' },
                             { key: 'testplans', icon: <CheckSquareOutlined />, label: 'Test plans' },
                             { key: 'coverage', icon: <ApartmentOutlined />, label: 'Coverage' },
+                            { key: 'rules', icon: <ThunderboltOutlined />, label: 'Rules' },
                         ]),
                         grp('Setup', [
                             { key: 'env', icon: <EnvironmentOutlined />, label: 'Environments' },
@@ -676,6 +679,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'testplans' && <TestPlans />}
                     {page === 'coverage' && <Coverage />}
                     {page === 'release' && <ReleaseDashboard />}
+                    {page === 'rules' && <Rules />}
                     {page === 'pipelines' && <Pipelines />}
                     {page === 'env' && <Environments />}
                     {page === 'secrets' && <Secrets />}

@@ -384,7 +384,7 @@ export interface Checkpoint { id: string; kind: 'question' | 'plan'; question: s
 export interface MissionRun {
     id: string; key: string; title: string; inputs: Record<string, string>;
     state: MissionState; reason?: string;
-    trigger: { kind: 'manual' | 'run-failed' | 'schedule' | 'pipeline' | 'work-item' | 'pull-request'; by: string; ref?: string };
+    trigger: { kind: 'manual' | 'run-failed' | 'schedule' | 'pipeline' | 'work-item' | 'pull-request' | 'rule'; by: string; ref?: string };
     autonomy: Autonomy;
     /** The model chosen for this mission (its lead and team); the Studio's setting when none. */
     model?: string;
