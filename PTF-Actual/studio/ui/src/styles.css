@@ -350,11 +350,12 @@ mark.intraline { background: var(--m-mark); color: inherit; padding: 0; border-r
 .db-params { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border-top: 1px solid var(--panel-border); font-size: 12px; }
 .db-status { display: flex; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12.5px; border-bottom: 1px solid var(--panel-border); flex-wrap: wrap; }
 .db-grid { font-family: var(--mono); font-size: 12px; height: 100%; display: flex; flex-direction: column; }
+.db-grid .db-row { width: max-content; min-width: 100%; }
 .db-row { display: flex; border-bottom: 1px solid var(--panel-border); height: 26px; align-items: center; }
 .db-head { position: sticky; top: 0; z-index: 1; background: var(--db-head-bg); height: 38px; font-family: inherit; }
 .db-head .db-cell { display: flex; flex-direction: column; line-height: 15px; }
 .db-head small { color: var(--muted, #6e7781); font-size: 10.5px; font-weight: 400; }
-.db-cell { flex: none; padding: 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-right: 1px solid var(--panel-border); height: 100%; line-height: 26px; }
+.db-cell { flex: none; box-sizing: border-box; padding: 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-right: 1px solid var(--panel-border); height: 100%; line-height: 26px; }
 .db-rn { width: 56px; color: var(--muted, #6e7781); text-align: right; }
 .db-null { color: var(--muted, #8c959f); font-style: italic; }
 .db-num { color: #0550ae; }
@@ -912,3 +913,12 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 .mrv-steps pre { background: var(--row-hover, rgba(0,0,0,.04)); padding: 6px 8px; }
 .mrv-facts { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; }
 .mrv-new { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+
+/* Resizable table columns (components/ResizableColumns) */
+.col-resize-handle { position: absolute; top: 0; right: -4px; width: 9px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
+.col-resize-handle::after { content: ''; position: absolute; top: 25%; bottom: 25%; left: 4px; width: 1px; background: var(--border); }
+.col-resize-handle:hover::after, .col-resize-handle:focus-visible::after { background: var(--accent, #1677ff); width: 2px; top: 0; bottom: 0; }
+.col-resize-handle:focus-visible { outline: none; }
+.state-dot { max-width: 100%; min-width: 0; }
+.state-dot-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ant-table .col-filler { padding: 0 !important; }

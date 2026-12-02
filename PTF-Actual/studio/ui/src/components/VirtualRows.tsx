@@ -11,11 +11,13 @@ interface Props<T> {
     threshold?: number;
     /** Height of the scroll box for long lists. */
     height?: number | string;
+    /** false: the list scrolls only up and down (a parent scrolls it sideways, as the database result grid does). */
+    scrollX?: boolean;
     keyOf: (item: T) => string;
     render: (item: T, index: number) => React.ReactNode;
 }
 
-export function VirtualRows<T>({ items, rowHeight = 28, threshold = 300, height = '50vh', keyOf, render }: Props<T>) {
+export function VirtualRows<T>({ items, rowHeight = 28, threshold = 300, height = '50vh', scrollX = true, keyOf, render }: Props<T>) {
     const box = React.useRef<HTMLDivElement>(null);
     const [top, setTop] = React.useState(0);
     const [view, setView] = React.useState(600);
@@ -31,7 +33,7 @@ export function VirtualRows<T>({ items, rowHeight = 28, threshold = 300, height 
     const first = Math.max(0, Math.floor(top / rowHeight) - overscan);
     const last = Math.min(items.length, Math.ceil((top + view) / rowHeight) + overscan);
     return (
-        <div ref={box} style={{ height, overflow: 'auto', position: 'relative' }} onScroll={(e) => setTop((e.target as HTMLDivElement).scrollTop)}>
+        <div ref={box} style={{ height, overflowY: 'auto', overflowX: scrollX ? 'auto' : 'hidden', position: 'relative' }} onScroll={(e) => setTop((e.target as HTMLDivElement).scrollTop)}>
             <div style={{ height: items.length * rowHeight, position: 'relative' }}>
                 {items.slice(first, last).map((it, i) => (
                     <div key={keyOf(it)} style={{ position: 'absolute', top: (first + i) * rowHeight, left: 0, right: 0, height: rowHeight }}>{render(it, first + i)}</div>

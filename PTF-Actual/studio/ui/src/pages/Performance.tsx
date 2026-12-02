@@ -15,6 +15,7 @@ import { askCopilot, useAgentContext } from '../agentContext';
 import { diffFields, useOutsideChange } from '../outsideChange';
 import { OutsideChangeBanner, OutsideConflictBanner } from '../components/OutsideChangeBanner';
 import { Split } from '../components/Split';
+import { progressLine } from '../runProgress';
 import { LineChart } from '../components/LineChart';
 import { curveFromCsv, curveProblems, policyCurve, validPolicy } from '../../../src/load/policy';
 import { changeVerdict, labelOf, sameNameLabels, type ChangeKind } from '../../../src/load/labels';
@@ -38,7 +39,14 @@ type Req = { id: string; name: string; method: string; recordedThinkMs?: number 
 const VERB: Record<string, string> = { click: 'Click', fill: 'Fill', type: 'Fill', select: 'Select', navigate: 'Open', check: 'Check', uncheck: 'Uncheck', hover: 'Hover', press: 'Press', assertion: 'Check', validation: 'Check', verify: 'Check', wait: 'Wait', conditional: 'If', dialog_accept: 'Accept the next dialog', dialog_dismiss: 'Dismiss the next dialog' };
 /** A recorded browser step in words (as in the results: src/load/browserPath.ts actionLabel). */
 /** The New scenario dialog: browser users (a saved path, pages to visit, or a recording) or API requests. */
-type NewForm = { name: string; kind: 'api' | 'browser' | 'db'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording' | 'bdd'; pages: string; rec?: string; /** A BDD scenario: its feature, its name, the traced run of it. */ feature?: string; scenario?: string; bddRun?: { id: string; state: string; error?: string }; signIn: number | null; dbAlias?: string; stmts: DbStatement[] };
+/**
+ * "Run it once" for a BDD scenario: starting (the click, before the run exists), running (with the time it has taken
+ * and the run's latest line), blocked (another test run is going), then passed / failed / stopped / error.
+ */
+type BddTrace = { id: string; state: 'starting' | 'running' | 'blocked' | 'passed' | 'failed' | 'stopped' | 'error' | string; error?: string; startedAt?: number; last?: string; busy?: { id: string; what: string } };
+
+
+type NewForm = { name: string; kind: 'api' | 'browser' | 'db'; coll?: string; bpath?: string; bsrc: 'saved' | 'pages' | 'recording' | 'bdd'; pages: string; rec?: string; /** A BDD scenario: its feature, its name, the traced run of it. */ feature?: string; scenario?: string; bddRun?: BddTrace; signIn: number | null; dbAlias?: string; stmts: DbStatement[] };
 const NEW_STMT: DbStatement = { name: '', sql: '', contains: '' };
 const stepText = (a: BrowserActionDef): string => a.description || `${VERB[a.type] ?? a.type} ${a.semanticOverride || (a.element?.text?.trim() ? `"${a.element.text.trim()}"` : '') || a.selector || a.url || a.key || ''}`.trim();
 const flatRequests = (c: ApiCollectionDef): Req[] => {
@@ -1512,21 +1520,60 @@ export function Performance({ mode }: { mode: PerfMode }) {
     }, [creating, newPath, form.bsrc]); // eslint-disable-line react-hooks/exhaustive-deps
     /** Run the chosen scenario once with a browser trace (headless); the path is made from that run. */
     const traceScenario = async () => {
-        if (!form.feature || !form.scenario) return;
+        if (!form.feature || !form.scenario || form.bddRun?.state === 'starting' || form.bddRun?.state === 'running') return;
+        const startedAt = Date.now();
+        // Shown at once: starting a run takes a few seconds (the framework starts), and a second click must not start another.
+        setForm((f) => ({ ...f, bddRun: { id: '', state: 'starting', startedAt } }));
+        let r;
         try {
-            const r = await api.startRun({ project, env: env ?? envs[0], features: [form.feature], scenarios: [form.scenario], headless: true, variables: { TRACE_CAPTURE_MODE: 'always' } });
-            if (!r) return;
-            setForm((f) => ({ ...f, bddRun: { id: r.id, state: 'running' } }));
+            r = await api.startRun({ project, env: env ?? envs[0], features: [form.feature], scenarios: [form.scenario], headless: true, variables: { TRACE_CAPTURE_MODE: 'always' } });
+        } catch (e) {
+            const text = errText(e);
+            if (/already in progress/i.test(text)) {
+                const cur = (await api.runs().catch(() => [] as Awaited<ReturnType<typeof api.runs>>)).find((x) => x.state === 'running');
+                const what = cur ? [cur.request.scenarios?.join(', '), cur.request.features?.join(', '), cur.request.tags].find((x) => x) ?? cur.request.project : '';
+                setForm((f) => ({ ...f, bddRun: { id: '', state: 'blocked', ...(cur ? { busy: { id: cur.id, what: String(what) } } : {}) } }));
+            } else {
+                setForm((f) => ({ ...f, bddRun: { id: '', state: 'error', error: text } }));
+            }
+            return;
+        }
+        if (!r) { setForm((f) => ({ ...f, bddRun: undefined })); return; } // the confirmation was cancelled
+        const id = r.id;
+        setForm((f) => ({ ...f, bddRun: { id, state: 'running', startedAt } }));
+        let from = 0;
+        const lines: string[] = [];
+        try {
             for (;;) {
                 await new Promise((x) => setTimeout(x, 1500));
-                const x = await api.run(r.id, 1e9);
-                if (x.state !== 'running') { setForm((f) => (f.bddRun?.id === r.id ? { ...f, bddRun: { id: r.id, state: x.state, ...(x.state !== 'passed' ? { error: x.message ?? `The scenario ${x.state}: open it in Runs to see why; a load test replays a passing run.` } : {}) } } : f)); return; }
+                const x = await api.run(id, from);
+                for (const l of x.log ?? []) { lines.push(l.text); from = Math.max(from, l.n + 1); }
+                if (lines.length > 200) lines.splice(0, lines.length - 200);
+                if (x.state !== 'running') {
+                    setForm((f) => (f.bddRun?.id === id ? { ...f, bddRun: { id, state: x.state, ...(x.state !== 'passed' ? { error: x.message ?? `The scenario ${x.state}: open the run to see why; a load test replays a passing run.` } : {}) } } : f));
+                    return;
+                }
+                const last = progressLine(lines);
+                setForm((f) => (f.bddRun?.id === id ? { ...f, bddRun: { ...f.bddRun, ...(last ? { last } : {}) } } : f));
             }
-        } catch (e) { message.error(errText(e)); }
+        } catch (e) {
+            setForm((f) => (f.bddRun?.id === id ? { ...f, bddRun: { id, state: 'error', error: errText(e) } } : f));
+        }
     };
+    const stopTrace = async (id: string) => {
+        try { await api.stopRun(id); } catch (e) { message.error(errText(e)); }
+    };
+    // The time the run has taken, ticking while it runs.
+    const [, tick] = React.useState(0);
+    const tracing = form.bddRun?.state === 'starting' || form.bddRun?.state === 'running';
+    React.useEffect(() => {
+        if (!tracing) return;
+        const t = setInterval(() => tick((n) => n + 1), 1000);
+        return () => clearInterval(t);
+    }, [tracing]);
     const pathRequest = async (save: boolean): Promise<BrowserPathMade> => {
         const name = form.name.trim() || 'Browser path';
-        if (form.bsrc === 'bdd') return api.loadBrowserPathFromRun({ project, name, run: form.bddRun!.id, scenario: form.scenario, save });
+        if (form.bsrc === 'bdd') return api.loadBrowserPathFromRun({ project, name, run: form.bddRun!.id, scenario: form.scenario, signIn: form.signIn, save });
         if (form.bsrc === 'pages') return api.loadBrowserPathFromPages({ project, name, pages: form.pages.split('\n'), save });
         const rec = await api.recGet(form.rec!);
         return api.loadBrowserPathFromRecording({ project, name, script: rec.script ?? '', testIdAttribute: rec.testIdAttribute, signIn: form.signIn, save });
@@ -1543,7 +1590,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
     }, [creating, madeKey]); // eslint-disable-line react-hooks/exhaustive-deps
     const formUser = form.kind === 'db' ? (dbMade?.collection ? 'new' : undefined) : form.kind === 'api' ? form.coll : form.bsrc === 'saved' ? form.bpath : made?.r ? 'new' : undefined;
     const formNameProblem = nameProblem(form.name, 'scenario');
-    const formUserProblem = formUser ? null : form.kind === 'db' ? dbMade!.problems[0] : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : form.bsrc === 'bdd' ? (form.bddRun?.error ?? made?.error ?? (form.bddRun?.state === 'running' ? 'Running the scenario…' : 'Choose a scenario and run it once.')) : (made?.error ?? 'Choose a recording.');
+    const formUserProblem = formUser ? null : form.kind === 'db' ? dbMade!.problems[0] : form.kind === 'api' ? 'Choose a collection.' : form.bsrc === 'saved' ? 'Choose a browser path.' : form.bsrc === 'pages' ? (made?.error ?? 'List the pages to open.') : form.bsrc === 'bdd' ? (form.bddRun?.error ?? made?.error ?? (tracing ? 'Wait for the scenario to finish its run.' : form.bddRun?.state === 'blocked' ? 'Another test run is going: wait for it or stop it, then run the scenario once.' : 'Choose a scenario and run it once.')) : (made?.error ?? 'Choose a recording.');
     useEscapeCloses(creating, () => setCreating(false));
     useEscapeCloses(importing, () => setImporting(false));
     const createScenario = async () => {
@@ -1690,16 +1737,33 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             placeholder={'One address per line, opened in turn by every user:\nhttps://shop.example.test/\n/products\n/cart'} />}
                         {form.bsrc === 'bdd' && <>
                             <Select showSearch optionFilterProp="label" style={{ width: '100%' }} loading={bddCat === null} value={form.feature} aria-label="Feature" placeholder={bddCat?.length === 0 ? `No features in ${project}` : 'Feature'}
-                                onChange={(v) => setForm({ ...form, feature: v, scenario: bddCat?.find((f) => f.path === v)?.scenarios[0]?.name, bddRun: undefined })}
+                                onChange={(v) => setForm({ ...form, feature: v, scenario: bddCat?.find((f) => f.path === v)?.scenarios[0]?.name, bddRun: undefined, signIn: null })}
                                 options={(bddCat ?? []).map((f) => ({ value: f.path, label: `${f.name} · ${f.path}` }))} />
                             <Space.Compact style={{ width: '100%' }}>
                                 <Select showSearch optionFilterProp="label" style={{ flex: 1 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
-                                    onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined })}
+                                    onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined, signIn: null })}
                                     options={(bddCat?.find((f) => f.path === form.feature)?.scenarios ?? []).map((x) => ({ value: x.name, label: x.outline ? `${x.name} (outline: the first example)` : x.name }))} />
                                 <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace): its browser actions become the users' steps, each Given / When / Then one transaction">
-                                    <Button type="primary" ghost loading={form.bddRun?.state === 'running'} disabled={!form.scenario} onClick={() => void traceScenario()}>{form.bddRun?.state === 'passed' ? 'Run it again' : 'Run it once'}</Button></Tooltip>
+                                    <Button type="primary" ghost loading={tracing} disabled={!form.scenario || tracing} onClick={() => void traceScenario()}>{tracing ? 'Running…' : form.bddRun?.state === 'passed' ? 'Run it again' : 'Run it once'}</Button></Tooltip>
                             </Space.Compact>
-                            {form.bddRun?.state === 'running' && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Running the scenario with your framework… (as on the Run screen)</Typography.Text>}
+                            {tracing && <div className="ap-note" role="status" aria-live="polite" style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                                <Spin size="small" style={{ marginTop: 2 }} />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <Typography.Text strong style={{ fontSize: 13 }}>{form.bddRun?.state === 'starting' ? 'Starting the run…' : 'Running the scenario with your framework'} <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>{(() => { const s = Math.max(0, Math.round((Date.now() - (form.bddRun?.startedAt ?? Date.now())) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; })()}</Typography.Text></Typography.Text>
+                                    <div style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={form.bddRun?.last}>{form.bddRun?.last ?? (form.bddRun?.state === 'starting' ? 'The framework is starting (a few seconds); then the browser opens headless.' : 'Waiting for the first output…')}</div>
+                                </div>
+                                {form.bddRun?.state === 'running' && form.bddRun.id && <Space size={4}>
+                                    <Button size="small" onClick={() => { setCreating(false); navigate(['runs', form.bddRun!.id]); }}>Open the run</Button>
+                                    <Button size="small" danger icon={<StopOutlined />} onClick={() => void stopTrace(form.bddRun!.id)}>Stop</Button>
+                                </Space>}
+                            </div>}
+                            {form.bddRun?.state === 'blocked' && <Alert type="warning" showIcon style={{ fontSize: 12 }}
+                                message={form.bddRun.busy ? `Another test run is still going${form.bddRun.busy.what ? ` (${form.bddRun.busy.what})` : ''}.` : 'Another test run is still going.'}
+                                description="One test run at a time: wait for it to finish, or stop it, then run this scenario once."
+                                action={form.bddRun.busy ? <Space direction="vertical" size={4}>
+                                    <Button size="small" onClick={() => { setCreating(false); navigate(['runs', form.bddRun!.busy!.id]); }}>Open it</Button>
+                                    <Button size="small" danger icon={<StopOutlined />} onClick={() => { const b = form.bddRun!.busy!.id; void stopTrace(b).then(() => setForm((f) => ({ ...f, bddRun: undefined }))); }}>Stop it</Button>
+                                </Space> : undefined} />}
                         </>}
                         {form.bsrc === 'recording' && <Space.Compact style={{ width: '100%' }}>
                             <Select showSearch optionFilterProp="label" style={{ flex: 1 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
@@ -1709,6 +1773,13 @@ export function Performance({ mode }: { mode: PerfMode }) {
                         </Space.Compact>}
                         {form.bsrc === 'recording' && made?.r && <Select size="small" style={{ width: '100%' }} aria-label="Sign-in steps" value={form.signIn ?? -1} onChange={(v: number) => setForm({ ...form, signIn: v < 0 ? null : v })}
                             options={[{ value: -1, label: 'No sign-in: every step on every iteration' }, ...made.r.steps.filter((x) => x.index > 0 && !x.skipped).map((x) => ({ value: x.index, label: `Steps 1–${x.index + 1} sign in, once per user (up to: ${x.text})` }))]} />}
+                        {form.bsrc === 'bdd' && made?.r && <>
+                            <Select size="small" style={{ width: '100%' }} aria-label="Sign-in steps" value={form.signIn ?? -1} onChange={(v: number) => setForm({ ...form, signIn: v < 0 ? null : v })}
+                                options={[{ value: -1, label: 'No sign-in: every step on every iteration' }, ...made.r.steps.filter((x) => !x.skipped).map((x) => ({ value: x.index, label: `Sign in once per user with the steps up to: ${x.text}${made.r!.signInGuess === x.index ? ' (it types a password: likely the sign-in)' : ''}` }))]} />
+                            {form.signIn === null && made.r.signInGuess !== undefined && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                The scenario signs in (a password is typed in “{made.r.steps.find((x) => x.index === made.r!.signInGuess)?.text.replace(/ \(\d+ browser actions?\)$/, '')}”). Without a sign-in choice every user signs in again on every iteration, which loads the sign-in gateway as much as the app. <Button type="link" size="small" style={{ padding: 0, fontSize: 12 }} onClick={() => setForm({ ...form, signIn: made.r!.signInGuess! })}>Sign in once per user</Button>
+                            </Typography.Text>}
+                        </>}
                         {newPath && made?.r && <div className="ap-note" style={{ maxHeight: 180, overflow: 'auto', fontSize: 12, border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px' }}>
                             <Typography.Text type="secondary" style={{ fontSize: 12 }}>Each browser user: opens {made.r.path.startUrl}{made.r.path.signIn.length ? `, signs in once (${made.r.path.signIn.length} steps)` : ''}, then repeats {made.r.path.actions.length} step{made.r.path.actions.length === 1 ? '' : 's'}. Each step is timed.</Typography.Text>
                             <ol style={{ margin: '4px 0 0', paddingLeft: 20 }}>{made.r.steps.map((x) => <li key={x.index} style={x.skipped ? { color: 'var(--muted)', textDecoration: 'line-through' } : undefined} title={x.skipped ? 'Not replayed under load' : undefined}>{x.text}{form.signIn !== null && x.index <= form.signIn && x.index > 0 ? <Tag bordered={false} color="purple" style={{ marginLeft: 6 }}>sign-in</Tag> : null}</li>)}</ol>

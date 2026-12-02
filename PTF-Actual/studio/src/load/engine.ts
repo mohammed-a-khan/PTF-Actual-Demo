@@ -389,7 +389,7 @@ export class LoadEngine {
         const sleep = (ms: number, stopped: () => boolean) => this.sleep(ms, { get stop() { return stopped(); } });
         const build = (x: Pick<PopulationInput, 'collection' | 'requests' | 'values' | 'secrets' | 'browser' | 'userPath' | 'logic' | 'wan'>): UserPath => x.userPath
             ?? (x.browser ? browserUserPath(x.browser.def, { projectRoot: x.browser.projectRoot, headless: x.browser.headless, ...(x.browser.env ? { env: x.browser.env } : {}), timeout: scenario.timeout, row: (i) => this.rowFor(i), ...(x.wan ? { wan: x.wan } : {}),
-                proxy: (() => { const l = this.input.connection?.proxyLabel(x.browser!.def.startUrl); return l ? l.split(' ')[0] : undefined; })() })
+                ...(this.input.connection?.browserProxy(x.browser.def.startUrl) ? { proxy: this.input.connection.browserProxy(x.browser.def.startUrl) } : {}) })
                 : apiUserPath({ ...x, connection: this.input.connection, timeout: scenario.timeout, row: (i) => this.rowFor(i), readFile, projectRoot: this.input.projectRoot, environment: this.input.environment, shared: this.shared, sleep,
                     ...(scenario.apm ? { apm: { tagging: scenario.apm, scenario: scenario.name, run: this.runId } } : {}) }));
         const extra = this.input.populations ?? [];

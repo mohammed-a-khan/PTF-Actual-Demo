@@ -16,7 +16,7 @@ import * as path from 'path';
 import { columnsOf, toCell } from './cells';
 import { columnsSql, objectsSql, toColumns, toObjects } from './schema';
 import { mongoColumns, MongoDbLike, mongoObjects, mongoRows, REDIS_COLUMNS, redisItems, redisObjects, RedisLike, redisRows } from './nosql';
-import { splitGo, stripSql } from './safety';
+import { splitGo, stripSql, splitOracle, keywordHint } from './safety';
 import { buildDdl, ddlQueries } from './ddl';
 import { DataSource, procedureCall, textRows } from '../data/source';
 import { frameworkPackage } from '../framework/package';
@@ -125,12 +125,16 @@ async function dataStatement(alias: string, mode: 'read' | 'change', sql: string
     const c = await connection(alias, mode);
     const wrap = mode === 'read' && c.type === 'sqlserver';
     try {
-        const res = await c.adapter.query(c.conn, wrap ? rolledBack(sql) : sql, params, { timeout }).catch((e) => { throw wrap ? asTyped(e, sql) : e; });
+        const one = c.type === 'oracle' ? splitOracle(sql) : [sql];
+        const stmt = one.length === 1 ? one[0] : sql;
+        const res = await c.adapter.query(c.conn, wrap ? rolledBack(stmt) : stmt, params, { timeout }).catch((e) => { throw wrap ? asTyped(e, stmt) : e; });
         if (c.type === 'oracle') await c.adapter.query(c.conn, mode === 'read' ? 'ROLLBACK' : 'COMMIT').catch(() => { /* nothing open */ });
         return resultRows(res);
     } catch (e) {
         if (wrap) await c.adapter.query(c.conn, 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION').catch(() => { /* gone */ });
         if (c.type === 'oracle') await c.adapter.query(c.conn, 'ROLLBACK').catch(() => { /* gone */ });
+        const hint = keywordHint(sql);
+        if (hint && e instanceof Error && !e.message.includes(hint)) e.message = `${hint}\n${e.message}`;
         throw e;
     }
 }
@@ -237,13 +241,14 @@ async function run(r: Req): Promise<unknown> {
     const sqlServerReadOnly = mode === 'read' && c.type === 'sqlserver';
     // SQL Server scripts (SSMS, generated scripts) separate batches with GO lines: they run in turn;
     // read only (production), each batch runs in a transaction that is always rolled back.
-    const batches = c.type === 'sqlserver' ? splitGo(original) : [original];
+    // Oracle: one statement at a time, without the trailing ";" its driver refuses (PL/SQL blocks kept whole).
+    const batches = c.type === 'sqlserver' ? splitGo(original) : c.type === 'oracle' ? splitOracle(original) : [original];
     const t0 = Date.now();
     let res: Record<string, unknown> = {};
     try {
         const cfg = (await framework()).config;
         const params = Array.isArray(r.params) ? r.params.map((p) => convertParam(cfg.interpolate(String(p ?? '').trim(), new Map()))) : [];
-        if (batches.length > 1 && params.length) throw new Error('A script with GO separators cannot take ? parameters.');
+        if (batches.length > 1 && params.length) throw new Error(c.type === 'oracle' ? 'Several statements (separated by ";") cannot take ? parameters: run them one at a time.' : 'A script with GO separators cannot take ? parameters.');
         for (const b of batches) {
             try { res = await c.adapter.query(c.conn, sqlServerReadOnly ? rolledBack(b) : b, params, { timeout }); }
             catch (e) { throw sqlServerReadOnly ? asTyped(e, b) : e; }
@@ -252,6 +257,8 @@ async function run(r: Req): Promise<unknown> {
     } catch (e) {
         if (sqlServerReadOnly) await c.adapter.query(c.conn, 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION').catch(() => { /* gone */ });
         if (c.type === 'oracle') await c.adapter.query(c.conn, 'ROLLBACK').catch(() => { /* gone */ });
+        const hint = keywordHint(original);
+        if (hint && e instanceof Error && !e.message.includes(hint)) e.message = `${hint}\n${e.message}`;
         throw e;
     }
     const ms = Date.now() - t0;

@@ -488,7 +488,7 @@ export interface RecProposal { kind: RecCheckKind; code: string; expected: strin
 /** What an action in the recording window needs from the Studio (a list to choose in, files, a dialog's answer). */
 export interface RecWindowUi { seq: number; select?: { options: Array<{ value: string; label: string; selected: boolean }>; multiple: boolean; label: string }; file?: { label: string; multiple: boolean }; dialog?: RecDialog | null; note?: string }
 /** A browser path made from a recording or from pages (file: when saved). */
-export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; file?: string }
+export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; signInGuess?: number; file?: string }
 export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string }
 export type RecValueMode = 'data' | 'fixed' | 'secret' | 'unique' | 'date';
 /** A check the recorder suggests from what the last action changed on the page. */
@@ -995,7 +995,7 @@ export const api = {
     loadScenarios: () => request<{ projects: string[]; environments: Record<string, string[]>; scenarios: Array<{ project: string; file: string; name: string; collection: string; users: number; duration: number }>; collections: ApiCollectionInfo[]; browserPaths: BrowserPathInfo[]; running: LoadRunInfoDef | null }>('GET', '/api/load/scenarios'),
     loadBrowserPath: (file: string) => request<{ file: string; path: BrowserPathDef }>('GET', '/api/load/browser-path' + q({ file })),
     loadBrowserPathFromRecording: (b: { project: string; name: string; script: string; testIdAttribute?: string; signIn?: number | null; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-recording', b),
-    loadBrowserPathFromRun: (b: { project: string; name: string; run: string; scenario?: string; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-run', b),
+    loadBrowserPathFromRun: (b: { project: string; name: string; run: string; scenario?: string; signIn?: number | null; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-run', b),
     loadBrowserPathFromPages: (b: { project: string; name: string; pages: string[]; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-pages', b),
     loadImportBrowserPaths: (project: string, text: string) => request<{ files: string[] }>('POST', '/api/load/browser-paths/import', { project, text }),
     loadFromOpenApi: (b: { project: string; text?: string; url?: string; name?: string; writes?: boolean }) => request<{ collection: string; scenario: string; report: { included: Array<{ id: string; name: string; method: string }>; skipped: Array<{ name: string; method: string; why: string }> }; warnings: string[] }>('POST', '/api/load/from-openapi', b),

@@ -5277,11 +5277,13 @@ export function createServer(opts: ServerOptions): StudioServer {
         const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: project, env: run.request.env }) : {};
         const secrets = { ...sensitiveConfig(opts.repoRoot, project, run.request.env, secretEnv), ...secretEnv };
         let made;
-        try { made = browserPathFromTrace(name, calls, reportSteps(sc as Parameters<typeof reportSteps>[0]), { secrets, browser: pathBrowser(run.request.browser) }); } catch (e) { throw new BadRequest((e as Error).message); }
-        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps };
+        const signInUntil = typeof b.signIn === 'number' && Number.isInteger(b.signIn) && b.signIn >= 0 && b.signIn < 1000 ? b.signIn : null;
+        try { made = browserPathFromTrace(name, calls, reportSteps(sc as Parameters<typeof reportSteps>[0]), { secrets, browser: pathBrowser(run.request.browser), signInUntil }); } catch (e) { throw new BadRequest((e as Error).message); }
+        const guess = made.signInGuess !== undefined ? { signInGuess: made.signInGuess } : {};
+        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps, ...guess };
         const file = saveBrowserPath(project, made.path);
         log('load.browser.bdd', `Saved the browser path ${made.path.name} from the scenario "${sc.name}"`, { file });
-        return { path: made.path, skipped: made.skipped, steps: made.steps, file };
+        return { path: made.path, skipped: made.skipped, steps: made.steps, ...guess, file };
     });
     app.post('/api/load/browser-paths/from-pages', async (req) => {
         const b = body(req);

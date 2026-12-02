@@ -97,13 +97,37 @@ export function toColumns(rows: Array<Record<string, unknown>>): DbColumnInfo[] 
     });
 }
 
-/** A first query for a table or view (each database's way of limiting rows; names quoted). */
-export function selectSql(type: DbType | string, schema: string, table: string, limit = 100): string {
+/** Words a name can't be written as without quotes (the common reserved words of these databases). */
+const RESERVED = new Set(('select from where table view user order group by having insert update delete into values set and or not null is in like between ' +
+    'as on join inner outer left right full cross union all distinct case when then else end create drop alter index key primary foreign references ' +
+    'default check unique grant revoke to with date time timestamp number level size comment file session resource row rows rowid uid sysdate start ' +
+    'connect prior mode share exclusive access audit column current option public raw long char varchar varchar2 integer smallint float decimal ' +
+    'limit offset top identity schema database procedure function trigger desc asc exists any some type').split(' '));
+
+/**
+ * A table or schema name written as people write it: plain when the database would read it the same way without
+ * quotes (Oracle: upper case A-Z 0-9 _ $ #; PostgreSQL: lower case; SQL Server and MySQL: letters, digits, _),
+ * quoted only when it must be (mixed case where it matters, spaces, other characters, a reserved word).
+ */
+export function sqlName(type: DbType | string, name: string): string {
+    const reserved = RESERVED.has(name.toLowerCase());
     switch (type) {
-        case 'sqlserver': return `SELECT TOP ${limit} * FROM [${schema.replace(/]/g, ']]')}].[${table.replace(/]/g, ']]')}]`;
-        case 'postgresql': return `SELECT * FROM "${schema.replace(/"/g, '""')}"."${table.replace(/"/g, '""')}" LIMIT ${limit}`;
-        case 'mysql': return `SELECT * FROM \`${table.replace(/`/g, '``')}\` LIMIT ${limit}`;
-        case 'oracle': return `SELECT * FROM ${schema ? `"${schema.replace(/"/g, '""')}".` : ''}"${table.replace(/"/g, '""')}" FETCH FIRST ${limit} ROWS ONLY`;
+        case 'oracle': return !reserved && /^[A-Z][A-Z0-9_$#]{0,127}$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+        case 'postgresql': return !reserved && /^[a-z_][a-z0-9_$]{0,62}$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+        case 'sqlserver': return !reserved && /^[A-Za-z_][A-Za-z0-9_@#$]{0,127}$/.test(name) ? name : `[${name.replace(/]/g, ']]')}]`;
+        case 'mysql': return !reserved && /^[A-Za-z_][A-Za-z0-9_$]{0,63}$/.test(name) && !/^\d+$/.test(name) ? name : `\`${name.replace(/`/g, '``')}\``;
+        default: return name;
+    }
+}
+
+/** A first query for a table or view (each database's way of limiting rows; names quoted only when needed). */
+export function selectSql(type: DbType | string, schema: string, table: string, limit = 100): string {
+    const full = (schema ? `${sqlName(type, schema)}.` : '') + sqlName(type, table);
+    switch (type) {
+        case 'sqlserver': return `SELECT TOP ${limit} * FROM ${full}`;
+        case 'postgresql': return `SELECT * FROM ${full} LIMIT ${limit}`;
+        case 'mysql': return `SELECT * FROM ${sqlName(type, table)} LIMIT ${limit}`;
+        case 'oracle': return `SELECT * FROM ${full} FETCH FIRST ${limit} ROWS ONLY`;
         case 'mongodb': return `db.${table}.find({}).limit(${limit})`;
         default: return '';
     }

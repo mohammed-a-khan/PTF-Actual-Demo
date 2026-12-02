@@ -4,6 +4,7 @@
  * it (@TestCaseId). Create a branch for the item, or copy a test case as a scenario.
  */
 import React from 'react';
+import { useResizableColumns } from '../components/ResizableColumns';
 import { Alert, App, Badge, Button, Checkbox, Empty, Input, Modal, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Form } from 'antd';
 import { SearchOutlined, FilterOutlined, BranchesOutlined, CheckCircleFilled, CloseOutlined, CopyOutlined, ExportOutlined, InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api, BoardsMeta, ItemFilter, ItemQueryResult, Sprint, TeamMeta, WorkItemDetail, WorkItemSummary } from '../api';
@@ -244,6 +245,16 @@ export function WorkItems() {
     }, [f, page, meta, teamMeta, adoProject, focus]);
     React.useEffect(() => { void run(); }, [run]);
 
+    // Every column can be widened or narrowed (drag a header's right edge); the widths are remembered.
+    const wiCols = useResizableColumns<WorkItemSummary>('work-items', React.useMemo(() => [
+        { key: 'id', title: 'ID', dataIndex: 'id', width: 80 },
+        { key: 'type', title: 'Type', dataIndex: 'type', width: 104, render: typeTag },
+        { key: 'title', title: 'Title', dataIndex: 'title', width: 520, ellipsis: { showTitle: false }, render: (t: string) => <Tooltip title={t} placement="topLeft" mouseEnterDelay={0.6}><span>{t}</span></Tooltip> },
+        { key: 'state', title: 'State', dataIndex: 'state', width: 130, render: (st: string, r: WorkItemSummary) => { const c = (meta?.types ?? []).find((t) => t.name === r.type)?.states.find((x) => x.name === st)?.color; return <Tooltip title={st} mouseEnterDelay={0.6}><span className="state-dot" style={{ ['--dot' as string]: c ? `#${c}` : 'var(--muted)' }}><span className="state-dot-text">{st}</span></span></Tooltip>; } },
+        { key: 'assignedTo', title: 'Assigned', dataIndex: 'assignedTo', width: 120, ellipsis: true, render: (n?: string) => n ? <Tooltip title={n}>{firstName(n)}</Tooltip> : <Typography.Text type="secondary">—</Typography.Text> },
+        { key: 'iteration', title: 'Sprint', dataIndex: 'iteration', width: 120, ellipsis: true, render: (i?: string) => i && i.includes('\\') ? <Tooltip title={i}>{lastSeg(i)}</Tooltip> : <Tooltip title="Not in a sprint"><Typography.Text type="secondary">—</Typography.Text></Tooltip> },
+        { key: 'automation', title: 'Automation', width: 140, render: (_v: unknown, r: WorkItemSummary) => <Automation item={r} /> },
+    ], [meta]));
     if (disc && disc.projects.length === 0) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description="No framework project found under config/. The Azure DevOps settings (ADO_ORGANIZATION, ADO_PROJECT) are read from there." />;
 
     const types = meta?.types ?? [];
@@ -331,15 +342,7 @@ export function WorkItems() {
                         pagination={(res?.total ?? 0) > PAGE ? { current: page, pageSize: PAGE, total: res?.total ?? 0, showSizeChanger: false, size: 'small', onChange: setPage, style: { marginRight: 12 } } : false}
                         locale={{ emptyText: loading ? ' ' : err ? 'Nothing to show until Azure DevOps answers (see above).' : res?.doneMatches ? <span>No open items match. {res.doneMatches} done item{res.doneMatches === 1 ? '' : 's'} match{res.doneMatches === 1 ? 'es' : ''}. <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setF({ ...f, open: false })}>Show {res.doneMatches === 1 ? 'it' : 'them'}</Button></span> : 'No work items match this filter.' }}
                         onRow={(r) => ({ onClick: () => setSel(r.id), style: { cursor: 'pointer', background: r.id === sel ? 'var(--row-sel)' : undefined } })}
-                        columns={[
-                            { title: 'ID', dataIndex: 'id', width: 72 },
-                            { title: 'Type', dataIndex: 'type', width: 104, render: typeTag },
-                            { title: 'Title', dataIndex: 'title', ellipsis: true },
-                            { title: 'State', dataIndex: 'state', width: 88, render: (st: string, r) => { const c = types.find((t) => t.name === r.type)?.states.find((x) => x.name === st)?.color; return <span className="state-dot" style={{ ['--dot' as string]: c ? `#${c}` : 'var(--muted)' }}>{st}</span>; } },
-                            { title: 'Assigned', dataIndex: 'assignedTo', width: 100, ellipsis: true, render: (n?: string) => n ? <Tooltip title={n}>{firstName(n)}</Tooltip> : <Typography.Text type="secondary">—</Typography.Text> },
-                            { title: 'Sprint', dataIndex: 'iteration', width: 90, ellipsis: true, render: (i?: string) => i && i.includes('\\') ? <Tooltip title={i}>{lastSeg(i)}</Tooltip> : <Tooltip title="Not in a sprint"><Typography.Text type="secondary">—</Typography.Text></Tooltip> },
-                            { title: 'Automation', width: 128, render: (_v, r) => <Automation item={r} /> },
-                        ]} />
+                        columns={wiCols.columns} components={wiCols.components} tableLayout="fixed" scroll={{ x: wiCols.total }} />
                 </div>
             </div>
         </WithDetail>

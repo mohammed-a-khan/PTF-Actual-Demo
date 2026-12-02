@@ -98,7 +98,7 @@ function actionOf(c: TraceCall): RecordedAction[] | string {
  * actions becomes one step of the path (a transaction named after it). `secrets`: name → value of the project's
  * secrets (values typed that match one are kept as {env:NAME}).
  */
-export function browserPathFromTrace(name: string, calls: TraceCall[], steps: StepTime[], o: { secrets?: Record<string, string>; browser?: BrowserPathDef['browser'] } = {}): MadePath {
+export function browserPathFromTrace(name: string, calls: TraceCall[], steps: StepTime[], o: { secrets?: Record<string, string>; browser?: BrowserPathDef['browser']; /** BDD steps 0..signInUntil sign in, once per user (e.g. a gateway login); the rest repeat. */ signInUntil?: number | null } = {}): MadePath {
     const skipped: string[] = [];
     const ok = calls.filter((c) => !c.failed);
     const first = ok.find((c) => c.cls === 'Frame' && c.method === 'goto');
@@ -115,12 +115,14 @@ export function browserPathFromTrace(name: string, calls: TraceCall[], steps: St
     const groups = new Map<number, RecordedAction[]>();
     const list: MadePath['steps'] = [];
     let passwordAsked = false;
+    let signInGuess: number | undefined;
     for (const c of ok) {
         if (c === first) continue;
         const r = actionOf(c);
         const k = stepOf(c.t);
         if (typeof r === 'string') { skipped.push(`${windows[k]?.name ?? 'Before the first step'}: ${r} is not replayed under load.`); continue; }
         for (const a of r) {
+            if (a.type === 'fill' && a.value && PASSWORDISH.test(a.selector ?? '') && k >= 0 && signInGuess === undefined) signInGuess = k;
             if (a.type === 'fill' && a.value) {
                 const secret = secretByValue.get(a.value);
                 if (secret) a.value = `{env:${secret}}`;
@@ -131,12 +133,15 @@ export function browserPathFromTrace(name: string, calls: TraceCall[], steps: St
     }
     if (passwordAsked) skipped.push('A password typed in the run is not written into the path: add a Studio secret LOAD_PASSWORD (Secrets) for the users to type.');
     const actions: RecordedAction[] = [];
+    const signIn: RecordedAction[] = [];
+    const until = o.signInUntil ?? null;
     for (const [k, g] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
         const label = windows[k]?.name ?? 'Before the first step';
-        actions.push({ type: 'step', description: label, thenActions: g });
+        (until !== null && k <= until ? signIn : actions).push({ type: 'step', description: label, thenActions: g });
         list.push({ index: k, text: `${label} (${g.length} browser action${g.length === 1 ? '' : 's'})` });
     }
+    if (until !== null && !actions.length) skipped.push('Every step is part of the sign-in: each user signs in and then only reloads the page it ends on. Choose an earlier last sign-in step.');
     steps.forEach((s, i) => { if (!groups.has(i)) list.push({ index: i, text: `${s.name} (no browser action: not timed under load)`, skipped: true }); });
     list.sort((a, b) => a.index - b.index);
-    return { path: { format: 'cs-studio-browser-path/1', name, startUrl, signIn: [], actions, browser: o.browser ?? 'chromium' }, skipped, steps: list };
+    return { path: { format: 'cs-studio-browser-path/1', name, startUrl, signIn, actions, browser: o.browser ?? 'chromium' }, skipped, steps: list, ...(signInGuess !== undefined ? { signInGuess } : {}) };
 }

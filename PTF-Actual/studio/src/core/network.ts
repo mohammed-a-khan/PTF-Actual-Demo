@@ -160,6 +160,13 @@ export interface Connection {
     pacError?: string;
     /** For messages: the proxy without credentials. */
     proxyLabel(url: string): string | null;
+    /**
+     * The proxy a browser (load-test browser users) is given for `url`. Undefined: the browser connects the way the
+     * framework's own test runs do - with the computer's proxy settings (system and PAC modes: Chromium follows the
+     * operating system's settings, PAC file and bypass list included) or directly (off). Manual and environment modes
+     * hand the proxy and its bypass list to the browser.
+     */
+    browserProxy(url: string): { server: string; bypass?: string; username?: string; password?: string } | undefined;
 }
 
 /** What some settings need besides themselves: the system proxy read from the computer, the PAC file's text, secrets. */
@@ -267,6 +274,18 @@ export function connection(n: NetworkSettings, env: NodeJS.ProcessEnv, password?
             return a;
         },
         proxyLabel(url) { return proxyFor(url)?.label ?? null; },
+        browserProxy(url) {
+            if (n.proxyMode !== 'manual' && n.proxyMode !== 'environment') return undefined;
+            const p = proxyFor(url);
+            if (!p || /^socks/i.test(p.href) && n.proxyUser) return p ? { server: labelOf(p.href) } : undefined;
+            const u = new URL(p.href);
+            const bypass = n.proxyMode === 'environment'
+                ? [...(env.NO_PROXY || env.no_proxy || '').split(',').map((x) => x.trim()).filter(Boolean), ...n.bypass]
+                : n.bypass;
+            const user = n.proxyUser || decodeURIComponent(u.username || '');
+            const pass = n.proxyUser ? (password ?? '') : decodeURIComponent(u.password || '');
+            return { server: `${u.protocol}//${u.host}`, ...(bypass.length ? { bypass: bypass.join(',') } : {}), ...(user ? { username: user, password: pass } : {}) };
+        },
     };
 }
 

@@ -319,7 +319,7 @@ async function emulateWan(context: BrowserContext, page: Page, wan: WanProfile, 
     }
 }
 
-export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: string; vitals?: boolean; /** Network emulation of these users (Chromium: in the browser). */ wan?: WanProfile; /** Secrets for {env:NAME} values. */ env?: Record<string, string> }): UserPath {
+export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: { server: string; bypass?: string; username?: string; password?: string }; vitals?: boolean; /** Network emulation of these users (Chromium: in the browser). */ wan?: WanProfile; /** Secrets for {env:NAME} values. */ env?: Record<string, string> }): UserPath {
     const env = o.env ?? {};
     const pw = loadPlaywright(o.projectRoot);
     const per = o.usersPerBrowser ?? 25;
@@ -337,7 +337,7 @@ export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; h
             if (o.wan && def.browser !== 'chromium') throw new Error(`Network emulation works with Chromium browser users only (this path uses ${def.browser}): remove it, or record the path with Chromium.`);
             const slot = browserFor();
             const browser = await slot.browser;
-            const context = await browser.newContext({ ignoreHTTPSErrors: false, ...(o.proxy ? { proxy: { server: o.proxy } } : {}) });
+            const context = await browser.newContext({ ignoreHTTPSErrors: false, ...(o.proxy ? { proxy: o.proxy } : {}) });
             context.setDefaultTimeout(o.timeout);
             if (o.vitals !== false) await context.addInitScript(VITALS_SCRIPT);
             /** The page's Web Vitals, reported as measurements of their own (CLS ×1000, as it has no unit). */

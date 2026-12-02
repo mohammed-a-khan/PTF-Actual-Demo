@@ -115,9 +115,9 @@ test('schema: catalogue queries per database, names as parameters, rows to objec
     for (const t of ['sqlserver', 'postgresql', 'mysql', 'oracle']) { assert.ok(objectsSql(t)); assert.ok(columnsSql(t, 's', 't')); }
     assert.equal(objectsSql('redis'), null);
     assert.deepEqual(columnsSql('postgresql', "a'b", 'c')![1], ["a'b", 'c'], 'names are parameters');
-    assert.equal(selectSql('sqlserver', 'sales', 'or]ders', 100), 'SELECT TOP 100 * FROM [sales].[or]]ders]');
-    assert.equal(selectSql('postgresql', 'sales', 'x"y'), 'SELECT * FROM "sales"."x""y" LIMIT 100');
-    assert.equal(selectSql('mysql', 'db', 'orders', 5), 'SELECT * FROM `orders` LIMIT 5');
+    assert.equal(selectSql('sqlserver', 'sales', 'or]ders', 100), 'SELECT TOP 100 * FROM sales.[or]]ders]');
+    assert.equal(selectSql('postgresql', 'sales', 'x"y'), 'SELECT * FROM sales."x""y" LIMIT 100');
+    assert.equal(selectSql('mysql', 'db', 'orders', 5), 'SELECT * FROM orders LIMIT 5');
     assert.deepEqual(toObjects([{ SCHEMA_NAME: 'S', OBJECT_NAME: 'T', KIND: 'TABLE', ROW_ESTIMATE: '12' }, { schema_name: 's', object_name: 'p', kind: 'procedure', row_estimate: null }]),
         [{ schema: 'S', name: 'T', kind: 'table', rows: 12 }, { schema: 's', name: 'p', kind: 'procedure' }]);
     assert.deepEqual(toColumns([{ column_name: 'id', data_type: 'int', nullable: 0, is_key: 1, column_default: null }, { column_name: 'n', data_type: 'text', nullable: true, is_key: false, column_default: "'x'" }]),

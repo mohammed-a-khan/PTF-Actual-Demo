@@ -37,7 +37,11 @@ export function columnsOf(result: { fields?: Array<Record<string, unknown>>; row
     const names = fields.length ? fields.map((f) => String(f.name ?? '')) : rows.length ? Object.keys(rows[0]) : [];
     return names.map((name, i) => {
         const f = fields[i] ?? {};
-        const t = f.dataType ?? f.type ?? f.dbType;
+        // node-oracledb 6 gives dbTypeName ("NUMBER") and a DbType object; an older framework said "unknown" for those.
+        const dbt = f.dbType as { columnTypeName?: unknown; name?: unknown } | number | string | undefined;
+        const objName = dbt && typeof dbt === 'object' ? String(dbt.columnTypeName ?? dbt.name ?? '').replace(/^DB_TYPE_/, '').replace(/_/g, ' ') : '';
+        const named = [f.dbTypeName, f.dataType, f.type, objName].find((x) => typeof x === 'string' && x && !/^unknown$/i.test(x));
+        const t = named ?? (typeof f.dataType === 'number' ? f.dataType : typeof f.type === 'number' ? f.type : typeof dbt === 'number' ? dbt : undefined);
         let type = typeof t === 'number' ? PG_TYPES[t] ?? `type ${t}` : typeof t === 'string' ? t.toLowerCase() : '';
         if (!type || type === 'string') {
             const v = rows.find((r) => r[name] !== null && r[name] !== undefined)?.[name];

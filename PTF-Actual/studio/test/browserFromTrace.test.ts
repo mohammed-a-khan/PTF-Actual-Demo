@@ -56,3 +56,20 @@ test('a traced BDD scenario: browser actions grouped by its steps, failed attemp
     assert.throws(() => browserPathFromTrace('x', calls.filter((c) => c.method !== 'goto'), steps), /opened no page/);
     assert.throws(() => traceCalls(zipOf('other.txt', Buffer.from('x'))), /Not a Playwright trace/);
 });
+
+test('a traced BDD scenario that signs in (a gateway login): the password step is offered as the sign-in, and chosen it runs once per user', () => {
+    const calls = traceCalls(zipOf('trace.trace', Buffer.from(TRACE)));
+    const steps = reportSteps({ steps: [
+        { name: 'Given I sign in as a buyer', duration: 700, actions: [{ timestamp: new Date(WALL + 95).toISOString() }] },
+        { name: 'When I open my orders', duration: 300, actions: [{ timestamp: new Date(WALL + 1190).toISOString() }] },
+    ] });
+    const plain = browserPathFromTrace('Buyer orders', calls, steps, { secrets: { BUYER_USER: 'buyer1' } });
+    assert.equal(plain.signInGuess, 0, 'the step that types a password');
+    assert.deepEqual(plain.path.signIn, []);
+    const once = browserPathFromTrace('Buyer orders', calls, steps, { secrets: { BUYER_USER: 'buyer1' }, signInUntil: 0 });
+    const p = validBrowserPath(once.path);
+    assert.deepEqual(p.signIn.map((a) => a.description), ['Given I sign in as a buyer']);
+    assert.deepEqual(p.actions.map((a) => a.description), ['When I open my orders']);
+    const all = browserPathFromTrace('Buyer orders', calls, steps, { signInUntil: 1 });
+    assert.ok(all.skipped.some((x) => /Every step is part of the sign-in/.test(x)));
+});

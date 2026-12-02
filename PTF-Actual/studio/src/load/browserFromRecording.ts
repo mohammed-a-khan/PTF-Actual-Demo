@@ -14,6 +14,8 @@ export interface MadePath {
     path: BrowserPathDef; skipped: string[];
     /** Each recorded step (its index in the recording, for the sign-in choice), in words; skipped: not replayed. */
     steps: Array<{ index: number; text: string; skipped?: boolean }>;
+    /** The step that looks like the end of a sign-in (it types a password): offered as the sign-in choice. */
+    signInGuess?: number;
 }
 
 /** The selector of a recorded element, frames included (Playwright's own way of entering a frame in a selector). */

@@ -98,7 +98,7 @@ function ResultGrid({ r }: { r: DbResult }) {
     return (
         <div className="db-grid" style={{ minWidth: total }}>
             <div className="db-row db-head"><span className="db-cell db-rn">#</span>{r.columns.map((c, i) => <span key={i} className="db-cell" style={{ width: widths[i] }} title={`${c.name} (${c.type})`}><b>{c.name}</b><small>{c.type}</small></span>)}</div>
-            <VirtualRows items={r.rows.map((row, i) => ({ row, i }))} rowHeight={26} threshold={200} height="100%" keyOf={(x) => String(x.i)}
+            <VirtualRows items={r.rows.map((row, i) => ({ row, i }))} rowHeight={26} threshold={200} height="100%" scrollX={false} keyOf={(x) => String(x.i)}
                 render={({ row, i }) => (
                     <div className="db-row">
                         <span className="db-cell db-rn">{i + 1}</span>

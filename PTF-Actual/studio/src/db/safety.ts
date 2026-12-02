@@ -105,3 +105,52 @@ export function splitGo(sql: string): string[] {
     if (cur.join('\n').trim()) out.push(cur.join('\n'));
     return out.length ? out : [sql];
 }
+
+/**
+ * Oracle statements as the driver needs them: node-oracledb runs one statement at a time and refuses a trailing ";"
+ * (ORA-00933 / ORA-00911), which SQL Developer and SQL*Plus remove for you. A PL/SQL block (BEGIN / DECLARE /
+ * CREATE … PROCEDURE, FUNCTION, PACKAGE, TRIGGER, TYPE) keeps its semicolons; a line holding only "/" ends it.
+ * Other text is split at ";" outside strings and comments, so a few statements run in turn.
+ */
+export function splitOracle(sql: string): string[] {
+    const blocks = sql.split(/^\s*\/\s*$/m).map((b) => b.trim()).filter(Boolean);
+    const out: string[] = [];
+    const plsql = /^(begin|declare|create\s+(or\s+replace\s+)?(editionable\s+|noneditionable\s+)?(procedure|function|package|trigger|type)\b)/i;
+    for (const b of blocks) {
+        if (plsql.test(stripSql(b).trim())) { out.push(b); continue; }
+        let cur = '';
+        let i = 0;
+        while (i < b.length) {
+            const ch = b[i];
+            const two = b.slice(i, i + 2);
+            if (ch === "'" || ch === '"') {
+                const end = b.indexOf(ch, i + 1);
+                const stop = end < 0 ? b.length : end + 1;
+                cur += b.slice(i, stop); i = stop; continue;
+            }
+            if (two === '--') { const end = b.indexOf('\n', i); const stop = end < 0 ? b.length : end; cur += b.slice(i, stop); i = stop; continue; }
+            if (two === '/*') { const end = b.indexOf('*/', i + 2); const stop = end < 0 ? b.length : end + 2; cur += b.slice(i, stop); i = stop; continue; }
+            if (ch === ';') { if (stripSql(cur).trim()) out.push(cur.trim()); cur = ''; i++; continue; }
+            cur += ch; i++;
+        }
+        if (stripSql(cur).trim()) out.push(cur.trim());
+    }
+    return out.length ? out : [sql.trim()];
+}
+
+const KEYWORDS = ['select', 'insert', 'update', 'delete', 'merge', 'with', 'create', 'alter', 'drop', 'truncate', 'exec', 'execute', 'call', 'begin', 'declare', 'grant', 'show', 'describe', 'explain'];
+
+function distance(a: string, b: string): number {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+}
+
+/** "The statement starts with "sdelect": did you mean SELECT?" when the first word is a near miss of a SQL keyword. */
+export function keywordHint(sql: string): string | null {
+    const first = (/^\s*([A-Za-z]+)/.exec(stripSql(sql)) ?? [])[1];
+    if (!first || KEYWORDS.includes(first.toLowerCase())) return null;
+    const best = KEYWORDS.map((k) => ({ k, d: distance(first.toLowerCase(), k) })).sort((x, y) => x.d - y.d)[0];
+    return best && best.d <= 2 && first.length >= 3 ? `The statement starts with "${first}": did you mean ${best.k.toUpperCase()}?` : null;
+}

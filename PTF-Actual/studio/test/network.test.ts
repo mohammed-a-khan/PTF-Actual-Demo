@@ -159,3 +159,18 @@ test('Git network settings: exact commands, applied to the global config only', 
         for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     }
 });
+
+test('load-test browsers connect like the framework\'s test runs: system / PAC / off follow the computer\'s settings; manual and environment hand the proxy and its bypass list to the browser', () => {
+    const sys = { proxy: 'http://corp-proxy:8080', httpsProxy: 'http://corp-proxy:8080', bypass: ['*.internal.corp', '<local>'], source: 'Windows Internet settings' };
+    assert.equal(connection(net0({ proxyMode: 'system' }), {}, undefined, { system: sys as never }).browserProxy('https://app.internal.corp/'), undefined, 'system: Chromium follows Windows (PAC, bypass list) itself');
+    assert.equal(connection(net0({ proxyMode: 'system' }), {}, undefined, { system: sys as never }).browserProxy('https://partner.example.com/'), undefined);
+    assert.equal(connection(net0(), {}).browserProxy('https://x.test/'), undefined, 'off');
+    assert.equal(connection(net0({ proxyMode: 'pac', pacUrl: 'http://wpad/proxy.pac' } as never), {}, undefined, { pacScript: 'function FindProxyForURL(){return "PROXY p:1"}' }).browserProxy('https://x.test/'), undefined, 'pac: the browser reads the PAC file itself');
+    assert.deepEqual(connection(net0({ proxyMode: 'manual', proxyUrl: 'http://proxy.corp:3128', bypass: ['localhost', '.internal.corp'] }), {}).browserProxy('https://partner.example.com/'),
+        { server: 'http://proxy.corp:3128', bypass: 'localhost,.internal.corp' });
+    assert.equal(connection(net0({ proxyMode: 'manual', proxyUrl: 'http://proxy.corp:3128', bypass: ['.internal.corp'] }), {}).browserProxy('https://app.internal.corp/'), undefined, 'a bypassed host: direct');
+    assert.deepEqual(connection(net0({ proxyMode: 'manual', proxyUrl: 'http://proxy.corp:3128', proxyUser: 'me', bypass: [] }), {}, 'pw').browserProxy('https://x.test/'),
+        { server: 'http://proxy.corp:3128', username: 'me', password: 'pw' });
+    assert.deepEqual(connection(net0({ proxyMode: 'environment', bypass: [] }), { HTTPS_PROXY: 'http://u:s@env-proxy:1', NO_PROXY: 'internal.corp' }).browserProxy('https://x.test/'),
+        { server: 'http://env-proxy:1', bypass: 'internal.corp', username: 'u', password: 's' });
+});
