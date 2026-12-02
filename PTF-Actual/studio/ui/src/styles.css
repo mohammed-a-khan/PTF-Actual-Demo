@@ -874,3 +874,27 @@ body.menu-resizing .ant-layout-sider, body.menu-resizing .ant-layout-sider-child
 .uic-diff pre { margin: 0; font-size: 12px; white-space: pre-wrap; padding: 2px 6px; border-radius: 4px; }
 .uic-del { background: var(--del-bg, #ffebe9); color: var(--del-fg, #82071e); } .uic-add { background: var(--add-bg, #dafbe1); color: var(--add-fg, #116329); }
 @media (max-width: 800px) { .uic-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- Library clean-up (Tests → Library clean-up) ---- */
+.lib { display: flex; flex-direction: column; gap: 10px; }
+.lib-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lib-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.lib-tile { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; background: var(--surface, #fff); }
+.lib-tile span, .lib-tile small { font-size: 12px; color: var(--muted, #6b6d7a); } .lib-tile b { font-size: 22px; }
+.lib-item { border: 1px solid var(--panel-border, #e4e5ea); border-radius: 10px; padding: 10px 12px; background: var(--surface, #fff); display: flex; flex-direction: column; gap: 4px; }
+.lib-picked { border-color: #93186C; box-shadow: 0 0 0 1px rgba(147,24,108,.25); }
+:root[data-theme="dark"] .lib-picked { border-color: #e07bbe; }
+.lib-item-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.lib-nofix { display: inline-block; width: 16px; }
+.lib-title { word-break: break-word; }
+.lib-fix { font-size: 12px; margin-left: auto; }
+.lib-detail { font-size: 13px; }
+.lib-where { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
+.lib-where code { font-size: 12px; }
+.lib-usage { font-size: 12px; margin-left: 12px; }
+.lib-diff { display: flex; flex-direction: column; gap: 12px; max-height: 62vh; overflow: auto; }
+.lib-hunk { margin: 4px 0 0; font-size: 12px; white-space: pre-wrap; background: var(--row-hover, rgba(0,0,0,.03)); border-radius: 6px; padding: 6px 8px; }
+.lib-at { color: var(--muted, #8c8c8c); }
+.lib-add { background: var(--add-bg, #dafbe1); color: var(--add-fg, #116329); display: block; }
+.lib-del { background: var(--del-bg, #ffebe9); color: var(--del-fg, #82071e); display: block; }
+@media (max-width: 800px) { .lib-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

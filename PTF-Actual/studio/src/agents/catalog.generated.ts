@@ -3010,6 +3010,33 @@ export const CALLS: CatalogCall[] = [
   "result": "{ mode: string; files: string[]; branch?: string; pr?: { id: number; url: string } }"
  },
  {
+  "name": "library",
+  "area": "library",
+  "method": "GET",
+  "path": "/api/library",
+  "args": "project: string",
+  "query": "{ project }",
+  "result": "LibraryView"
+ },
+ {
+  "name": "libraryPreview",
+  "area": "library",
+  "method": "POST",
+  "path": "/api/library/preview",
+  "args": "project: string, ids: string[]",
+  "body": "{ project, ids }",
+  "result": "{ files: Array<{ path: string; deleted: boolean; hunks: Array<{ start: number; lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }> }> }>; problems: string[]; features: string[] }"
+ },
+ {
+  "name": "libraryApply",
+  "area": "library",
+  "method": "POST",
+  "path": "/api/library/apply",
+  "args": "o: { project: string; ids: string[]; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }",
+  "body": "o",
+  "result": "{ mode: string; files: string[]; features: string[]; branch?: string; pr?: { id: number; url: string } }"
+ },
+ {
   "name": "teamTrends",
   "area": "ado",
   "method": "GET",
@@ -4532,5 +4559,8 @@ export const TYPES: Record<string, string> = {
  "UiPageDef": "export interface UiPageDef { className: string; id: string; file: string; url?: string; elements: UiElementDef[]; notFound?: boolean; frames?: boolean }",
  "UiScreenChangeDef": "export interface UiScreenChangeDef { pattern: string; url?: string; change: 'added' | 'removed' | 'changed'; fields: Array<{ form: string; field: string; change: 'added' | 'removed' | 'changed'; before?: string; after?: string }>;\n    buttonsAdded: string[]; buttonsRemoved: string[]; headingsBefore?: string[]; headingsAfter?: string[]; titleBefore?: string; titleAfter?: string }",
  "UiCheckDef": "export interface UiCheckDef { id: string; project: string; env: string; url: string; at: string; ms: number; trigger: { kind: 'manual' | 'rule'; by: string; ref?: string };\n    screens: { checked: number; changes: UiScreenChangeDef[]; firstMap: boolean }; pages: UiPageDef[];\n    totals: { pages: number; elements: number; ok: number; changed: number; several: number; missing: number; proposals: number }; errors: Array<{ url: string; error: string }>; notes: string[] }",
- "UiChangesView": "export interface UiChangesView { checks: Array<{ id: string; env: string; at: string; trigger: UiCheckDef['trigger']; totals: UiCheckDef['totals']; screenChanges: number }>; check: UiCheckDef | null;\n    running: { project: string; env: string; at: string; step: string } | null; branch: string | null; pageObjects: number }"
+ "UiChangesView": "export interface UiChangesView { checks: Array<{ id: string; env: string; at: string; trigger: UiCheckDef['trigger']; totals: UiCheckDef['totals']; screenChanges: number }>; check: UiCheckDef | null;\n    running: { project: string; env: string; at: string; step: string } | null; branch: string | null; pageObjects: number }",
+ "LibraryKind": "export type LibraryKind = 'unused-step' | 'same-wording' | 'same-as-framework' | 'alike-steps' | 'unused-page' | 'unused-element' | 'same-locator' | 'same-page-id' | 'shared-locator';",
+ "LibraryFinding": "export interface LibraryFinding { id: string; kind: LibraryKind; title: string; detail: string; where: Array<{ file: string; line?: number; label: string }>; usages?: Array<{ path: string; line: number; text: string }>; fix?: { kind: 'remove-step' | 'merge-step' | 'remove-element' | 'merge-element' | 'remove-page' } }",
+ "LibraryView": "export interface LibraryView { project: string; ms: number; branch: string | null; findings: LibraryFinding[];\n    totals: { steps: number; pages: number; elements: number; unusedSteps: number; duplicateSteps: number; unusedPages: number; unusedElements: number; duplicateElements: number; fixable: number } }"
 };

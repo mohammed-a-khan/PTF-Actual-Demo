@@ -194,6 +194,8 @@ import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorRes
 import { crawlApp, MapScreen, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
 import { Baseline, mapDiff, probePageObjects, totalsOf, UiCheck } from '../explore/uiChanges';
 import { parsePageObjects, type ExistingPage } from '../framework/code';
+import { analyseLibrary, FIX_TEXT, planFixes } from '../framework/library';
+import { lineDiff } from '../quality/visual';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
 export interface ServerOptions {
@@ -6547,6 +6549,34 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!ideas.length) throw new BadRequest('Choose at least one test idea.');
         return { text: planText(str(b.app ?? 'the application', 'app', { max: 300 }), ideas) };
     });
+    /**
+     * A commit made from HEAD with these files changed (null: deleted) — through a temporary index, so the working
+     * copy and the branch checked out are not touched — pushed as a new branch. Returns the commit.
+     */
+    const pushFilesAsBranch = async (files: Map<string, string | null>, message: string, branch: string): Promise<string> => {
+        if (!/^[\w./-]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) throw new BadRequest('Branch: letters, digits and . _ / - only.');
+        const head = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.repoRoot })).stdout.trim();
+        const idx = path.join(os.tmpdir(), `cs-branch-index-${randomBytes(6).toString('hex')}`);
+        const env = { GIT_INDEX_FILE: idx };
+        let commit = '';
+        try {
+            await runGit(['read-tree', head], { cwd: opts.repoRoot, env });
+            for (const [file, text] of files) {
+                if (text === null) { await runGit(['update-index', '--force-remove', '--', file], { cwd: opts.repoRoot, env }); continue; }
+                const blob = (await runGit(['hash-object', '-w', '--stdin'], { cwd: opts.repoRoot, input: text })).stdout.trim();
+                const mode = (await runGit(['ls-tree', head, '--', file], { cwd: opts.repoRoot })).stdout.split(/\s+/)[0] || '100644';
+                await runGit(['update-index', '--add', '--cacheinfo', `${mode},${blob},${file}`], { cwd: opts.repoRoot, env });
+            }
+            const tree = (await runGit(['write-tree'], { cwd: opts.repoRoot, env })).stdout.trim();
+            commit = (await runGit(['commit-tree', tree, '-p', head, '-m', message], { cwd: opts.repoRoot })).stdout.trim();
+        } finally { fs.rmSync(idx, { force: true }); }
+        const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+        const name = remote.includes('origin') ? 'origin' : remote[0];
+        if (!name) throw new BadRequest('This repository has no remote to push to.');
+        const push = await runGit(['push', name, `${commit}:refs/heads/${branch}`], { cwd: opts.repoRoot, allowFailure: true });
+        if (push.code !== 0) throw new BadRequest(`Could not push ${branch}: ${push.stderr.trim().split('\n').pop()}`);
+        return commit;
+    };
     // ---- UI changes after a deployment (explore/uiChanges.ts): the screens compared with the last map of the
     // environment, every page-object locator looked for on them, and a new locator proposed for each one lost.
     const uiChangesDir = (project: string) => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'ui-changes', project);
@@ -6684,30 +6714,12 @@ export function createServer(opts: ServerOptions): StudioServer {
         confirmed(b, 'pushing a branch and opening a pull request');
         const branch = str(b.branch, 'branch', { max: 200 });
         if (!/^[\w./-]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) throw new BadRequest('Branch: letters, digits and . _ / - only.');
-        const head = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.repoRoot })).stdout.trim();
         const show = async (f: string) => { const r = await runGit(['show', `HEAD:${f}`], { cwd: opts.repoRoot, allowFailure: true }); return r.code === 0 ? r.stdout : null; };
         const texts = new Map<string, string | null>();
         for (const pk of picks) { const f = check.pages.find((x) => x.className === pk.className)?.file; if (f && !texts.has(f)) texts.set(f, await show(f)); }
         const edits = uiEdits(check, picks, (f) => texts.get(f) ?? null);
-        const idx = path.join(os.tmpdir(), `cs-ui-index-${randomBytes(6).toString('hex')}`);
-        const env = { GIT_INDEX_FILE: idx };
-        let commit = '';
-        try {
-            await runGit(['read-tree', head], { cwd: opts.repoRoot, env });
-            for (const [file, e] of edits) {
-                const blob = (await runGit(['hash-object', '-w', '--stdin'], { cwd: opts.repoRoot, input: e.after })).stdout.trim();
-                const mode = (await runGit(['ls-tree', head, '--', file], { cwd: opts.repoRoot })).stdout.split(/\s+/)[0] || '100644';
-                await runGit(['update-index', '--add', '--cacheinfo', `${mode},${blob},${file}`], { cwd: opts.repoRoot, env });
-            }
-            const tree = (await runGit(['write-tree'], { cwd: opts.repoRoot, env })).stdout.trim();
-            const msg = `Update page-object locators after UI changes on ${check.env}\n\n${[...edits.values()].flatMap((e) => e.changes.map((c) => `- ${c.className}.${c.prop}: ${c.after.trim()}`)).join('\n')}`;
-            commit = (await runGit(['commit-tree', tree, '-p', head, '-m', msg], { cwd: opts.repoRoot })).stdout.trim();
-        } finally { fs.rmSync(idx, { force: true }); }
-        const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
-        const name = remote.includes('origin') ? 'origin' : remote[0];
-        if (!name) throw new BadRequest('This repository has no remote to push to.');
-        const push = await runGit(['push', name, `${commit}:refs/heads/${branch}`], { cwd: opts.repoRoot, allowFailure: true });
-        if (push.code !== 0) throw new BadRequest(`Could not push ${branch}: ${push.stderr.trim().split('\n').pop()}`);
+        const msg = `Update page-object locators after UI changes on ${check.env}\n\n${[...edits.values()].flatMap((e) => e.changes.map((c) => `- ${c.className}.${c.prop}: ${c.after.trim()}`)).join('\n')}`;
+        const commit = await pushFilesAsBranch(new Map([...edits.entries()].map(([f, e]) => [f, e.after])), msg, branch);
         const { pr } = await prsFor(b as Record<string, string>);
         const rows = [...edits.entries()].flatMap(([file, e]) => e.changes.map((c) => {
             const el = check.pages.find((x) => x.className === c.className)?.elements.find((x) => x.prop === c.prop);
@@ -6719,6 +6731,103 @@ export function createServer(opts: ServerOptions): StudioServer {
             const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || `Page-object locators after UI changes on ${check.env}`, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
             log('ui.pr', `Opened pull request ${r.id} with ${picks.length} locator update(s) from the UI check ${check.id}`, { id: r.id, branch });
             return { mode: 'pull-request', files: [...edits.keys()], branch, commit, pr: r };
+        } catch (e) { throw new BadRequest(`The branch ${branch} was pushed, but the pull request could not be opened: ${(e as Error).message}`); }
+    });
+    // ---- The step and page-object library cleaned up (framework/library.ts): unused and duplicate steps and page
+    // objects, with fixes shown as changes, put in the working copy or opened as a pull request.
+    const libraryInput = (project: string) => {
+        const probe = `test/${project}/features/x.feature`;
+        const all = stepDefs(probe);
+        const defs = all.filter((d) => !d.builtIn && !d.notLoaded);
+        const builtIns = all.filter((d) => d.builtIn);
+        const files = new Set<string>();
+        const walk = (dir: string, depth: number) => {
+            if (depth > 8 || files.size > 600) return;
+            let entries: fs.Dirent[] = [];
+            try { entries = fs.readdirSync(path.join(opts.repoRoot, dir), { withFileTypes: true }); } catch { return; }
+            for (const e of entries) {
+                const rel = `${dir}/${e.name}`;
+                if (e.isDirectory() && !['node_modules', 'dist', 'reports'].includes(e.name)) walk(rel, depth + 1);
+                else if (e.isFile() && /\.ts$/.test(e.name) && !e.name.endsWith('.d.ts')) files.add(rel);
+            }
+        };
+        walk(`test/${project}`, 0);
+        walk('test/common', 0);
+        for (const d of defs) files.add(d.file);
+        const code = [...files].map((f) => { try { const r = ws.read(f); return r.binary ? null : { path: f, text: r.content }; } catch { return null; } }).filter((x): x is { path: string; text: string } => !!x);
+        return { defsFor: (f: string) => stepDefs(f), defs, builtIns, features: allFeatures(), code };
+    };
+    const libraryOf = (project: string) => analyseLibrary(require('typescript') as typeof import('typescript'), libraryInput(project));
+    app.get('/api/library', async (req) => {
+        const project = apiProject((req.query as Record<string, unknown>).project);
+        const t0 = Date.now();
+        const lib = libraryOf(project);
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
+        return { project, ...lib, ms: Date.now() - t0, branch: branch && branch !== 'HEAD' ? branch : null };
+    });
+    /** The fixes of the chosen findings, planned on the given texts. */
+    const libraryPlan = (project: string, ids: string[], read: (f: string) => string | null) => {
+        const input = libraryInput(project);
+        const ts = require('typescript') as typeof import('typescript');
+        const lib = analyseLibrary(ts, input);
+        const chosen = ids.map((id) => lib.findings.find((f) => f.id === id));
+        const missing = ids.filter((_id, i) => !chosen[i]?.fix);
+        if (missing.length) throw new BadRequest(`Changed since the list was shown (look again): ${missing.slice(0, 5).join(', ')}.`);
+        const features = input.features.map((f) => ({ ...f, text: read(f.path) ?? f.text }));
+        return { findings: chosen as Array<(typeof lib.findings)[number]>, ...planFixes(ts, chosen.map((f) => f!.fix!), read, features, input.defsFor, input.code) };
+    };
+    const libraryIds = (b: Record<string, unknown>) => {
+        const ids = (Array.isArray(b.ids) ? b.ids : []).slice(0, 300).map((x) => str(x, 'id', { max: 1000 }));
+        if (!ids.length) throw new BadRequest('Choose at least one finding to fix.');
+        return ids;
+    };
+    const readWorking = (f: string) => { try { const r = ws.read(f); return r.binary ? null : r.content; } catch { return null; } };
+    const hunks = (before: string, after: string | null) => {
+        if (after === null) return [{ start: 1, lines: [{ kind: 'del' as const, text: `(the file is deleted: ${before.split('\n').length} lines)` }] }];
+        const d = lineDiff(before.split('\n'), after.split('\n'));
+        const out: Array<{ start: number; lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }> }> = [];
+        let line = 1, cur: (typeof out)[number] | null = null, lastChange = -99;
+        d.forEach((x, i) => {
+            const near = d.slice(Math.max(0, i - 2), i + 3).some((y) => y.kind !== 'same');
+            if (near) { if (!cur || i - lastChange > 5) { cur = { start: line, lines: [] }; out.push(cur); } cur.lines.push(x); if (x.kind !== 'same') lastChange = i; }
+            if (x.kind !== 'add') line++;
+        });
+        return out;
+    };
+    app.post('/api/library/preview', async (req) => {
+        const b = body(req);
+        const plan = libraryPlan(apiProject(b.project), libraryIds(b), readWorking);
+        return { files: plan.edits.map((e) => ({ path: e.path, deleted: e.after === null, hunks: hunks(e.before, e.after) })), problems: plan.problems, features: plan.features };
+    });
+    app.post('/api/library/apply', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const ids = libraryIds(b);
+        if (b.mode !== 'pull-request') {
+            const hashes = new Map<string, string>();
+            const plan = libraryPlan(project, ids, (f) => { try { const r = ws.read(f); if (r.binary) return null; hashes.set(f, r.hash); return r.content; } catch { return null; } });
+            if (plan.problems.length) throw new BadRequest(`Not changed: ${plan.problems.join(' ')}`);
+            for (const e of plan.edits) { if (e.after === null) await ws.remove(e.path); else ws.write(e.path, e.after, hashes.get(e.path) ?? null); }
+            log('library.apply', `Library clean-up: ${ids.length} fix(es) in ${plan.edits.length} file(s)`, { project, files: plan.edits.map((e) => e.path).join(', ').slice(0, 500) });
+            return { mode: 'working-copy', files: plan.edits.map((e) => e.path), features: plan.features };
+        }
+        confirmed(b, 'pushing a branch and opening a pull request');
+        const branch = str(b.branch, 'branch', { max: 200 });
+        // Planned on the last commit: the files the fixes touch (found on the working copy) are read from HEAD.
+        const touched = libraryPlan(project, ids, readWorking).edits.map((e) => e.path);
+        const head = new Map<string, string | null>();
+        for (const f of touched) { const r = await runGit(['show', `HEAD:${f}`], { cwd: opts.repoRoot, allowFailure: true }); head.set(f, r.code === 0 ? r.stdout : null); }
+        const plan = libraryPlan(project, ids, (f) => (head.has(f) ? head.get(f)! : readWorking(f)));
+        if (plan.problems.length) throw new BadRequest(`Not changed: ${plan.problems.join(' ')} (the pull request is made from the last commit: commit your changes first.)`);
+        const lines = plan.findings.map((f) => `- ${f.title} — ${FIX_TEXT[f.fix!.kind].toLowerCase()}`);
+        const commit = await pushFilesAsBranch(new Map(plan.edits.map((e) => [e.path, e.after])), `Clean up the step and page-object library (${project})\n\n${lines.join('\n')}`, branch);
+        const { pr } = await prsFor(b as Record<string, string>);
+        const description = [`Library clean-up of **${project}**: ${ids.length} change(s) in ${plan.edits.length} file(s), found and made by CS Test Studio.`, '', ...lines, '',
+            ...(plan.features.length ? ['Feature files reworded (each step keeps its values):', ...plan.features.map((f) => `- ${f}`), ''] : []), 'Run the features of this project before completing.'].join('\n');
+        try {
+            const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || `Step and page-object library clean-up (${project})`, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
+            log('library.pr', `Opened pull request ${r.id}: library clean-up of ${project} (${ids.length} fix(es))`, { id: r.id, branch });
+            return { mode: 'pull-request', files: plan.edits.map((e) => e.path), features: plan.features, branch, commit, pr: r };
         } catch (e) { throw new BadRequest(`The branch ${branch} was pushed, but the pull request could not be opened: ${(e as Error).message}`); }
     });
     // ---- Production monitors: page checks and scenario runs on a schedule against live environments, uptime and

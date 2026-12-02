@@ -1266,6 +1266,10 @@ export const api = {
     uiPreview: (project: string, id: string, picks: Array<{ className: string; prop: string }>) => request<{ files: Array<{ file: string; changes: Array<{ className: string; prop: string; line: number; before: string; after: string }> }> }>('POST', '/api/ui-changes/preview', { project, id, picks }),
     uiApply: (o: { project: string; id: string; picks: Array<{ className: string; prop: string }>; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }) =>
         request<{ mode: string; files: string[]; branch?: string; pr?: { id: number; url: string } }>('POST', '/api/ui-changes/apply', o),
+    library: (project: string) => request<LibraryView>('GET', '/api/library' + q({ project })),
+    libraryPreview: (project: string, ids: string[]) => request<{ files: Array<{ path: string; deleted: boolean; hunks: Array<{ start: number; lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }> }> }>; problems: string[]; features: string[] }>('POST', '/api/library/preview', { project, ids }),
+    libraryApply: (o: { project: string; ids: string[]; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }) =>
+        request<{ mode: string; files: string[]; features: string[]; branch?: string; pr?: { id: number; url: string } }>('POST', '/api/library/apply', o),
     teamTrends: (o: { days: number; pipeline?: string; branch?: string; workflow?: 'Build' | 'Release'; project?: string; adoProject?: string }) => request<TeamTrends>('GET', '/api/ado/analytics/tests' + q(o)),
     bisectSuggest: (scenario: string) => request<{ bad: string; good?: string; goodRun?: { id: string; at: string }; warning?: string; commits: Array<{ commit: string; subject: string; author: string; date: string }> }>('GET', '/api/bisect/suggest' + q({ scenario })),
     bisectRange: (good: string, bad?: string) => request<{ good: string; bad: string; commits: number; estimate: number }>('GET', '/api/bisect/range' + q({ good, bad })),
@@ -1541,3 +1545,8 @@ export interface UiCheckDef { id: string; project: string; env: string; url: str
     totals: { pages: number; elements: number; ok: number; changed: number; several: number; missing: number; proposals: number }; errors: Array<{ url: string; error: string }>; notes: string[] }
 export interface UiChangesView { checks: Array<{ id: string; env: string; at: string; trigger: UiCheckDef['trigger']; totals: UiCheckDef['totals']; screenChanges: number }>; check: UiCheckDef | null;
     running: { project: string; env: string; at: string; step: string } | null; branch: string | null; pageObjects: number }
+
+export type LibraryKind = 'unused-step' | 'same-wording' | 'same-as-framework' | 'alike-steps' | 'unused-page' | 'unused-element' | 'same-locator' | 'same-page-id' | 'shared-locator';
+export interface LibraryFinding { id: string; kind: LibraryKind; title: string; detail: string; where: Array<{ file: string; line?: number; label: string }>; usages?: Array<{ path: string; line: number; text: string }>; fix?: { kind: 'remove-step' | 'merge-step' | 'remove-element' | 'merge-element' | 'remove-page' } }
+export interface LibraryView { project: string; ms: number; branch: string | null; findings: LibraryFinding[];
+    totals: { steps: number; pages: number; elements: number; unusedSteps: number; duplicateSteps: number; unusedPages: number; unusedElements: number; duplicateElements: number; fixable: number } }

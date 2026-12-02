@@ -4,7 +4,7 @@ import { Alert, App, Badge, Button, Divider, Drawer, Dropdown, Form, Input, Layo
 import {
     ArrowLeftOutlined, HomeOutlined, LeftOutlined, RightOutlined,
     ApiOutlined, ArrowDownOutlined, DashboardOutlined, DatabaseOutlined, FilePdfOutlined, FieldTimeOutlined, LineChartOutlined, PlayCircleOutlined, RiseOutlined, SwapOutlined, ArrowUpOutlined, BranchesOutlined, CloudSyncOutlined, DownOutlined, EnvironmentOutlined,
-    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, TableOutlined, NodeIndexOutlined, HeartOutlined, AuditOutlined, ThunderboltOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, DiffOutlined, SettingOutlined, SunOutlined,
+    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, TableOutlined, NodeIndexOutlined, HeartOutlined, AuditOutlined, ThunderboltOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, DiffOutlined, ClearOutlined, SettingOutlined, SunOutlined,
     InboxOutlined,
 } from '@ant-design/icons';
 import { api, GateResult, hasToken, LogEntry, setProtectedRunConfirm } from './api';
@@ -57,12 +57,13 @@ import { Coverage } from './pages/Coverage';
 import { ReleaseDashboard } from './pages/ReleaseDashboard';
 import { Rules } from './pages/Rules';
 import { UiChanges } from './pages/UiChanges';
+import { Library } from './pages/Library';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
 import { Home } from './pages/Home';
 import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
-type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'rules' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'uichanges' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'rules' | 'runs' | 'quality' | 'healing' | 'library' | 'visual' | 'security' | 'appmap' | 'uichanges' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     home: { title: 'My day', about: '' },
@@ -74,6 +75,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     contracts: { title: 'API contracts', about: 'What your tests send to an API and get back, as a Pact contract the API\'s team verifies; and OpenAPI changes that break consumers.' },
     appcoverage: { title: 'App coverage', about: 'Which code of the application each test runs (its Node.js inspector), the lines no test runs, and the tests to run for a change.' },
     monitors: { title: 'Monitors', about: 'A page or read-only scenarios checked on a schedule against a live environment: uptime, response times, incidents and alerts.' },
+    library: { title: 'Library clean-up', about: 'Steps and page objects never used or there twice, and the changes that remove or merge them: each shown before it is made.' },
     uichanges: { title: 'UI changes', about: 'After a deployment: what changed on the screens, which page-object locators no longer find their element, and new ones to apply.' },
     appmap: { title: 'App map', about: 'The application\'s screens and forms, which ones the tests open, and test ideas for the rest: pick them and let a mission write and run the tests.' },
     security: { title: 'Security', about: 'Passive security checks of the traffic your tests make (UI and API runs) or of a site, and ZAP when the team has one: what an attacker could use and how to fix it.' },
@@ -111,7 +113,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'rules', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'uichanges', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'rules', 'runs', 'quality', 'healing', 'library', 'visual', 'security', 'appmap', 'uichanges', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -575,6 +577,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'runs', icon: <ExperimentOutlined />, label: 'Run tests' },
                             { key: 'quality', icon: <SafetyCertificateOutlined />, label: 'Quality' },
                             { key: 'healing', icon: <MedicineBoxOutlined />, label: 'Healed locators' },
+                            { key: 'library', icon: <ClearOutlined />, label: 'Library clean-up' },
                             { key: 'visual', icon: <EyeOutlined />, label: 'Visual review' },
                             { key: 'security', icon: <SecurityScanOutlined />, label: 'Security' },
                             { key: 'appmap', icon: <NodeIndexOutlined />, label: 'App map' },
@@ -658,6 +661,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'security' && <Security />}
                     {page === 'appmap' && <AppMap />}
                     {page === 'uichanges' && <UiChanges />}
+                    {page === 'library' && <Library />}
                     {page === 'monitors' && <Monitors />}
                     {page === 'appcoverage' && <AppCoverage />}
                     {page === 'contracts' && <Contracts />}
