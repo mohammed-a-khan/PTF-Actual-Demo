@@ -558,11 +558,15 @@ export class CSDatabase {
   }
 
   private static async loadDatabaseConfig(alias: string): Promise<DatabaseConfig> {
+    const cm = CSConfigurationManager.getInstance();
+    const { sqlServerSignInFor, applySqlServerSignIn } = require('../auth/CSSqlServerConfig'); // eslint-disable-line @typescript-eslint/no-var-requires
+    const signIn = sqlServerSignInFor(alias, String(cm.get(`DB_${alias.toUpperCase()}_TYPE`, 'sqlserver') || 'sqlserver').toLowerCase(), (k: string) => cm.get(k));
+    const parsed = signIn?.parsed;
     const config: DatabaseConfig = {
       type: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_TYPE`, 'sqlserver') as DatabaseType,
-      host: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_HOST`) || (() => { throw new Error(`Required configuration DB_${alias.toUpperCase()}_HOST is missing`); })(),
-      port: CSConfigurationManager.getInstance().getNumber(`DB_${alias.toUpperCase()}_PORT`, 1433),
-      database: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_DATABASE`) || (() => { throw new Error(`Required configuration DB_${alias.toUpperCase()}_DATABASE is missing`); })(),
+      host: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_HOST`) || parsed?.host || (() => { throw new Error(`Required configuration DB_${alias.toUpperCase()}_HOST is missing (or set DB_${alias.toUpperCase()}_CONNECTION_STRING)`); })(),
+      port: CSConfigurationManager.getInstance().getNumber(`DB_${alias.toUpperCase()}_PORT`) || parsed?.port || 1433,
+      database: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_DATABASE`) || parsed?.database || (() => { throw new Error(`Required configuration DB_${alias.toUpperCase()}_DATABASE is missing`); })(),
       username: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_USERNAME`) || '',
       password: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_PASSWORD`) || '',
       connectionString: CSConfigurationManager.getInstance().get(`DB_${alias.toUpperCase()}_CONNECTION_STRING`),
@@ -572,6 +576,19 @@ export class CSDatabase {
       poolSize: CSConfigurationManager.getInstance().getNumber(`DB_${alias.toUpperCase()}_POOL_SIZE`, 10),
       options: {},
     };
+    if (signIn && (signIn.entra || signIn.parsed)) {
+      // A SQL Server string the framework understood (JDBC, ADO.NET, ODBC) is used field by field, not handed to the driver.
+      if (signIn.parsed) delete config.connectionString;
+      if (signIn.entra) { config.username = undefined; config.password = undefined; }
+      else { config.username = config.username || parsed?.username || ''; config.password = config.password || parsed?.password || ''; }
+      config.additionalOptions = config.additionalOptions || {};
+      const enc = cm.get(`DB_${alias.toUpperCase()}_ENCRYPT`);
+      const tsc = cm.get(`DB_${alias.toUpperCase()}_TRUST_SERVER_CERTIFICATE`);
+      if (enc !== '') config.additionalOptions['encrypt'] = String(enc) === 'true';
+      if (tsc !== '') config.additionalOptions['trustServerCertificate'] = String(tsc) === 'true';
+      applySqlServerSignIn(config.additionalOptions, signIn, alias, enc !== '', tsc !== '');
+      if (signIn.authType === 'windows') config.additionalOptions['trustedConnection'] = true;
+    }
 
     const optionsPrefix = `DB_${alias.toUpperCase()}_OPTION_`;
     const allKeys = Array.from(CSConfigurationManager.getInstance().getAll().keys());

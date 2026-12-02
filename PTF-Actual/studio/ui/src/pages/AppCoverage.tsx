@@ -10,6 +10,7 @@ import { api, AppCovDef, AppCovFileDef, AppCovRowDef, AppCovSessionDef } from '.
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
 import { useKept } from '../kept';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
@@ -20,7 +21,7 @@ function Source({ id, file }: { id: string; file: string }) {
     const [err, setErr] = React.useState<string | null>(null);
     React.useEffect(() => { setD(null); api.appCovFile(id, file).then(setD).catch((e) => setErr(errText(e))); }, [id, file]);
     if (err) return <Alert type="error" message={err} />;
-    if (!d) return <Typography.Text type="secondary">Loading…</Typography.Text>;
+    if (!d) return <SlowLoading what="the coverage results" panel={false} />;
     if (!d.source) return <Alert type="info" showIcon message="The source of this file was not kept (mapped from a source map): lines run" description={<span className="mono">{d.lines.join(', ')}</span>} />;
     const ran = new Set(d.lines), known = new Set(d.knownLines);
     return (

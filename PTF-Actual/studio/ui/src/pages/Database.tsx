@@ -7,7 +7,7 @@
  */
 import React from 'react';
 import { Alert, App, Button, Checkbox, Drawer, Dropdown, Empty, Input, InputNumber, Modal, Radio, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
-import { CaretRightOutlined, RobotOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
+import { CaretRightOutlined, RightOutlined, RobotOutlined, CloseOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FileTextOutlined, FunctionOutlined, KeyOutlined, LockOutlined, ReloadOutlined, SaveOutlined, StopOutlined, TableOutlined, UnlockOutlined, WarningFilled } from '@ant-design/icons';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { api, ApiError, baseHashesOf, DatePrecisionDef, DbCell, DbColumn, DbColumnInfo, DbCompareResponse, DbConnection, DbConnections, DbFeatureChecks, DbFeaturePreview, DbHistoryItem, DbObject, DbResult, DbSavedQuery } from '../api';
 import { useUnsaved } from '../unsaved';
@@ -584,6 +584,22 @@ export function Database() {
     const environment = env ?? meta?.environments[project]?.[0];
     const conns = meta?.connections ?? [];
     const conn: DbConnection | undefined = conns.find((c) => c.alias === alias);
+    // Whether each connection opens (project|environment|alias): checked when it is chosen, kept up to date by every
+    // query and table list (a connection error shows on the connection, not only after a query).
+    const [health, setHealth] = React.useState<Record<string, ConnHealth>>({});
+    const healthKey = (a: string) => `${project}|${environment}|${a}`;
+    const markHealth = (a: string, h: ConnHealth) => setHealth((x) => ({ ...x, [healthKey(a)]: h }));
+    const checkConn = React.useCallback((a: string) => {
+        if (!environment) return;
+        markHealth(a, { state: 'checking' });
+        api.dbPing(project, environment, a).then((r) => markHealth(a, { state: 'ok', ms: r.ms }), (e) => markHealth(a, { state: 'error', error: errText(e) }));
+    }, [project, environment]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => {
+        if (!here || !conn || !environment || conn.problems.length || !conn.driverInstalled) return;
+        const h = health[healthKey(conn.alias)];
+        if (!h || h.state === 'error') checkConn(conn.alias);
+    }, [here, conn?.alias, environment, project, retry]); // eslint-disable-line react-hooks/exhaustive-deps
+    const connHealth = (c: DbConnection): ConnHealth | undefined => (c.problems.length ? { state: 'error', error: c.problems.join(' '), config: true } : !c.driverInstalled ? { state: 'error', error: `Driver missing: npm install ${c.driver}`, config: true } : health[healthKey(c.alias)]);
     const locked = !!meta?.protected || !!conn?.readOnlyByConfig;
     // What Copilot sees: the connection (its kind of database), the query as written, and its last result (the
     // columns and the first rows) or the error the database gave.
@@ -636,13 +652,25 @@ export function Database() {
     // '' sends no environment: the server takes the new project's first one (never the environment of the project left).
     const setProject = (p: string) => { setProjectRaw(p); savePref('cs-studio-db-project', p); setEnvRaw(undefined); setObjects(null); void load(p, ''); };
     const setEnv = (e?: string) => { setEnvRaw(e); savePref('cs-studio-db-env', e); setObjects(null); void load(project, e); };
-    const setAlias = (a: string) => { setAliasRaw(a); savePref(`cs-studio-db-alias-${project}`, a); };
+    // Each connection has its own query: switching keeps the one being left (text, result, parameters) and brings back
+    // the one of the connection chosen (an empty query the first time), so a query is never shown under another connection.
+    const drafts = React.useRef(new Map<string, { ed: Editor; result: typeof result; error: typeof error; params: string[] }>());
+    const setAlias = (a: string) => {
+        if (a === alias) return;
+        if (alias) drafts.current.set(`${project}|${environment}|${alias}`, { ed, result, error, params });
+        const d = drafts.current.get(`${project}|${environment}|${a}`);
+        setEd(d?.ed ?? { file: null, text: '', dirty: false });
+        setResult(d?.result ?? null); setError(d?.error ?? null); setParams(d?.params ?? []);
+        if (fileInRoute && d?.ed.file !== fileInRoute) navigate(home(), true);
+        setAliasRaw(a); savePref(`cs-studio-db-alias-${project}`, a);
+    };
 
     // Tables, views and procedures of the chosen connection.
     React.useEffect(() => {
         if (!here || !conn || !environment || conn.problems.length || !conn.driverInstalled) { setObjects(null); return; }
         setObjects(null); setOpenCols({});
-        api.dbObjects(project, environment, conn.alias).then((r) => setObjects({ alias: conn.alias, list: r.objects, unsupported: r.unsupported })).catch((e) => setObjects({ alias: conn.alias, list: [], error: errText(e) }));
+        api.dbObjects(project, environment, conn.alias).then((r) => { setObjects({ alias: conn.alias, list: r.objects, unsupported: r.unsupported }); markHealth(conn.alias, { state: 'ok' }); })
+            .catch((e) => { setObjects({ alias: conn.alias, list: [], error: errText(e) }); if (/CONNECTION_FAILED|cannot connect|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ORA-12\d{3}|ORA-01017|NJS-\d+|Login failed|password authentication failed|Access denied/i.test(errText(e))) markHealth(conn.alias, { state: 'error', error: errText(e) }); });
     }, [here, conn?.alias, environment, project, retry]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // A saved query from the address (#/db/test/<project>/queries/<name>.sql).
@@ -679,6 +707,7 @@ export function Database() {
         try {
             const r = await api.dbQuery({ project, env: environment, alias: conn.alias, sql, params: usedParams, maxRows, confirmed });
             setResult({ r, sql, params: usedParams, alias: conn.alias });
+            markHealth(conn.alias, { state: 'ok' });
             if (r.kind === 'change') void load(project, env);
         } catch (e) {
             const code = e instanceof ApiError ? e.code : undefined;
@@ -692,6 +721,9 @@ export function Database() {
                 return;
             }
             setError({ text: errText(e), code });
+            // An error from the database itself (ORA-, SQL Server's message…) means the connection works; one that never reached it does not.
+            if (/CONNECTION_FAILED|cannot connect|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ORA-12\d{3}|ORA-01017|NJS-\d+|Login failed|password authentication failed|Access denied/i.test(errText(e))) markHealth(conn.alias, { state: 'error', error: errText(e) });
+            else if (code !== 'db-confirm') markHealth(conn.alias, { state: 'ok' });
             setResult(null);
         } finally { setRunning(false); }
     };
@@ -822,14 +854,16 @@ export function Database() {
                 <Tabs size="small" className="dg-db-side-tabs" tabBarGutter={14} activeKey={sideTab} onChange={(k) => chooseSideTab(k as DbSideTab)} items={[
                     {
                         key: 'connections', label: `Connections${conns.length ? ` (${conns.length})` : ''}`, children: <div>
+                    {conns.some((c) => !c.problems.length && c.driverInstalled) && <div style={{ padding: '0 12px 4px', textAlign: 'right' }}>
+                        <Tooltip title="Connect to each connection now and show the result (the reason when one does not connect)"><Button size="small" type="link" style={{ padding: 0 }} onClick={() => conns.filter((c) => !c.problems.length && c.driverInstalled).forEach((c) => checkConn(c.alias))}>Test all</Button></Tooltip></div>}
                     {meta && !conns.length && <Typography.Text type="secondary" style={{ display: 'block', padding: '2px 12px 8px', fontSize: 12 }}>None for {project}/{environment}. A connection is a set of settings DB_&lt;NAME&gt;_TYPE, _HOST, _DATABASE, _USERNAME, _PASSWORD (Environments).</Typography.Text>}
                     {conns.map((c) => (
                         <div key={c.alias} className={`item-row${c.alias === alias ? ' selected' : ''}`} onClick={() => { setAlias(c.alias); if (!c.problems.length && c.driverInstalled) setSideTab('objects'); }}>
                             <div className="item-title"><DatabaseOutlined /><span className="t">{c.alias}</span><Tag bordered={false} style={{ marginInlineEnd: 0 }}>{c.type}</Tag>
                                 {c.problems.length > 0 && <Tooltip title={c.problems.join(' ')}><WarningFilled style={{ color: '#bf8700' }} /></Tooltip>}
                                 {c.readOnlyByConfig && <Tooltip title={`DB_${c.alias}_STUDIO_READONLY=true`}><LockOutlined /></Tooltip>}</div>
-                            <div className="item-meta">{c.host}{c.port ? `:${c.port}` : ''} / {c.database}{c.username ? ` · ${c.username}` : c.trusted ? ' · Windows login' : ''}</div>
-                            {!c.driverInstalled && c.driver && <div className="item-meta" style={{ color: '#cf222e' }}>Driver missing: npm install {c.driver}</div>}
+                            <div className="item-meta">{c.host}{c.port ? `:${c.port}` : ''} / {c.database}{c.username ? ` · ${c.username}` : c.signIn?.startsWith('Microsoft Entra') ? ` · ${c.signIn}` : c.trusted ? ' · Windows login' : ''}</div>
+                            <ConnStatus h={connHealth(c)} onCheck={c.problems.length || !c.driverInstalled ? undefined : () => checkConn(c.alias)} />
                         </div>))}
                         </div>,
                     },
@@ -841,11 +875,11 @@ export function Database() {
                         <div style={{ padding: '0 10px 6px' }}><Input size="small" allowClear placeholder="Find a table, view or procedure" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find an object" /></div>
                         {!objects ? <Spin size="small" style={{ margin: '4px 14px' }} /> : objects.error ? <ConnectError alias={objects.alias} error={objects.error} onRetry={() => setRetry((n) => n + 1)} />
                             : objects.unsupported ? <Typography.Text type="secondary" style={{ display: 'block', padding: '0 12px', fontSize: 12 }}>Browsing is not available for {conn.type}; queries work.</Typography.Text>
-                            : <div className="db-objects">{shownObjects.slice(0, 400).map((o) => {
+                            : <ObjectTree objects={shownObjects} searching={!!find.trim()} connKey={`${project}|${environment}|${conn.alias}`} oneSchema={conn.type === 'mysql'} renderObject={(o) => {
                                 const k = `${o.schema}.${o.name}`; const cols = open[k];
                                 return (<div key={`${o.kind}:${k}`}>
                                     <div className="db-obj" onClick={() => (o.kind === 'table' || o.kind === 'view' ? toggleCols(o) : undefined)} title={k}>
-                                        {KIND_ICON[o.kind]}<span className="t">{o.schema && conn.type !== 'mysql' ? <span className="db-schema">{o.schema}.</span> : null}{o.name}</span>
+                                        {KIND_ICON[o.kind]}<span className="t">{o.name}</span>
                                         {o.rows !== undefined && <span className="item-id">{fmtCount(o.rows)}</span>}
                                         {(o.kind === 'table' || o.kind === 'view') && <Button size="small" type="link" className="db-obj-act" onClick={(e) => { e.stopPropagation(); selectRows(o); }}>Select</Button>}
                                         {!['mongodb', 'redis'].includes(conn.type) && <Tooltip title={`CREATE script of this ${o.kind}`}><Button size="small" type="link" className="db-obj-act" onClick={(e) => { e.stopPropagation(); void showDdl(o); }}>Script</Button></Tooltip>}
@@ -853,7 +887,7 @@ export function Database() {
                                     {cols && <div className="db-cols">{cols === 'loading' ? <Spin size="small" /> : typeof cols === 'string' ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{cols}</Typography.Text>
                                         : cols.map((c) => <div key={c.name} className="db-col">{c.key ? <KeyOutlined style={{ color: '#bf8700' }} /> : <span style={{ width: 14, display: 'inline-block' }} />}<span>{c.name}</span><span className="db-type">{c.type}{c.nullable ? '' : ' · not null'}</span></div>)}</div>}
                                 </div>);
-                            })}{shownObjects.length > 400 && <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px', fontSize: 12 }}>{shownObjects.length - 400} more: refine the search.</Typography.Text>}</div>}
+                            }} />}
                                 </>}
                         </div>,
                     },
@@ -869,6 +903,7 @@ export function Database() {
                 <div className="toolbar">
                     <Typography.Text type="secondary" style={{ fontSize: 12, flex: '1 1 160px', minWidth: 160 }} ellipsis title={ed.file ?? undefined}>{ed.file ?? 'New query'}{ed.dirty && <span className="dirty-dot" title="Not saved" />}</Typography.Text>
                     <Select size="small" style={{ width: 190 }} showSearch optionFilterProp="label" value={alias} onChange={setAlias} options={conns.map((c) => ({ value: c.alias, label: c.alias, disabled: !!c.problems.length || !c.driverInstalled }))} placeholder="Connection" aria-label="Connection" />
+                    {conn && <ConnBadge h={connHealth(conn)} onCheck={() => checkConn(conn.alias)} />}
                     {locked && <Tooltip title={meta?.protected ? `Only reads run here: ${meta.protected}. The database session is read-only too.` : `Only reads run on this connection: DB_${conn?.alias}_STUDIO_READONLY=true.`}><Tag icon={<LockOutlined />} color="gold" bordered={false} style={{ marginInlineEnd: 0 }}>Read only</Tag></Tooltip>}
                     <Select size="small" style={{ width: 118 }} value={maxRows} onChange={(v) => { setMaxRows(v); savePref('cs-studio-db-rows', v); }} aria-label="Rows to show"
                         options={[100, 500, 1000, 5000, 20000, 100000].map((n) => ({ value: n, label: `${n.toLocaleString()} rows` }))} />
@@ -947,6 +982,49 @@ export function Database() {
 }
 
 
+const KIND_GROUPS: Array<{ kind: DbObject['kind']; label: string }> = [
+    { kind: 'table', label: 'Tables' }, { kind: 'view', label: 'Views' }, { kind: 'procedure', label: 'Stored procedures' }, { kind: 'function', label: 'Functions' },
+];
+const TREE_SHOWN = 300;
+
+/**
+ * A connection's objects as a tree: Tables, Views, Stored procedures, Functions (each with its count), and in each the
+ * schemas when there is more than one. All closed at first; a search opens every branch with a match.
+ */
+function ObjectTree({ objects, searching, connKey, oneSchema, renderObject }: { objects: DbObject[]; searching: boolean; connKey: string; oneSchema: boolean; renderObject: (o: DbObject) => React.ReactNode }) {
+    const [opened, setOpened] = React.useState<Set<string>>(new Set());
+    React.useEffect(() => { setOpened(new Set()); }, [connKey]);
+    const isOpen = (k: string) => searching || opened.has(k);
+    const toggle = (k: string) => setOpened((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+    const branch = (k: string, label: React.ReactNode, count: number, depth: number) => (
+        <div className="db-branch" role="treeitem" aria-expanded={isOpen(k)} tabIndex={0} style={{ paddingLeft: 8 + depth * 14 }}
+            onClick={() => toggle(k)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(k); } }}>
+            <RightOutlined className={`db-branch-caret${isOpen(k) ? ' open' : ''}`} /><span className="t">{label}</span><span className="item-id">{count.toLocaleString()}</span>
+        </div>);
+    const list = (items: DbObject[], key: string) => (<>
+        {items.slice(0, TREE_SHOWN).map(renderObject)}
+        {items.length > TREE_SHOWN && <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px 4px 40px', fontSize: 12 }} key={`${key}-more`}>{(items.length - TREE_SHOWN).toLocaleString()} more: find them with the search above.</Typography.Text>}
+    </>);
+    const groups = KIND_GROUPS.map((g) => ({ ...g, items: objects.filter((o) => o.kind === g.kind) })).filter((g) => g.items.length);
+    if (!groups.length) return <Typography.Text type="secondary" style={{ display: 'block', padding: '4px 12px', fontSize: 12 }}>{searching ? 'Nothing matches.' : 'No objects.'}</Typography.Text>;
+    return (
+        <div className="db-objects" role="tree" aria-label="Database objects">
+            {groups.map((g) => {
+                const schemas = oneSchema ? [] : [...new Set(g.items.map((o) => o.schema || ''))].sort((a, b) => a.localeCompare(b));
+                return (<div key={g.kind}>
+                    {branch(g.kind, <>{KIND_ICON[g.kind]} {g.label}</>, g.items.length, 0)}
+                    {isOpen(g.kind) && (schemas.length > 1
+                        ? schemas.map((sc) => {
+                            const items = g.items.filter((o) => (o.schema || '') === sc);
+                            const k = `${g.kind}|${sc}`;
+                            return <div key={k}>{branch(k, sc || '(no schema)', items.length, 1)}{isOpen(k) && <div className="db-branch-items depth2">{list(items, k)}</div>}</div>;
+                        })
+                        : <div className="db-branch-items">{list(g.items, g.kind)}</div>)}
+                </div>);
+            })}
+        </div>);
+}
+
 /** A database connection that failed: the reason first, the driver's hints as a list, and Try again. */
 export function splitDbError(raw: string): { code?: string; reason: string; hints: string[] } {
     const m = /^\s*\[([A-Z_]+)\]\s*/.exec(raw);
@@ -955,6 +1033,27 @@ export function splitDbError(raw: string): { code?: string; reason: string; hint
     const hints = (tips ?? '').split(/\s*\d+\.\s+/).map((h) => h.trim()).filter(Boolean);
     return { ...(m ? { code: m[1] } : {}), reason: reason.trim(), hints };
 }
+/** Whether a connection opens: checking, connected (how long the check took), or why not. */
+interface ConnHealth { state: 'checking' | 'ok' | 'error'; ms?: number; error?: string; /** A setting is missing (not tried). */ config?: boolean }
+
+/** The status line of a connection in the list: the full reason when it does not connect. */
+function ConnStatus({ h, onCheck }: { h?: ConnHealth; onCheck?: () => void }) {
+    const check = onCheck && <Button type="link" size="small" style={{ padding: 0, height: 'auto', fontSize: 12 }} onClick={(e) => { e.stopPropagation(); onCheck(); }}>{h?.state === 'error' ? 'Try again' : 'Test'}</Button>;
+    if (!h) return onCheck ? <div className="item-meta">Not checked yet · {check}</div> : null;
+    if (h.state === 'checking') return <div className="item-meta" role="status"><Spin size="small" /> Connecting…</div>;
+    if (h.state === 'ok') return <div className="item-meta" style={{ color: '#1a7f37' }}>● Connected{h.ms !== undefined ? ` · ${Math.round(h.ms)} ms` : ''} {check}</div>;
+    const e = splitDbError(h.error ?? '');
+    return <div className="item-meta" style={{ color: '#cf222e', whiteSpace: 'normal', overflowWrap: 'anywhere' }} role="alert">
+        ● {h.config ? 'Not set up' : 'Cannot connect'}: {e.reason}{e.hints.length ? ` (${e.hints[0]})` : ''} {check}</div>;
+}
+
+/** Next to the query's connection: its status; the error in full on hover, a click checks again. */
+function ConnBadge({ h, onCheck }: { h?: ConnHealth; onCheck: () => void }) {
+    if (!h || h.state === 'checking') return <Tag bordered={false} style={{ marginInlineEnd: 0 }}>{h ? <><Spin size="small" /> Connecting…</> : 'Not checked'}</Tag>;
+    if (h.state === 'ok') return <Tooltip title="Click to check again"><Tag color="success" bordered={false} style={{ marginInlineEnd: 0, cursor: 'pointer' }} onClick={onCheck}>Connected</Tag></Tooltip>;
+    return <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{h.error}</span>}><Tag color="error" bordered={false} style={{ marginInlineEnd: 0, cursor: h.config ? 'default' : 'pointer' }} onClick={h.config ? undefined : onCheck}>{h.config ? 'Not set up' : 'Cannot connect'}</Tag></Tooltip>;
+}
+
 function ConnectError({ alias, error, onRetry }: { alias: string; error: string; onRetry: () => void }) {
     const e = splitDbError(error);
     return <Alert type="error" showIcon style={{ margin: '0 8px' }} message={`${alias}: ${e.code === 'CONNECTION_FAILED' ? 'cannot connect' : 'cannot list its tables'}`}

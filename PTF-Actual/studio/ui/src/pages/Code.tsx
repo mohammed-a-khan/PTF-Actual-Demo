@@ -5,7 +5,11 @@
 import React from 'react';
 import { Split } from '../components/Split';
 import { currentRoute, navigate, useRoute } from '../route';
-import { Alert, App, Badge, Button, Checkbox, Empty, Input, List, Modal, Radio, Space, Tabs, Tag, Tooltip, Tree, Typography } from 'antd';
+import { Alert, App, Badge, Button, Checkbox, Empty, Input, List, Modal, Radio, Select, Space, Tabs, Tag, Tooltip, Tree, Typography } from 'antd';
+
+type AutoSaveMode = 'off' | 'delay' | 'leave';
+const AUTO_SAVE_KEY = 'cs-studio-autosave';
+const AUTO_SAVE_DELAY_MS = 1000;
 import { BlameView } from '../components/BlameView';
 import type { DataNode } from 'antd/es/tree';
 import { BugOutlined, CloseOutlined, LockOutlined, FileAddOutlined, UserOutlined, FileOutlined, FolderAddOutlined, FolderOutlined, LoadingOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons';
@@ -489,18 +493,21 @@ export function Code() {
             onOk: () => { setTabs((ts) => ts.map((x) => (x.path === path ? { ...x, content: x.savedContent } : x))); message.info('Changes discarded'); },
         });
     };
-    const save = async (path: string, force = false): Promise<boolean> => {
+    const save = async (path: string, force = false, o: { quiet?: boolean } = {}): Promise<boolean> => {
         const t = tabsRef.current.find((x) => x.path === path); if (!t) return false;
-        if (t.readOnly) { message.info(`${path.split('/').pop()} is a library file: it is shown read-only.`); return false; }
+        if (t.readOnly) { if (!o.quiet) message.info(`${path.split('/').pop()} is a library file: it is shown read-only.`); return false; }
         try {
             let expected = t.hash;
             if (force) expected = (await api.readFile(path).catch(() => null))?.hash ?? null;
             const r = await api.saveFile(path, toDisk(t), expected);
             setTabs((ts) => ts.map((x) => x.path === path ? { ...x, savedContent: t.content, hash: r.hash } : x));
-            message.success(`Saved ${path.split('/').pop()}`, 1.2);
+            setAutoPaused((m) => { if (!(path in m)) return m; const n = { ...m }; delete n[path]; return n; });
+            if (!o.quiet) message.success(`Saved ${path.split('/').pop()}`, 1.2);
             loadFiles(); void refresh();
             return true;
         } catch (e) {
+            // Auto save never decides for you: a file changed outside the editor pauses it (Ctrl+S then asks).
+            if (o.quiet) { setAutoPaused((m) => ({ ...m, [path]: /(changed|deleted) outside the editor/.test(errText(e)) ? 'it changed outside the editor' : errText(e) })); return false; }
             if (!/(changed|deleted) outside the editor/.test(errText(e))) { message.error(errText(e)); return false; }
             const disk = await api.readFile(path).catch(() => null);
             // Esc, the close button and "Keep editing" all keep the edits in this tab (nothing is saved or loaded).
@@ -1173,6 +1180,40 @@ export function Code() {
     const bpLines = (path: string) => breakpoints.filter((b) => b.file === path).map((b) => b.line);
     const counts = { error: curDiags.filter((d) => d.severity === 'error').length, warning: curDiags.filter((d) => d.severity === 'warning').length };
     const dirty = (t: OpenFile) => t.content !== t.savedContent;
+    // Auto save (as in VS Code): off, after a short delay, or when leaving the file (another tab, window or screen).
+    const [autoSave, setAutoSaveRaw] = React.useState<AutoSaveMode>(() => { try { const v = localStorage.getItem(AUTO_SAVE_KEY); return v === 'delay' || v === 'leave' ? v : 'off'; } catch { return 'off'; } });
+    const setAutoSave = (m: AutoSaveMode) => { setAutoSaveRaw(m); try { localStorage.setItem(AUTO_SAVE_KEY, m); } catch { /* private window */ } };
+    const [autoPaused, setAutoPaused] = React.useState<Record<string, string>>({});
+    const autoSaving = React.useRef(new Set<string>());
+    const autoSaveNow = React.useCallback((only?: string) => {
+        for (const t of tabsRef.current) {
+            if ((only && t.path !== only) || t.readOnly || !dirty(t) || autoSaving.current.has(t.path)) continue;
+            if (autoPausedRef.current[t.path]) continue;
+            autoSaving.current.add(t.path);
+            void save(t.path, false, { quiet: true }).finally(() => autoSaving.current.delete(t.path));
+        }
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    const autoPausedRef = React.useRef(autoPaused); autoPausedRef.current = autoPaused;
+    // After a delay: a second after the last change.
+    React.useEffect(() => {
+        if (autoSave !== 'delay' || !tabs.some((t) => dirty(t) && !t.readOnly && !autoPaused[t.path])) return;
+        const timer = setTimeout(() => autoSaveNow(), AUTO_SAVE_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [tabs, autoSave, autoPaused, autoSaveNow]);
+    // When leaving: the file left (another tab), the window left, the page hidden; both modes also save on leaving.
+    const prevActive = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        const before = prevActive.current; prevActive.current = active;
+        if (autoSave !== 'off' && before && before !== active) autoSaveNow(before);
+    }, [active, autoSave, autoSaveNow]);
+    React.useEffect(() => {
+        if (autoSave === 'off') return;
+        const away = () => autoSaveNow();
+        const hidden = () => { if (document.visibilityState === 'hidden') autoSaveNow(); };
+        window.addEventListener('blur', away); document.addEventListener('visibilitychange', hidden);
+        return () => { window.removeEventListener('blur', away); document.removeEventListener('visibilitychange', hidden); };
+    }, [autoSave, autoSaveNow]);
+    React.useEffect(() => { if (!onCode && autoSave !== 'off') autoSaveNow(); }, [onCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
     return (
         <>
@@ -1212,7 +1253,11 @@ export function Code() {
                                         {counts.warning > 0 && <Tag color="gold">{counts.warning} warning{counts.warning === 1 ? '' : 's'}</Tag>}
                                         <Tooltip title="Who last changed each line (git blame)"><Button size="small" type="text" icon={<UserOutlined />} aria-label="Who changed this file" onClick={() => setBlame({ file: cur.path })} /></Tooltip>
                                         {dirty(cur) && <Tooltip title="Throw away the changes made here since the last save"><Button size="small" icon={<UndoOutlined />} onClick={() => discardTab(cur.path)}>Discard</Button></Tooltip>}
+                                        {autoPaused[cur.path] && <Tooltip title={`Auto save is paused for this file: ${autoPaused[cur.path]}. Save (Ctrl+S) to choose what to keep.`}><Tag color="warning" bordered={false} style={{ marginInlineEnd: 0 }}>Auto save paused</Tag></Tooltip>}
                                         <Tooltip title="Save (Ctrl+S)"><Button size="small" icon={<SaveOutlined />} disabled={!dirty(cur)} onClick={() => void save(cur.path)}>Save</Button></Tooltip>
+                                        <Tooltip title="Auto save: off (Ctrl+S saves), a second after you stop typing, or when you leave the file (another tab, window or screen). Library files are never saved.">
+                                            <Select size="small" value={autoSave} onChange={setAutoSave} aria-label="Auto save" popupMatchSelectWidth={false} style={{ width: 150 }}
+                                                options={[{ value: 'off', label: 'Auto save: off' }, { value: 'delay', label: 'Auto save: after 1 s' }, { value: 'leave', label: 'Auto save: on leaving' }]} /></Tooltip>
                                     </Space>
                                 ) : null}
                                 items={tabs.map((t) => {

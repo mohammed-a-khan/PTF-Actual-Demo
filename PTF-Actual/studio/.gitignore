@@ -1,2 +1,23 @@
 node_modules/
 dist/
+
+# The Studio's source is always committed, whatever the repository's own .gitignore says: common rules such as
+# coverage/, env/, data/ or secrets/ would otherwise hide source folders of the same name (src/coverage, src/env,
+# src/data, src/secrets), and a fresh clone (a pipeline) would not build. A .gitignore in this folder overrides
+# the ones above it.
+!/src/
+!/src/**
+!/ui/src/
+!/ui/src/**
+!/ui/index.html
+!/ui/tsconfig.json
+!/ui/vite.config.ts
+!/scripts/
+!/scripts/**
+!/docker/
+!/docker/**
+!/docs/
+!/docs/**
+!/package.json
+!/tsconfig.json
+!/.npmignore

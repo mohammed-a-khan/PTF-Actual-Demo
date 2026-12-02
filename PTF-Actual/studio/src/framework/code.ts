@@ -8,7 +8,7 @@ import type * as TS from 'typescript';
 
 type Ts = typeof TS;
 
-export interface ExistingElement { prop: string; css?: string; xpath?: string; testId?: string; id?: string; role?: string; name?: string; text?: string; description?: string }
+export interface ExistingElement { prop: string; css?: string; xpath?: string; testId?: string; id?: string; role?: string; name?: string; text?: string; description?: string; placeholder?: string; label?: string; title?: string; alt?: string; className?: string }
 export interface ExistingPage {
     className: string; id: string; file: string; text: string;
     elements: ExistingElement[];
@@ -51,6 +51,11 @@ const decoratorCall = (ts: Ts, d: TS.Decorator, name: string): TS.CallExpression
 
 /** A page object file: the class extending CSBasePage, its @CSPage id and @CSGetElement elements. */
 export function parsePageObject(ts: Ts, text: string, file: string): ExistingPage | null {
+    return parsePageObjects(ts, text, file)[0] ?? null;
+}
+/** Every page object class of a file (a file may hold several). */
+export function parsePageObjects(ts: Ts, text: string, file: string): ExistingPage[] {
+    const out: ExistingPage[] = [];
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     for (const st of sf.statements) {
         if (!ts.isClassDeclaration(st) || !st.name) continue;
@@ -80,12 +85,13 @@ export function parsePageObject(ts: Ts, text: string, file: string): ExistingPag
                 if (fr && ts.isIdentifier(fr)) iframes.push({ prop: m.name.text, cls: fr.text });
                 const c = decoratorCall(ts, d, 'CSGetElement');
                 const o = c?.arguments[0];
-                if (o && ts.isObjectLiteralExpression(o)) elements.push({ prop: m.name.text, css: propText(ts, o, 'css'), xpath: propText(ts, o, 'xpath'), testId: propText(ts, o, 'testId'), id: propText(ts, o, 'id'), role: propText(ts, o, 'role'), name: propText(ts, o, 'name'), text: propText(ts, o, 'text'), description: propText(ts, o, 'description') });
+                if (o && ts.isObjectLiteralExpression(o)) elements.push({ prop: m.name.text, css: propText(ts, o, 'css'), xpath: propText(ts, o, 'xpath'), testId: propText(ts, o, 'testId'), id: propText(ts, o, 'id'), role: propText(ts, o, 'role'), name: propText(ts, o, 'name'), text: propText(ts, o, 'text'), description: propText(ts, o, 'description'),
+                    ...Object.fromEntries((['placeholder', 'label', 'title', 'alt', 'className'] as const).map((k) => [k, propText(ts, o, k)]).filter(([, v]) => v !== undefined)) });
             }
         }
-        return { className: st.name.text, id, file, text, elements, methods, ...(frameChain ? { frameChain } : {}), ...(iframes.length ? { iframes } : {}) };
+        out.push({ className: st.name.text, id, file, text, elements, methods, ...(frameChain ? { frameChain } : {}), ...(iframes.length ? { iframes } : {}) });
     }
-    return null;
+    return out;
 }
 
 /** Insert members at the end of a class (before its closing brace); null when the class is not found. */

@@ -14,6 +14,7 @@ import { TeamTrends } from '../components/TeamTrends';
 import { useKept } from '../kept';
 import { askChangedElsewhere, isChangedElsewhere } from '../components/ChangedElsewhere';
 import { BugWriter } from '../components/BugWriter';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const CLASS: Record<QualityClass, { label: string; color: string; about: string }> = {
@@ -270,7 +271,7 @@ export function Quality() {
         });
     };
 
-    if (!data) return <div className="panel" style={{ padding: 24 }}>{loading ? 'Loading…' : null}</div>;
+    if (!data) return loading ? <SlowLoading /> : <div className="panel" style={{ padding: 24 }} />;
     const latest = data.runs[data.runs.length - 1];
     const shown = data.scenarios.filter((s) => (cls === 'all' || s.cls === cls) && (!onlyQuarantined || s.quarantined)
         && (!find.trim() || `${s.name} ${s.feature}`.toLowerCase().includes(find.trim().toLowerCase())));

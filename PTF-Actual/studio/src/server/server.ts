@@ -39,6 +39,9 @@ import { changeCount } from '../agents/hunks';
 import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, classify as syncClassify, PULL_INSTRUCTIONS, pullPrompt, replaceBlock, scenarioBlock, scenarioFingerprint, stepChanges, SyncBaseline } from '../ado/syncReview';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
+import { assertionChanges, assertionKey, bddSummary, reuseWarnings, verdictOf, type ChangedFile, type TrustReview } from '../agents/trust';
+import { RulesEngine, ProtectedEnvironment, validRule as validEventRule, writeRules, describeAction, EVENT_VARS, RULES_FILE, type Rule } from '../rules/rules';
+import { collectDashboard, dashboardOptions, readSettings as readDashSettings, writeSettings as writeDashSettings, validSettings as validDashSettings, DEFAULT_SETTINGS as DASH_DEFAULTS, summaryFacts, rulesSummary, SUMMARY_INSTRUCTIONS, type DashSettings, type Dashboard } from '../ado/releaseDashboard';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
 import { PageAtFailure, pageAtFailure, traceTextOf } from '../quality/pageAtFailure';
 import { ChangedElsewhere, checkVersion as checkAgentVersion, fileVersion as agentFileVersion, textVersion } from '../agents/version';
@@ -97,8 +100,10 @@ import { runInsights } from '../load/insights';
 import { BugInfo, planBugActions, stateCategories } from '../quality/bugLifecycle';
 import { LoadScenario, parseCsv, SlaProfile, validScenario, validSlaProfile } from '../load/scenario';
 import { maxUsers } from '../load/policy';
-import { prepareLoad, projectFileReader, scenarioFileOk, valuesFor, withVault } from '../load/prepare';
+import { prepareLoad, projectFileReader, scenarioFileOk, sensitiveConfig, valuesFor, withVault } from '../load/prepare';
 import { BrowserPathDef, importRecordedScenarios, readBrowserPath } from '../load/browserPath';
+import { browserPathFromActions, browserPathFromPages } from '../load/browserFromRecording';
+import { browserPathFromTrace, reportSteps, traceCalls, type TraceCall } from '../load/browserFromTrace';
 import { DEFAULT_REPORT_TEMPLATE, loadReportHtml, loadReportXlsx, REPORT_SECTIONS } from '../load/report';
 import { differentScenarios, htmlToPdf, loadComparisonDocx, loadComparisonHtml, loadReportDocx } from '../load/reportDocs';
 import { compareRuns as compareLoadRuns, explainRun } from '../load/explain';
@@ -138,7 +143,7 @@ import { Cell, cellText } from '../db/cells';
 import { xlsx, zip } from '../core/xlsx';
 import { importHar } from '../api/har';
 import { wsAsResponse, wsExchange, wsUrl } from '../api/ws';
-import { automatedScenarios, testCaseIdsAt, branchNameFor, scenarioFromTestCase, WorkItems } from '../ado/workItems';
+import { automatedScenarios, testCaseIdsAt, branchNameFor, scenarioFromTestCase, WorkItems, wiqlString } from '../ado/workItems';
 import { prDraft, PullRequests, remoteForRepository, VOTE_LABEL } from '../ado/pullRequests';
 import type { PrFinish } from '../ado/pullRequests';
 import { checkoutBase, checkoutPr, fetchPrSource, existingCheckout, prFileDiff, remotes as prRemotes, removeCheckout } from '../git/prWorktree';
@@ -168,6 +173,7 @@ import { checkFeature, projectOfFeature, DEFAULT_STEP_PATHS, definitionFor, extr
 import { classNameFor, generateStep, insertStep, methodSource, StepGenError } from '../lang/stepGen';
 import { scanLines } from '../scanner/scanner';
 import { allReportFiles, buildArgs, frameworkCli, frameworkReadsScenarios, maskSecrets, RunInfo, RunRequest, TestRunner } from '../run/runner';
+import { useReportCacheDir } from '../run/reportCache';
 import { timingSafeEqual as tse } from 'crypto';
 import { allowlistSet } from '../scanner/allowlist';
 import { ActivityLog } from '../core/activity';
@@ -186,7 +192,11 @@ import { FaultProxy, FaultProxyDef, FaultRule, validRule } from '../fault/proxy'
 import { checkAgainstSpec, contractFromExchanges, diffSpecs, Pact, verifyPact } from '../contract/contract';
 import { AppCoverage, attribute, closeShared, CoverageRecorder, inspectorSocket, ScenarioTime, testsForFiles } from '../coverage/appCoverage';
 import { backgroundMonitor, failingStreak, MonitorDef, MONITORS_FILE, MonitorResults, monitorRunner, MonitorScheduler, monitorStats, readMonitorDefs, validMonitor, writeMonitorDefs } from '../monitor/synthetic';
-import { crawlApp, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
+import { crawlApp, MapScreen, planText, TestIdea, testedPatterns, testIdeas } from '../explore/appMap';
+import { Baseline, mapDiff, probePageObjects, totalsOf, UiCheck } from '../explore/uiChanges';
+import { parsePageObjects, type ExistingPage } from '../framework/code';
+import { analyseLibrary, FIX_TEXT, planFixes } from '../framework/library';
+import { lineDiff } from '../quality/visual';
 import { htmlReport, junitReport, markdownReport, sarifReport, SecurityScan } from '../security/report';
 
 export interface ServerOptions {
@@ -355,6 +365,8 @@ export function createServer(opts: ServerOptions): StudioServer {
     // Files up to 5 MB can be edited; JSON escaping can double the size of a request body.
     const app = Fastify({ logger: false, bodyLimit: 12 * 1024 * 1024 });
     const settings = opts.home ? new SettingsStore(opts.home) : null;
+    // What the screens take from run reports, kept on this computer's own disk (read again only when a report changes).
+    if (opts.home) useReportCacheDir(opts.home);
     const personal = () => settings?.get() ?? { ...DEFAULT_SETTINGS };
     /** The Studio's own network connection (Settings → Network); the proxy password is a Studio secret. */
     // The computer's proxy (system mode) and the PAC file's text, read in the background (at start, when the
@@ -419,6 +431,11 @@ export function createServer(opts: ServerOptions): StudioServer {
         const osEnv: Record<string, string> = {};
         for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('CS_STUDIO_')) osEnv[k] = v;
         return resolveConfig({ repoRoot: opts.repoRoot, project, environment, secretEnv, processEnv, osEnv });
+    };
+
+    /** The effective values of a project's environment (sensitive ones masked: use secretsAsEnv for those); {} without a configuration. */
+    const configValues = (project: string, environment: string): Record<string, string> => {
+        try { return Object.fromEntries(resolveFor(project, environment).entries.map((e) => [e.key, e.value ?? ''])); } catch { return {}; }
     };
 
     app.addHook('onRequest', async (req: FastifyRequest, reply: FastifyReply) => {
@@ -488,12 +505,23 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/health', async () => ({ ok: true, repoRoot: opts.repoRoot, projectId }));
     // The project's logo: logo.png at the top of the repository, the same file the framework's HTML report shows.
     // None (or not a PNG, or too large): 204, and the Studio keeps its own mark.
-    app.get('/api/branding/logo', async (_req, reply) => {
-        const f = path.join(opts.repoRoot, 'logo.png');
-        let data: Buffer;
-        try { const st = fs.statSync(f); if (!st.isFile() || st.size > 2 * 1024 * 1024) return reply.code(204).send(); data = fs.readFileSync(f); } catch { return reply.code(204).send(); }
-        if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return reply.code(204).send();
-        return reply.header('Cache-Control', 'no-cache').type('image/png').send(data);
+    // The project's logo: logo.png (white, for the dark theme, as in the HTML report); logo-light.png for the light
+    // theme. Without logo-light.png the light theme gets logo.png, said in X-Logo-Variant so the page can back it.
+    app.get('/api/branding/logo', async (req, reply) => {
+        const png = (name: string): Buffer | null => {
+            try {
+                const f = path.join(opts.repoRoot, name);
+                const st = fs.statSync(f);
+                if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
+                const data = fs.readFileSync(f);
+                return data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? data : null;
+            } catch { return null; }
+        };
+        const light = (req.query as Record<string, string>).theme === 'light';
+        const own = light ? png('logo-light.png') : null;
+        const data = own ?? png('logo.png');
+        if (!data) return reply.code(204).send();
+        return reply.header('Cache-Control', 'no-cache').header('X-Logo-Variant', own ? 'light' : 'dark').type('image/png').send(data);
     });
     // ---- Health check: what a test run needs, with a fix where the Studio can make one.
     app.get('/api/doctor', async (req) => {
@@ -1174,6 +1202,57 @@ export function createServer(opts: ServerOptions): StudioServer {
         }
         return { projects: names.sort((a, b) => a.localeCompare(b)), configured: adoSettingsFor(opts.repoRoot, opts.store, projectId, t.project, t.env, process.env, personal()).project };
     });
+    // ---- Release dashboard (Azure DevOps menu)
+    const dashFor = (q: Record<string, string>) => {
+        const t = adoTarget(q);
+        const base = adoClient(t.project, t.env);
+        const client = q.adoProject ? base.forProject(str(q.adoProject, 'adoProject', { max: 64 })) : base;
+        return { ...t, client, web: `${client.orgUrl.replace(/\/$/, '')}/${encodeURIComponent(client.projectName)}` };
+    };
+    const dashOptions = new Map<string, { at: number; value: Awaited<ReturnType<typeof dashboardOptions>> }>();
+    const listParam = (v: unknown, name: string) => (typeof v === 'string' && v ? v.split('|').map((x) => str(x, name, { max: 400 })).slice(0, 30) : []);
+    app.get('/api/ado/release-dashboard/settings', async () => ({ settings: readDashSettings(opts.repoRoot), defaults: DASH_DEFAULTS }));
+    app.put('/api/ado/release-dashboard/settings', async (req) => {
+        let st: DashSettings;
+        try { st = validDashSettings((req.body as { settings?: unknown })?.settings); } catch (e) { throw new BadRequest((e as Error).message); }
+        writeDashSettings(opts.repoRoot, st);
+        dashOptions.clear();
+        return { settings: st };
+    });
+    app.get('/api/ado/release-dashboard/options', async (req) => {
+        const q = req.query as Record<string, string>;
+        const d = dashFor(q);
+        const key = `${d.project}|${d.env}|${d.client.projectName}`;
+        const hit = dashOptions.get(key);
+        if (hit && q.refresh !== 'true' && Date.now() - hit.at < 5 * 60_000) return { ...hit.value, adoProject: d.client.projectName };
+        const value = await dashboardOptions(d.client, readDashSettings(opts.repoRoot));
+        dashOptions.set(key, { at: Date.now(), value });
+        return { ...value, adoProject: d.client.projectName };
+    });
+    app.get('/api/ado/release-dashboard', async (req) => {
+        const q = req.query as Record<string, string>;
+        if (!q.release) throw new BadRequest('Choose a release.');
+        const d = dashFor(q);
+        const st = readDashSettings(opts.repoRoot);
+        const plan = q.plan ? Number(q.plan) : undefined;
+        if (plan !== undefined && (!Number.isInteger(plan) || plan < 1)) throw new BadRequest('Invalid test plan.');
+        const iterations = listParam(q.iterations, 'iterations');
+        let iterationDates = dashOptions.get(`${d.project}|${d.env}|${d.client.projectName}`)?.value.iterations;
+        if (iterations.length && !iterationDates) { try { iterationDates = (await dashboardOptions(d.client, st)).iterations; } catch { /* window: the last 30 days */ } }
+        const linked = new Set([...automatedScenarios(opts.repoRoot).keys()].map(Number).filter(Number.isFinite));
+        const dash = await collectDashboard(d.client, { release: str(q.release, 'release', { max: 200 }), areas: listParam(q.areas, 'areas'), iterations, plan, person: q.person ? str(q.person, 'person', { max: 200 }) : undefined },
+            st, { webBase: d.web, scenarioLinked: linked, iterationDates });
+        return { ...dash, adoProject: d.client.projectName, web: d.web };
+    });
+    app.post('/api/ado/release-dashboard/summary', async (req) => {
+        const b = (req.body ?? {}) as { dashboard?: Dashboard; model?: string };
+        if (!b.dashboard || typeof b.dashboard !== 'object' || typeof b.dashboard.release !== 'string') throw new BadRequest('Send the dashboard to summarise.');
+        const facts = summaryFacts(b.dashboard);
+        const r = await askOnce(missionAgent, { repoRoot: opts.repoRoot, title: `Release summary: ${b.dashboard.release}`, instructions: SUMMARY_INSTRUCTIONS,
+            message: `Dashboard data:\n${JSON.stringify(facts, null, 1).slice(0, 60_000)}`, timeoutMs: 120_000, ...(typeof b.model === 'string' && b.model ? { model: b.model.slice(0, 100) } : {}) });
+        if (!r.error && r.answer.trim()) return { by: 'copilot', text: maskAll(r.answer.trim()) };
+        return { by: 'rules', text: rulesSummary(b.dashboard), note: r.error ? `Copilot did not answer: ${r.error}` : undefined };
+    });
     app.get('/api/ado/pipelines/definitions', async (req) => {
         const q = req.query as Record<string, string>;
         const { p } = pipelinesFor(q);
@@ -1487,7 +1566,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const lines = Array.isArray(b.lines) && b.lines.length ? (b.lines as unknown[]).map((x) => posInt(x, 'line')).filter((l) => all.includes(l)) : all;
         if (!lines.length) throw new BadRequest(`No scenario in ${file}.`);
         const t = adoTarget({ ...(typeof b.project === 'string' ? { project: b.project } : { project: projectOf(file) ?? '' }), ...(typeof b.env === 'string' ? { env: b.env } : {}) } as Record<string, string>);
-        const config = resolveFor(t.project, t.env).values ?? {};
+        const config = configValues(t.project, t.env);
         const deps: FactsDeps = {
             readFile: (rel) => { try { const r = ws.read(rel); return r.binary ? null : r.content; } catch { return null; } },
             stepDefs: stepDefs(file), config, env: t.env,
@@ -2377,6 +2456,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             ...(b.variables && typeof b.variables === 'object' && !Array.isArray(b.variables) ? { variables: Object.fromEntries(Object.entries(b.variables as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])) } : {}),
             // "Azure DevOps results" for this run (Don't send / Send); left out: as the project is configured.
             ...(b.ado === true || b.ado === false ? { ado: b.ado } : b.ado !== undefined && b.ado !== null ? (() => { throw new BadRequest('Azure DevOps results: on or off.'); })() : {}),
+            ...(b.extraReports === true ? { extraReports: true } : {}),
             ...(b.debug && typeof b.debug === 'object' ? { debug: {
                 steps: (b.debug as Record<string, unknown>).steps === true,
                 pauseOnFailure: (b.debug as Record<string, unknown>).pauseOnFailure === true,
@@ -3082,8 +3162,23 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/healing', async (req) => {
         const r = healGroups(req.query as Record<string, string>);
         // Updated page objects: the line (found again for updates made before it was kept) and whether the change
-        // is still to commit, or in which commit it went.
-        const pending = new Set((await git.status().catch(() => ({ files: [] as Array<{ path: string }> }))).files.map((f) => f.path));
+        // is still to commit, or in which commit it went. Git is asked once, about those files only (a whole-repository
+        // status and one log per element were slow on a large repository or a network drive).
+        const changed = r.groups.map((g) => g.change).filter((c): c is NonNullable<typeof c> => !!c);
+        const files = [...new Set(changed.map((c) => c.file))];
+        const pending = new Set<string>();
+        const commits: Array<{ sha: string; subject: string; date: string; files: Set<string> }> = [];
+        if (files.length) {
+            const st = await runGit(['status', '--porcelain', '-z', '--', ...files], { cwd: opts.repoRoot, allowFailure: true, env: { GIT_LITERAL_PATHSPECS: '1' } });
+            for (const e of st.stdout.split('\0')) if (e.length > 3) pending.add(e.slice(3));
+            const since = changed.map((c) => c.at).filter(Boolean).sort()[0];
+            const lg = await runGit(['log', ...(since ? [`--since=${since}`] : []), '--format=%x01%H%x00%s%x00%aI', '--name-only', '--', ...files], { cwd: opts.repoRoot, allowFailure: true, env: { GIT_LITERAL_PATHSPECS: '1' } });
+            for (const block of lg.stdout.split('\x01').slice(1)) {
+                const [head, ...rest] = block.split('\n');
+                const [sha, subject, date] = head.split('\0');
+                if (sha) commits.push({ sha, subject, date, files: new Set(rest.map((x) => x.trim()).filter(Boolean)) });
+            }
+        }
         for (const g of r.groups) {
             const ch = g.change;
             if (!ch) continue;
@@ -3097,9 +3192,9 @@ export function createServer(opts: ServerOptions): StudioServer {
             }
             let commit: { sha: string; subject: string; date: string } | undefined;
             if (!pending.has(ch.file)) {
-                const lg = await runGit(['log', '-1', `--since=${ch.at}`, '--format=%H%x00%s%x00%aI', '--', ch.file], { cwd: opts.repoRoot, allowFailure: true });
-                const [sha, subject, date] = lg.stdout.trim().split('\0');
-                if (sha) commit = { sha, subject, date };
+                // The newest commit of the file since the change (git log lists the newest first).
+                const c = commits.find((x) => x.files.has(ch.file) && (!ch.at || Date.parse(x.date) >= Date.parse(ch.at) - 1000));
+                if (c) commit = { sha: c.sha, subject: c.subject, date: c.date };
             }
             Object.assign(ch, { uncommitted: pending.has(ch.file), ...(commit ? { commit } : {}) });
         }
@@ -3315,7 +3410,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 return [...new Set(out)];
             } catch { return []; }
         };
-        const values = (() => { try { return resolveFor(t.project, t.env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const values = configValues(t.project, t.env);
         const fw = (() => { try { return JSON.parse(fs.readFileSync(path.join(opts.repoRoot, 'node_modules', '@mdakhan.mak', 'cs-playwright-test-framework', 'package.json'), 'utf8')).version as string; } catch { return undefined; } })();
         commit ??= (await runGit(['rev-parse', '--short', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim() || undefined;
         const branch = (await runGit(['branch', '--show-current'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
@@ -5121,6 +5216,85 @@ export function createServer(opts: ServerOptions): StudioServer {
         log('load.browser.import', `Imported ${files.length} recorded browser path(s)`, { files: files.join(', ') });
         return { files };
     });
+    // UI load tests without the performance app: a browser path from a Studio recording (or a Playwright script), or
+    // from pages to open in turn. A preview unless `save`; saved as test/<project>/load/<name>.browser.json.
+    const saveBrowserPath = (project: string, d: BrowserPathDef): string => {
+        let file = `test/${project}/load/${slug(d.name)}.browser.json`;
+        for (let i = 2; fs.existsSync(path.join(opts.repoRoot, file)); i++) file = `test/${project}/load/${slug(d.name)}-${i}.browser.json`;
+        fs.mkdirSync(path.dirname(path.join(opts.repoRoot, file)), { recursive: true });
+        fs.writeFileSync(path.join(opts.repoRoot, file), JSON.stringify(d, null, 2) + '\n');
+        return file;
+    };
+    const pathBrowser = (v: unknown): BrowserPathDef['browser'] => (v === 'firefox' || v === 'webkit' ? v : 'chromium');
+    const pathName = (v: unknown): string => { const n = str(v, 'name', { max: 80 }).trim(); if (!/[\p{L}\p{N}]/u.test(n)) throw new BadRequest('Name the browser path (letters or digits).'); return n; };
+    app.post('/api/load/browser-paths/from-recording', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const script = str(b.script, 'script', { max: 2 * 1024 * 1024 });
+        const ts = require('typescript') as typeof import('typescript');
+        const conv = convertScript(ts, script, { testIdAttribute: typeof b.testIdAttribute === 'string' && /^[\w-]{1,60}$/.test(b.testIdAttribute) ? b.testIdAttribute : undefined });
+        if (!conv.actions.length) throw new BadRequest('Nothing recorded yet: record a few steps first.');
+        let made;
+        try { made = browserPathFromActions(name, conv.actions, { signInUntil: Number.isInteger(b.signIn) ? (b.signIn as number) : null, browser: pathBrowser(b.browser) }); } catch (e) { throw new BadRequest((e as Error).message); }
+        const skipped = [...conv.warnings, ...made.skipped];
+        if (b.save !== true) return { path: made.path, skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.record', `Saved the browser path ${made.path.name} from a recording`, { file });
+        return { path: made.path, skipped, steps: made.steps, file };
+    });
+    // A BDD UI scenario as browser users: a finished run of it made with TRACE_CAPTURE_MODE=always; its trace's browser
+    // actions, grouped by the scenario's BDD steps (src/load/browserFromTrace.ts).
+    app.post('/api/load/browser-paths/from-run', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const run = runner.get(str(b.run, 'run', { max: 80 }));
+        if (!run) throw new BadRequest('That run is no longer known: run the scenario again.');
+        if (run.request.project !== project) throw new BadRequest(`That run is of ${run.request.project}, not ${project}.`);
+        if (run.state === 'running') throw new BadRequest('The run has not finished yet.');
+        const reportDir = run.summary?.reportDir;
+        if (!reportDir) throw new BadRequest('The run wrote no report: was the scenario run?');
+        const runDir = path.dirname(reportDir);
+        let data: { suite?: { scenarios?: Array<{ name: string; status?: string; startTime?: string; endTime?: string }> } };
+        try { data = JSON.parse(fs.readFileSync(path.join(reportDir, 'report-data.json'), 'utf8')); } catch { throw new BadRequest('The run\'s report data cannot be read.'); }
+        const wanted = typeof b.scenario === 'string' && b.scenario ? b.scenario : undefined;
+        const sc = (data.suite?.scenarios ?? []).find((x) => !wanted || x.name === wanted);
+        if (!sc) throw new BadRequest(wanted ? `The run has no scenario "${wanted}".` : 'The run has no scenario.');
+        if (sc.status && sc.status !== 'passed') throw new BadRequest(`"${sc.name}" did not pass in that run (${sc.status}): a load test replays a passing run. Fix it and run it again.`);
+        const traces = (() => { try { return fs.readdirSync(path.join(runDir, 'traces')).filter((f) => f.endsWith('.zip')).map((f) => path.join(runDir, 'traces', f)); } catch { return []; } })();
+        if (!traces.length) throw new BadRequest('The run kept no browser trace: run the scenario with "As a load test" (TRACE_CAPTURE_MODE=always).');
+        // The scenario's trace: the one whose actions fall in the scenario's time.
+        const from = Date.parse(sc.startTime ?? '') || 0, to = Date.parse(sc.endTime ?? '') || Number.MAX_SAFE_INTEGER;
+        let calls: TraceCall[] | null = null;
+        for (const t of traces) {
+            let c: TraceCall[];
+            try { c = traceCalls(fs.readFileSync(t)); } catch { continue; }
+            const inside = c.filter((x) => x.t >= from - 5000 && x.t <= to + 5000).length;
+            if (inside && (!calls || inside > calls.filter((x) => x.t >= from - 5000 && x.t <= to + 5000).length)) calls = c;
+        }
+        if (!calls) throw new BadRequest('No browser trace of that scenario was found in the run.');
+        const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: project, env: run.request.env }) : {};
+        const secrets = { ...sensitiveConfig(opts.repoRoot, project, run.request.env, secretEnv), ...secretEnv };
+        let made;
+        try { made = browserPathFromTrace(name, calls, reportSteps(sc as Parameters<typeof reportSteps>[0]), { secrets, browser: pathBrowser(run.request.browser) }); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.bdd', `Saved the browser path ${made.path.name} from the scenario "${sc.name}"`, { file });
+        return { path: made.path, skipped: made.skipped, steps: made.steps, file };
+    });
+    app.post('/api/load/browser-paths/from-pages', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const name = pathName(b.name);
+        const pages = Array.isArray(b.pages) ? b.pages.filter((x): x is string => typeof x === 'string' && x.length <= 4000) : [];
+        let made;
+        try { made = browserPathFromPages(name, pages, pathBrowser(b.browser)); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (b.save !== true) return { path: made.path, skipped: made.skipped, steps: made.steps };
+        const file = saveBrowserPath(project, made.path);
+        log('load.browser.pages', `Saved the browser path ${made.path.name} (${pages.length} pages)`, { file });
+        return { path: made.path, skipped: made.skipped, steps: made.steps, file };
+    });
     app.delete('/api/load/scenario', async (req) => {
         const q = req.query as Record<string, string>;
         const file = str(q.file, 'file', { max: 300 });
@@ -6157,7 +6331,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 if (b.confirmActive !== true) throw new BadRequest('The active scan sends attacks (SQL injection, XSS…) to the site: confirm it is a test environment you may attack.');
                 if (project && b.env) {
                     const env = envParam(b.env);
-                    const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+                    const values = configValues(project, env);
                     const prot = protectedEnvironment(env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${env}` : null);
                     if (prot) throw new BadRequest(`${env} is protected (${prot}): no active scan there.`);
                 }
@@ -6358,7 +6532,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const b = body(req);
         const project = apiProject(b.project);
         const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
-        const values = (() => { try { return resolveFor(project, env).values ?? {}; } catch { return {} as Record<string, string>; } })();
+        const values = configValues(project, env);
         const url = (str(b.url, 'url', { optional: true, max: 2000 }) ?? '').trim() || values.BASE_URL || values.APP_URL || '';
         try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address to map.' : `No address: give one, or set BASE_URL for ${project}/${env}.`); }
         const n = personal().network;
@@ -6380,6 +6554,287 @@ export function createServer(opts: ServerOptions): StudioServer {
         const ideas = (Array.isArray(b.ideas) ? b.ideas : []).slice(0, 60).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { screen: String(o.screen ?? ''), title: String(o.title ?? ''), steps: Array.isArray(o.steps) ? (o.steps as unknown[]).map(String).slice(0, 30) : [], risk: (['high', 'medium', 'low'].includes(String(o.risk)) ? String(o.risk) : 'medium') as TestIdea['risk'], why: String(o.why ?? '') }; });
         if (!ideas.length) throw new BadRequest('Choose at least one test idea.');
         return { text: planText(str(b.app ?? 'the application', 'app', { max: 300 }), ideas) };
+    });
+    /**
+     * A commit made from HEAD with these files changed (null: deleted) — through a temporary index, so the working
+     * copy and the branch checked out are not touched — pushed as a new branch. Returns the commit.
+     */
+    const pushFilesAsBranch = async (files: Map<string, string | null>, message: string, branch: string): Promise<string> => {
+        if (!/^[\w./-]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) throw new BadRequest('Branch: letters, digits and . _ / - only.');
+        const head = (await runGit(['rev-parse', 'HEAD'], { cwd: opts.repoRoot })).stdout.trim();
+        const idx = path.join(os.tmpdir(), `cs-branch-index-${randomBytes(6).toString('hex')}`);
+        const env = { GIT_INDEX_FILE: idx };
+        let commit = '';
+        try {
+            await runGit(['read-tree', head], { cwd: opts.repoRoot, env });
+            for (const [file, text] of files) {
+                if (text === null) { await runGit(['update-index', '--force-remove', '--', file], { cwd: opts.repoRoot, env }); continue; }
+                const blob = (await runGit(['hash-object', '-w', '--stdin'], { cwd: opts.repoRoot, input: text })).stdout.trim();
+                const mode = (await runGit(['ls-tree', head, '--', file], { cwd: opts.repoRoot })).stdout.split(/\s+/)[0] || '100644';
+                await runGit(['update-index', '--add', '--cacheinfo', `${mode},${blob},${file}`], { cwd: opts.repoRoot, env });
+            }
+            const tree = (await runGit(['write-tree'], { cwd: opts.repoRoot, env })).stdout.trim();
+            commit = (await runGit(['commit-tree', tree, '-p', head, '-m', message], { cwd: opts.repoRoot })).stdout.trim();
+        } finally { fs.rmSync(idx, { force: true }); }
+        const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+        const name = remote.includes('origin') ? 'origin' : remote[0];
+        if (!name) throw new BadRequest('This repository has no remote to push to.');
+        const push = await runGit(['push', name, `${commit}:refs/heads/${branch}`], { cwd: opts.repoRoot, allowFailure: true });
+        if (push.code !== 0) throw new BadRequest(`Could not push ${branch}: ${push.stderr.trim().split('\n').pop()}`);
+        return commit;
+    };
+    // ---- UI changes after a deployment (explore/uiChanges.ts): the screens compared with the last map of the
+    // environment, every page-object locator looked for on them, and a new locator proposed for each one lost.
+    const uiChangesDir = (project: string) => path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'ui-changes', project);
+    const uiRead = <T,>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
+    const uiWrite = (f: string, v: unknown) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+    const uiChecksOf = (project: string): UiCheck[] => {
+        const dir = path.join(uiChangesDir(project), 'checks');
+        let files: string[] = [];
+        try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse(); } catch { return []; }
+        return files.slice(0, 30).map((f) => uiRead<UiCheck>(path.join(dir, f))).filter((x): x is UiCheck => !!x);
+    };
+    /** The project's page objects (every @CSPage class under test/<project>/). */
+    const projectPageObjects = (project: string): ExistingPage[] => {
+        const ts = require('typescript') as typeof import('typescript');
+        const out: ExistingPage[] = [];
+        const root = path.join(opts.repoRoot, 'test', project);
+        const walk = (dir: string, depth: number) => {
+            if (depth > 8 || out.length > 300) return;
+            let entries: fs.Dirent[] = [];
+            try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const e of entries) {
+                const a = path.join(dir, e.name);
+                if (e.isDirectory() && !['node_modules', 'dist', 'reports'].includes(e.name)) walk(a, depth + 1);
+                else if (e.isFile() && /\.ts$/.test(e.name) && !e.name.endsWith('.d.ts')) {
+                    try { const text = fs.readFileSync(a, 'utf8'); if (text.includes('@CSPage(')) out.push(...parsePageObjects(ts, text, path.relative(opts.repoRoot, a).split(path.sep).join('/'))); } catch { /* unreadable */ }
+                }
+            }
+        };
+        walk(root, 0);
+        return out;
+    };
+    let uiRunning: { project: string; env: string; at: string; step: string } | null = null;
+    const runUiCheck = async (o: { project: string; env: string; url?: string; maxPages?: number; extraUrls?: string[]; ignoreHttpsErrors?: boolean; trigger: UiCheck['trigger'] }): Promise<UiCheck> => {
+        if (uiRunning) throw new BadRequest(`A UI check of ${uiRunning.project} / ${uiRunning.env} is running: wait for it to finish.`);
+        const values = configValues(o.project, o.env);
+        const url = (o.url ?? '').trim() || values.BASE_URL || values.APP_URL || '';
+        try { if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(); } catch { throw new BadRequest(url ? 'An http(s) address of the application.' : `No address: give one, or set BASE_URL for ${o.project}/${o.env}.`); }
+        const pages = projectPageObjects(o.project);
+        if (!pages.length) throw new BadRequest(`No page objects (@CSPage classes) under test/${o.project}/.`);
+        const n = personal().network;
+        const proxy = n.proxyMode === 'manual' && n.proxyUrl ? { proxy: { server: n.proxyUrl, bypass: n.bypass.join(',') } } : {};
+        let pw: unknown;
+        try { pw = loadPlaywright(opts.repoRoot); } catch { pw = require('playwright'); }
+        const envDir = path.join(uiChangesDir(o.project), o.env.replace(/[^\w.-]/g, '_'));
+        const t0 = Date.now();
+        uiRunning = { project: o.project, env: o.env, at: new Date().toISOString(), step: 'Mapping the screens' };
+        try {
+            const map = await crawlApp(pw, { url, maxPages: Math.max(1, Math.min(150, o.maxPages ?? 40)), perPattern: 1, ignoreHttpsErrors: !!o.ignoreHttpsErrors, ...proxy, onPage: (u, i) => { if (uiRunning) uiRunning.step = `Mapping the screens (${i}): ${u}`; } });
+            const before = uiRead<{ screens: MapScreen[] }>(path.join(envDir, 'map.json'));
+            const changes = before ? mapDiff(before.screens, map.screens) : [];
+            const extra = (o.extraUrls ?? []).map((u) => { try { return new URL(u, url).toString(); } catch { return ''; } }).filter(Boolean);
+            const screenUrls = [...new Set([...map.screens.filter((x) => !x.error).map((x) => x.urls[0]), ...extra])];
+            const baseline = uiRead<Baseline>(path.join(envDir, 'baseline.json'));
+            const probe = await probePageObjects(pw, { urls: screenUrls, pages, baseline, ignoreHttpsErrors: !!o.ignoreHttpsErrors, ...proxy, onPage: (u, i) => { if (uiRunning) uiRunning.step = `Looking for the page objects' elements (${i}/${screenUrls.length}): ${u}`; } });
+            const check: UiCheck = {
+                id: `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`, project: o.project, env: o.env, url, at: new Date().toISOString(), ms: Date.now() - t0, trigger: o.trigger,
+                screens: { checked: probe.checked, changes, firstMap: !before }, pages: probe.pages, totals: totalsOf(probe.pages),
+                errors: [...map.errors, ...probe.errors].slice(0, 50),
+                notes: [...(probe.pages.some((p) => p.frames) ? ['Page objects inside frames are not checked yet.'] : []), ...(!baseline ? ['First check of this environment: what was found is the baseline; an element missing now is matched by its old locator and description (weaker guesses).'] : [])],
+            };
+            uiWrite(path.join(envDir, 'map.json'), { at: check.at, screens: map.screens });
+            uiWrite(path.join(envDir, 'baseline.json'), probe.baseline);
+            uiWrite(path.join(uiChangesDir(o.project), 'checks', `${check.id}.json`), check);
+            // Keep the last 30 checks.
+            try { const dir = path.join(uiChangesDir(o.project), 'checks'); for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort().reverse().slice(30)) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* */ }
+            log('ui.check', `UI check of ${o.project}/${o.env}: ${check.screens.changes.length} screen change(s); ${check.totals.missing} element(s) missing, ${check.totals.proposals} new locator(s) proposed`, { project: o.project, env: o.env, id: check.id });
+            return check;
+        } finally { uiRunning = null; }
+    };
+    /** The chosen proposals as edits of the page-object files (on the given text of each file). */
+    const uiEdits = (check: UiCheck, picks: Array<{ className: string; prop: string }>, textOf: (file: string) => string | null) => {
+        const ts = require('typescript') as typeof import('typescript');
+        const byFile = new Map<string, { before: string; after: string; changes: Array<{ className: string; prop: string; line: number; before: string; after: string }> }>();
+        for (const pk of picks) {
+            const pg = check.pages.find((x) => x.className === pk.className);
+            const el = pg?.elements.find((x) => x.prop === pk.prop);
+            if (!pg || !el?.proposal) throw new BadRequest(`No proposal for ${pk.className}.${pk.prop}.`);
+            let cur = byFile.get(pg.file);
+            if (!cur) { const t = textOf(pg.file); if (t === null) throw new BadRequest(`${pg.file} is not in the repository.`); cur = { before: t, after: t, changes: [] }; byFile.set(pg.file, cur); }
+            const e = proposeEdit(ts, cur.after, pg.className, el.prop, `${el.proposal.key}:${el.proposal.value}`);
+            if (!e) throw new BadRequest(`@CSGetElement "${el.prop}" of ${pg.className} was not found in ${pg.file}: it changed since the check.`);
+            cur.after = e.text;
+            cur.changes.push({ className: pg.className, prop: el.prop, line: e.line, before: e.before, after: e.after });
+        }
+        return byFile;
+    };
+    const uiPicks = (b: Record<string, unknown>) => {
+        const picks = (Array.isArray(b.picks) ? b.picks : []).slice(0, 200).map((x) => { const o = (x ?? {}) as Record<string, unknown>; return { className: str(o.className, 'className', { max: 200 }), prop: str(o.prop, 'prop', { max: 200 }) }; });
+        if (!picks.length) throw new BadRequest('Choose at least one proposed locator.');
+        return picks;
+    };
+    const uiCheckOf = (project: string, id: string) => {
+        if (!/^[\w-]{1,60}$/.test(id)) throw new BadRequest('Invalid check.');
+        const c = uiRead<UiCheck>(path.join(uiChangesDir(project), 'checks', `${id}.json`));
+        if (!c) throw new BadRequest('No such check.');
+        return c;
+    };
+    app.get('/api/ui-changes', async (req) => {
+        const q = req.query as Record<string, string>;
+        const project = apiProject(q.project);
+        const checks = uiChecksOf(project);
+        const pick = q.id ? checks.find((c) => c.id === q.id) ?? null : checks[0] ?? null;
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
+        return { checks: checks.map((c) => ({ id: c.id, env: c.env, at: c.at, trigger: c.trigger, totals: c.totals, screenChanges: c.screens.changes.length })), check: pick, running: uiRunning, branch: branch && branch !== 'HEAD' ? branch : null, pageObjects: projectPageObjects(project).length };
+    });
+    app.post('/api/ui-changes/check', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const env = b.env ? envParam(b.env) : ((discover(opts.repoRoot).environments[project] ?? [])[0] ?? 'dev');
+        const extraUrls = (Array.isArray(b.extraUrls) ? b.extraUrls : []).slice(0, 30).map((u) => str(u, 'address', { max: 2000 }));
+        try {
+            return await runUiCheck({ project, env, url: str(b.url, 'url', { optional: true, max: 2000 }) ?? '', maxPages: Number(b.maxPages) || 40, extraUrls, ignoreHttpsErrors: b.ignoreHttpsErrors === true, trigger: { kind: 'manual', by: opts.userName ?? 'you' } });
+        } catch (e) { if (e instanceof BadRequest) throw e; throw new BadRequest((e as Error).message.split('\n')[0]); }
+    });
+    app.post('/api/ui-changes/preview', async (req) => {
+        const b = body(req);
+        const check = uiCheckOf(apiProject(b.project), str(b.id, 'id', { max: 60 }));
+        const edits = uiEdits(check, uiPicks(b), (f) => { const r = ws.read(f); return r.binary ? null : r.content; });
+        return { files: [...edits.entries()].map(([file, e]) => ({ file, changes: e.changes })) };
+    });
+    app.post('/api/ui-changes/apply', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const check = uiCheckOf(project, str(b.id, 'id', { max: 60 }));
+        const picks = uiPicks(b);
+        if (b.mode !== 'pull-request') {
+            const hashes = new Map<string, string>();
+            const edits = uiEdits(check, picks, (f) => { const r = ws.read(f); if (r.binary) return null; hashes.set(f, r.hash); return r.content; });
+            for (const [file, e] of edits) ws.write(file, e.after, hashes.get(file)!);
+            log('ui.apply', `Updated ${picks.length} locator(s) in ${edits.size} page object file(s) from the UI check ${check.id}`, { project, files: [...edits.keys()].join(', ') });
+            return { mode: 'working-copy', files: [...edits.keys()] };
+        }
+        // A pull request: a commit made from HEAD (the working copy and the branch checked out are not touched),
+        // pushed as a new branch, then the pull request.
+        confirmed(b, 'pushing a branch and opening a pull request');
+        const branch = str(b.branch, 'branch', { max: 200 });
+        if (!/^[\w./-]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) throw new BadRequest('Branch: letters, digits and . _ / - only.');
+        const show = async (f: string) => { const r = await runGit(['show', `HEAD:${f}`], { cwd: opts.repoRoot, allowFailure: true }); return r.code === 0 ? r.stdout : null; };
+        const texts = new Map<string, string | null>();
+        for (const pk of picks) { const f = check.pages.find((x) => x.className === pk.className)?.file; if (f && !texts.has(f)) texts.set(f, await show(f)); }
+        const edits = uiEdits(check, picks, (f) => texts.get(f) ?? null);
+        const msg = `Update page-object locators after UI changes on ${check.env}\n\n${[...edits.values()].flatMap((e) => e.changes.map((c) => `- ${c.className}.${c.prop}: ${c.after.trim()}`)).join('\n')}`;
+        const commit = await pushFilesAsBranch(new Map([...edits.entries()].map(([f, e]) => [f, e.after])), msg, branch);
+        const { pr } = await prsFor(b as Record<string, string>);
+        const rows = [...edits.entries()].flatMap(([file, e]) => e.changes.map((c) => {
+            const el = check.pages.find((x) => x.className === c.className)?.elements.find((x) => x.prop === c.prop);
+            return `| ${c.className}.${c.prop} | \`${(el?.locator ?? '').replace(/\|/g, '\\|')}\` | \`${c.after.trim().replace(/\|/g, '\\|')}\` | ${el?.proposal?.confidence ?? ''}% | ${file} |`;
+        }));
+        const description = [`Locators of page objects that no longer find their element on **${check.env}** (${check.url}), found by the UI check of ${new Date(check.at).toLocaleString()}.`, '',
+            '| Element | Was | Now | Alike | File |', '|---|---|---|---|---|', ...rows, '', 'Run the scenarios that use these page objects before completing.'].join('\n');
+        try {
+            const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || `Page-object locators after UI changes on ${check.env}`, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
+            log('ui.pr', `Opened pull request ${r.id} with ${picks.length} locator update(s) from the UI check ${check.id}`, { id: r.id, branch });
+            return { mode: 'pull-request', files: [...edits.keys()], branch, commit, pr: r };
+        } catch (e) { throw new BadRequest(`The branch ${branch} was pushed, but the pull request could not be opened: ${(e as Error).message}`); }
+    });
+    // ---- The step and page-object library cleaned up (framework/library.ts): unused and duplicate steps and page
+    // objects, with fixes shown as changes, put in the working copy or opened as a pull request.
+    const libraryInput = (project: string) => {
+        const probe = `test/${project}/features/x.feature`;
+        const all = stepDefs(probe);
+        const defs = all.filter((d) => !d.builtIn && !d.notLoaded);
+        const builtIns = all.filter((d) => d.builtIn);
+        const files = new Set<string>();
+        const walk = (dir: string, depth: number) => {
+            if (depth > 8 || files.size > 600) return;
+            let entries: fs.Dirent[] = [];
+            try { entries = fs.readdirSync(path.join(opts.repoRoot, dir), { withFileTypes: true }); } catch { return; }
+            for (const e of entries) {
+                const rel = `${dir}/${e.name}`;
+                if (e.isDirectory() && !['node_modules', 'dist', 'reports'].includes(e.name)) walk(rel, depth + 1);
+                else if (e.isFile() && /\.ts$/.test(e.name) && !e.name.endsWith('.d.ts')) files.add(rel);
+            }
+        };
+        walk(`test/${project}`, 0);
+        walk('test/common', 0);
+        for (const d of defs) files.add(d.file);
+        const code = [...files].map((f) => { try { const r = ws.read(f); return r.binary ? null : { path: f, text: r.content }; } catch { return null; } }).filter((x): x is { path: string; text: string } => !!x);
+        return { defsFor: (f: string) => stepDefs(f), defs, builtIns, features: allFeatures(), code };
+    };
+    const libraryOf = (project: string) => analyseLibrary(require('typescript') as typeof import('typescript'), libraryInput(project));
+    app.get('/api/library', async (req) => {
+        const project = apiProject((req.query as Record<string, unknown>).project);
+        const t0 = Date.now();
+        const lib = libraryOf(project);
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.repoRoot, allowFailure: true })).stdout.trim();
+        return { project, ...lib, ms: Date.now() - t0, branch: branch && branch !== 'HEAD' ? branch : null };
+    });
+    /** The fixes of the chosen findings, planned on the given texts. */
+    const libraryPlan = (project: string, ids: string[], read: (f: string) => string | null) => {
+        const input = libraryInput(project);
+        const ts = require('typescript') as typeof import('typescript');
+        const lib = analyseLibrary(ts, input);
+        const chosen = ids.map((id) => lib.findings.find((f) => f.id === id));
+        const missing = ids.filter((_id, i) => !chosen[i]?.fix);
+        if (missing.length) throw new BadRequest(`Changed since the list was shown (look again): ${missing.slice(0, 5).join(', ')}.`);
+        const features = input.features.map((f) => ({ ...f, text: read(f.path) ?? f.text }));
+        return { findings: chosen as Array<(typeof lib.findings)[number]>, ...planFixes(ts, chosen.map((f) => f!.fix!), read, features, input.defsFor, input.code) };
+    };
+    const libraryIds = (b: Record<string, unknown>) => {
+        const ids = (Array.isArray(b.ids) ? b.ids : []).slice(0, 300).map((x) => str(x, 'id', { max: 1000 }));
+        if (!ids.length) throw new BadRequest('Choose at least one finding to fix.');
+        return ids;
+    };
+    const readWorking = (f: string) => { try { const r = ws.read(f); return r.binary ? null : r.content; } catch { return null; } };
+    const hunks = (before: string, after: string | null) => {
+        if (after === null) return [{ start: 1, lines: [{ kind: 'del' as const, text: `(the file is deleted: ${before.split('\n').length} lines)` }] }];
+        const d = lineDiff(before.split('\n'), after.split('\n'));
+        const out: Array<{ start: number; lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }> }> = [];
+        let line = 1, cur: (typeof out)[number] | null = null, lastChange = -99;
+        d.forEach((x, i) => {
+            const near = d.slice(Math.max(0, i - 2), i + 3).some((y) => y.kind !== 'same');
+            if (near) { if (!cur || i - lastChange > 5) { cur = { start: line, lines: [] }; out.push(cur); } cur.lines.push(x); if (x.kind !== 'same') lastChange = i; }
+            if (x.kind !== 'add') line++;
+        });
+        return out;
+    };
+    app.post('/api/library/preview', async (req) => {
+        const b = body(req);
+        const plan = libraryPlan(apiProject(b.project), libraryIds(b), readWorking);
+        return { files: plan.edits.map((e) => ({ path: e.path, deleted: e.after === null, hunks: hunks(e.before, e.after) })), problems: plan.problems, features: plan.features };
+    });
+    app.post('/api/library/apply', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const ids = libraryIds(b);
+        if (b.mode !== 'pull-request') {
+            const hashes = new Map<string, string>();
+            const plan = libraryPlan(project, ids, (f) => { try { const r = ws.read(f); if (r.binary) return null; hashes.set(f, r.hash); return r.content; } catch { return null; } });
+            if (plan.problems.length) throw new BadRequest(`Not changed: ${plan.problems.join(' ')}`);
+            for (const e of plan.edits) { if (e.after === null) await ws.remove(e.path); else ws.write(e.path, e.after, hashes.get(e.path) ?? null); }
+            log('library.apply', `Library clean-up: ${ids.length} fix(es) in ${plan.edits.length} file(s)`, { project, files: plan.edits.map((e) => e.path).join(', ').slice(0, 500) });
+            return { mode: 'working-copy', files: plan.edits.map((e) => e.path), features: plan.features };
+        }
+        confirmed(b, 'pushing a branch and opening a pull request');
+        const branch = str(b.branch, 'branch', { max: 200 });
+        // Planned on the last commit: the files the fixes touch (found on the working copy) are read from HEAD.
+        const touched = libraryPlan(project, ids, readWorking).edits.map((e) => e.path);
+        const head = new Map<string, string | null>();
+        for (const f of touched) { const r = await runGit(['show', `HEAD:${f}`], { cwd: opts.repoRoot, allowFailure: true }); head.set(f, r.code === 0 ? r.stdout : null); }
+        const plan = libraryPlan(project, ids, (f) => (head.has(f) ? head.get(f)! : readWorking(f)));
+        if (plan.problems.length) throw new BadRequest(`Not changed: ${plan.problems.join(' ')} (the pull request is made from the last commit: commit your changes first.)`);
+        const lines = plan.findings.map((f) => `- ${f.title} — ${FIX_TEXT[f.fix!.kind].toLowerCase()}`);
+        const commit = await pushFilesAsBranch(new Map(plan.edits.map((e) => [e.path, e.after])), `Clean up the step and page-object library (${project})\n\n${lines.join('\n')}`, branch);
+        const { pr } = await prsFor(b as Record<string, string>);
+        const description = [`Library clean-up of **${project}**: ${ids.length} change(s) in ${plan.edits.length} file(s), found and made by CS Test Studio.`, '', ...lines, '',
+            ...(plan.features.length ? ['Feature files reworded (each step keeps its values):', ...plan.features.map((f) => `- ${f}`), ''] : []), 'Run the features of this project before completing.'].join('\n');
+        try {
+            const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || `Step and page-object library clean-up (${project})`, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
+            log('library.pr', `Opened pull request ${r.id}: library clean-up of ${project} (${ids.length} fix(es))`, { id: r.id, branch });
+            return { mode: 'pull-request', files: plan.edits.map((e) => e.path), features: plan.features, branch, commit, pr: r };
+        } catch (e) { throw new BadRequest(`The branch ${branch} was pushed, but the pull request could not be opened: ${(e as Error).message}`); }
     });
     // ---- Production monitors: page checks and scenario runs on a schedule against live environments, uptime and
     // incidents, alerts after failures in a row. The team's definitions: .cs-studio/monitors.json; results on this
@@ -7703,7 +8158,89 @@ export function createServer(opts: ServerOptions): StudioServer {
     triggerTimer.unref?.();
     app.addHook('onClose', async () => { clearInterval(triggerTimer); for (const m of missions.running()) await missions.stop(m.id, 'the Studio closing').catch(() => undefined); });
     const missionId = (req: FastifyRequest) => { const id = str((req.params as { id: string }).id, 'id', { max: 40 }); if (!missions.get(id)) throw new NotFound('Mission not found: it may have been deleted.'); return id; };
-    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind });
+    // ---- Trust in a mission's work (agents/trust.ts): what the tests check now, reuse, the change in BDD terms,
+    // the verdict and the evidence pack. Worked out from the mission's base and commit; kept per commit.
+    const trustCache = new Map<string, TrustReview>();
+    const missionTrust = async (m: MissionRun): Promise<TrustReview | null> => {
+        if (!m.copy || !m.commit) return null;
+        const k = `${m.id}:${m.commit}`;
+        let t = trustCache.get(k);
+        if (!t) {
+            const ts = require('typescript') as typeof import('typescript');
+            const names = (await runGit(['diff', '--name-status', '--no-renames', m.copy.base, m.commit], { cwd: opts.repoRoot, allowFailure: true })).stdout.split('\n').filter(Boolean)
+                .map((l) => l.split('\t')).filter((x) => x.length >= 2 && /\.(feature|ts)$/i.test(x[1]) && !x[1].startsWith('node_modules/')).slice(0, 200);
+            const show = async (rev: string, f: string) => { const r = await runGit(['show', `${rev}:${f}`], { cwd: opts.repoRoot, allowFailure: true }); return r.code === 0 ? r.stdout : null; };
+            const files: ChangedFile[] = [];
+            for (const [st, f] of names) files.push({ path: f, status: (st[0] === 'A' ? 'A' : st[0] === 'D' ? 'D' : 'M'), before: st[0] === 'A' ? null : await show(m.copy.base, f), after: st[0] === 'D' ? null : await show(m.commit, f) });
+            const project = m.inputs.project || undefined;
+            const existing = stepDefs(project ? `test/${project}/features/x.feature` : undefined).filter((d) => !d.builtIn).map((d) => ({ pattern: d.pattern, file: d.file, line: d.line }));
+            const assertions = assertionChanges(ts, files);
+            t = { verdict: 'not-verified', why: '', assertions, reuse: reuseWarnings(ts, files, existing), bdd: bddSummary(ts, files), key: assertionKey(assertions) };
+            trustCache.set(k, t);
+        }
+        const v = m.verifications.at(-1);
+        const { verdict, why } = verdictOf({ ranTests: !!v && !v.reportOnly && v.runs.length > 0, passed: !!v?.passed, unchecked: v?.unchecked, assertions: t.assertions, signOff: m.signOff });
+        return { ...t, verdict, why, ...(m.signOff ? { signOff: m.signOff } : {}) };
+    };
+    /** Refuses taking the work while the tests check less and no one signed off. */
+    const trustGate = async (m: MissionRun) => {
+        const t = await missionTrust(m);
+        if (t?.verdict === 'needs-sign-off') throw new BadRequest(`The mission's tests check less or differently in ${t.assertions.length} place(s) (Review tab): sign off on them first.`);
+    };
+    const VERDICT_TEXT: Record<TrustReview['verdict'], string> = { verified: '✅ Verified by CS Test Studio', 'signed-off': '✅ Verified by CS Test Studio, with a sign-off', 'needs-sign-off': '⚠️ Needs a sign-off', 'not-verified': '❌ Not verified' };
+    /** The evidence pack: what was asked, what was done, how it was proven, what changed in what the tests check. */
+    const missionEvidence = (m: MissionRun, t: TrustReview | null) => {
+        const v = m.verifications.at(-1);
+        const lines = [`# ${m.title}`, '', `**${t ? VERDICT_TEXT[t.verdict] : missionLabel(m.state)}**${t ? ` — ${t.why}` : ''}`, '',
+            `Mission ${m.id} · ${m.key} · started ${new Date(m.createdAt).toLocaleString()} by ${m.trigger.kind === 'manual' ? m.trigger.by : m.trigger.kind}${m.model ? ` · model ${m.model}` : ''}`,
+            `Work: ${Math.round(m.used.activeMs / 60000)} min, ${m.used.modelCalls} model calls, ${m.used.attempts} verification attempt(s)${m.used.cost ? `, cost ${m.used.cost.toFixed(2)}` : ''}`, ''];
+        if (m.report?.summary) lines.push('## What the agent reports', '', m.report.summary, '');
+        if (t) {
+            const bd = t.bdd;
+            lines.push('## The change in BDD terms', '');
+            if (bd.scenarios.length) for (const s of bd.scenarios) lines.push(`- ${s.change === 'added' ? '➕' : s.change === 'removed' ? '➖' : '✏️'} ${s.change} — **${s.name}** (${s.file}): ${s.steps} step${s.steps === 1 ? '' : 's'}, ${s.checks} check${s.checks === 1 ? '' : 's'}`);
+            else lines.push('- No scenario added, changed or removed.');
+            lines.push(`- Steps: ${bd.steps.used} in the added or changed scenarios; ${bd.steps.newDefinitions.length} new step definition(s)${bd.steps.newDefinitions.length ? `: ${bd.steps.newDefinitions.map((x) => `"${x}"`).join(', ')}` : ''}`);
+            if (bd.elements.length) lines.push(`- Page-object elements: ${bd.elements.map((e) => `${e.change === 'added' ? '+' : '−'}${e.page}.${e.prop}`).join(', ')}`);
+            lines.push('', '## What the tests check', '');
+            if (!t.assertions.length) lines.push('No existing check was removed or changed.');
+            else { for (const a of t.assertions) lines.push(`- ${a.where} (${a.file}${a.line ? `:${a.line}` : ''}): ${a.kind.replace('-', ' ')} — \`${a.before}\`${a.after ? ` → \`${a.after}\`` : ''}`); if (t.signOff) lines.push('', `Signed off by ${t.signOff.by} on ${new Date(t.signOff.at).toLocaleString()}${t.signOff.note ? `: ${t.signOff.note}` : ''}.`); }
+            if (t.reuse.length) lines.push('', '## Reuse', '', ...t.reuse.map((r) => `- New step "${r.pattern}" (${r.file}:${r.line}) is ${r.same ? 'the same wording as' : 'worded like'} "${r.like}" (${r.likeWhere}).`));
+        }
+        if (v) {
+            lines.push('', '## How it was proven', '', `${v.passed ? 'Passed' : 'Failed'}: ${v.why}`);
+            for (const r of v.runs) lines.push(`- ${r.regression ? `Reached by the changes: ${r.feature ?? r.id}` : `Run ${r.id}`}: ${r.state}, ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`);
+            if (v.unchecked) lines.push(`- Not checked: ${v.unchecked}`);
+            for (const n of v.notes ?? []) lines.push(`- Note: ${n}`);
+            if (v.standards?.length) lines.push('', 'Standards notes (not blocking):', ...v.standards.slice(0, 15).map((f) => `- ${f.file ?? ''}${f.line ? `:${f.line}` : ''} ${f.rule}: ${f.message}`));
+        }
+        if (m.changes.length) lines.push('', '## Files', '', ...m.changes.map((c) => `- ${c.status === 'A' ? 'new' : c.status === 'D' ? 'deleted' : 'changed'}: ${c.path}`));
+        if (m.report?.bugs?.length) lines.push('', '## Application bugs found', '', ...m.report.bugs.map((b) => `- **${b.title}**: ${b.detail.split('\n')[0]}`));
+        return maskAll(lines.join('\n'));
+    };
+    // The verdict of finished missions, worked out in the background (the list shows it).
+    missions.onChange((m) => { if (MISSION_FINISHED.includes(m.state) && m.commit && !trustCache.has(`${m.id}:${m.commit}`)) void missionTrust(m).catch(() => undefined); });
+    app.get('/api/missions/:id/trust', async (req) => {
+        const m = missions.get(missionId(req))!;
+        try { return { trust: await missionTrust(m) }; } catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    app.post('/api/missions/:id/sign-off', async (req) => {
+        const b = body(req);
+        confirmed(b, 'signing off on the changes to what the tests check');
+        const m = missions.get(missionId(req))!;
+        const t = await missionTrust(m);
+        if (!t || !t.assertions.length) throw new BadRequest('Nothing to sign off: no test checks less than before.');
+        if (b.key !== t.key) throw new BadRequest('The changes to what the tests check are not the ones shown: look at them again.');
+        try { missions.signOff(m.id, opts.userName ?? 'you', t.key, typeof b.note === 'string' ? b.note : undefined); } catch (e) { throw new BadRequest((e as Error).message); }
+        log('mission.sign-off', `Signed off on ${t.assertions.length} change(s) to what the tests check in the mission ${m.title}`, { id: m.id });
+        return { trust: await missionTrust(missions.get(m.id)!) };
+    });
+    app.get('/api/missions/:id/evidence', async (req, reply) => {
+        const m = missions.get(missionId(req))!;
+        const t = await missionTrust(m).catch(() => null);
+        return reply.type('text/markdown; charset=utf-8').header('Content-Disposition', `attachment; filename="mission-${m.id}-evidence.md"`).send(missionEvidence(m, t));
+    });
+    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, ...(m.commit && trustCache.has(`${m.id}:${m.commit}`) ? { verdict: verdictOf({ ranTests: !!m.verifications.at(-1)?.runs.length && !m.verifications.at(-1)?.reportOnly, passed: !!m.verifications.at(-1)?.passed, assertions: trustCache.get(`${m.id}:${m.commit}`)!.assertions, signOff: m.signOff }).verdict } : {}), waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind, ...(m.model ? { model: m.model } : {}) });
     app.get('/api/missions', async () => {
         const f = readMissionsFile(opts.repoRoot);
         return {
@@ -7713,7 +8250,8 @@ export function createServer(opts: ServerOptions): StudioServer {
             agentTriggers: listAgents(opts.repoRoot).agents.filter((a) => a.mode === 'mission').flatMap((a) => (a.triggers ?? []).map((t) => ({ agent: a.id, name: a.name, ...t }))),
         };
     });
-    app.get('/api/missions/:id', async (req) => missions.get(missionId(req)));
+    // With the trust verdict, so the header says the same as the Review tab (a sign-off pending is not "verified").
+    app.get('/api/missions/:id', async (req) => { const m = missions.get(missionId(req))!; const t = MISSION_FINISHED.includes(m.state) ? await missionTrust(m).catch(() => null) : null; return { ...m, ...(t ? { verdict: t.verdict } : {}) }; });
     app.get('/api/missions/:id/shots/:file', async (req, reply) => {
         const f = missions.shot(missionId(req), str((req.params as { file: string }).file, 'file', { max: 40 }));
         if (!f) throw new BadRequest('No such screenshot.');
@@ -7726,6 +8264,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         try {
             const m = await missions.start(str(b.key, 'key', { max: 40 }), Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, String(v ?? '')])), {
                 autonomy: b.autonomy === 'supervised' ? 'supervised' : 'autonomous', queue: b.queue === true, unattended: b.unattended === true,
+                ...(b.model !== undefined && b.model !== null && b.model !== '' ? { model: b.model as string } : {}),
                 ...(b.unattended === true ? { trigger: { kind: 'pipeline' as const, by: opts.userName ?? 'pipeline' } } : {}),
                 // Passed as sent: a decimal, text or a number out of range is refused (missions.start), never dropped or rounded.
                 budget: Object.fromEntries(Object.entries(budget).filter(([k, v]) => ['minutes', 'modelCalls', 'attempts'].includes(k) && v !== undefined && v !== null)) as Record<string, number>,
@@ -7786,6 +8325,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/missions/:id/diff', async (req, reply) => reply.type('text/plain; charset=utf-8').send(maskAll(await missions.diff(missionId(req)))));
     app.post('/api/missions/:id/apply', async (req) => {
         confirmed(body(req), 'bringing the mission\'s changes into your working copy');
+        await trustGate(missions.get(missionId(req))!);
         try { const r = await missions.apply(missionId(req), opts.userName ?? 'you'); log('mission.apply', `Brought a mission's changes into the working copy (${r.files.length} files)`); return r; } catch (e) { throw new BadRequest((e as Error).message); }
     });
     app.post('/api/missions/:id/discard', async (req) => {
@@ -7800,17 +8340,15 @@ export function createServer(opts: ServerOptions): StudioServer {
         const m = missions.get(missionId(req))!;
         if (!MISSION_FINISHED.includes(m.state) || !m.commit || !m.copy) throw new BadRequest('Only a finished mission with changes can be published.');
         if (m.result) throw new BadRequest(`Already ${m.result.kind}.`);
+        await trustGate(m);
         const { pr } = await prsFor(b as Record<string, string>);
         const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
         const name = remote.includes('origin') ? 'origin' : remote[0];
         if (!name) throw new BadRequest('This repository has no remote to push to.');
         const push = await runGit(['push', name, `${m.copy.branch}:refs/heads/${m.copy.branch}`], { cwd: opts.repoRoot, allowFailure: true });
         if (push.code !== 0) throw new BadRequest(`Could not push ${m.copy.branch}: ${push.stderr.trim().split('\n').pop()}`);
-        const v = m.verifications.at(-1);
-        const description = [`**${missionLabel(m.state)}**${v?.passed ? ' — verified by CS Test Studio' : ''}`, '', m.report?.summary ?? '', '',
-            ...(m.report?.findings?.length ? ['### Findings', ...m.report.findings.map((f) => `- ${f.scenario ? `**${f.scenario}** ` : ''}${f.cause ? `(${f.cause}) ` : ''}${f.detail}${f.fixed ? ' — fixed' : ''}`), ''] : []),
-            ...(m.report?.bugs?.length ? ['### Application bugs found', ...m.report.bugs.map((x) => `- **${x.title}**: ${x.detail}`), ''] : []),
-            ...(v ? ['### Verification', `${v.why} ${v.passed ? 'Passed' : 'Failed'}${v.runs.length ? ` (${v.runs.map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join('; ')})` : ''}.`] : [])].join('\n');
+        // The evidence pack is the description (the verdict first, what changed in what the tests check, how it was proven).
+        const description = missionEvidence(m, await missionTrust(m).catch(() => null)).replace(/^# .*\n\n/, '');
         try {
             const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: m.copy.branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || m.title, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
             missions.published(m.id, r, opts.userName ?? 'you');
@@ -7962,8 +8500,153 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!r) throw new BadRequest('No such evaluation run.');
         return r;
     });
+    // ---- Rules: when something happens in Azure DevOps or the runs, do something, with approval (rules/rules.ts).
+    const ruleAdo = (project?: string) => { const t = adoTarget(project ? { project } : {}); const c = adoClient(t.project, t.env); return { c, web: `${c.orgUrl.replace(/\/$/, '')}/${encodeURIComponent(c.projectName)}` }; };
+    const ruleAgents = () => missionTemplates(opts.repoRoot).map((t) => t.key);
+    const rules = new RulesEngine({
+        repoRoot: opts.repoRoot,
+        stateFile: path.join(gitDirOf(opts.repoRoot), 'cs-studio', 'rules-state.json'),
+        agents: ruleAgents,
+        log: (a, t, d) => log(a, t, d),
+        pollers: {
+            workItemsInState: async (e, project) => {
+                const { c, web } = ruleAdo(project);
+                const where = [`[System.TeamProject] = @project`, `[System.State] = ${wiqlString(e.state)}`, `[System.ChangedDate] >= @today - 30`];
+                if (e.types?.length) where.push(`[System.WorkItemType] IN (${e.types.map(wiqlString).join(', ')})`);
+                if (e.tag) where.push(`[System.Tags] CONTAINS ${wiqlString(e.tag)}`);
+                if (e.areaPath) where.push(`[System.AreaPath] UNDER ${wiqlString(e.areaPath)}`);
+                const ids = (await c.post<{ workItems: Array<{ id: number }> }>('wit/wiql?$top=200', { query: `SELECT [System.Id] FROM WorkItems WHERE ${where.join(' AND ')} ORDER BY [System.ChangedDate] DESC` })).workItems.map((w) => w.id);
+                if (!ids.length) return [];
+                const r = await c.post<{ value: Array<{ id: number; fields: Record<string, any> }> }>('wit/workitemsbatch', { ids, fields: ['System.Title', 'System.WorkItemType', 'System.State', 'System.AssignedTo'], errorPolicy: 'omit' });
+                return (r.value ?? []).filter(Boolean).map((w) => ({ key: String(w.id), title: `${w.fields['System.WorkItemType']} #${w.id} ${w.fields['System.Title']} moved to ${w.fields['System.State']}`, url: `${web}/_workitems/edit/${w.id}`,
+                    vars: { workItem: String(w.id), title: String(w.fields['System.Title'] ?? ''), type: String(w.fields['System.WorkItemType'] ?? ''), state: String(w.fields['System.State'] ?? ''), assignedTo: String(w.fields['System.AssignedTo']?.displayName ?? ''), url: `${web}/_workitems/edit/${w.id}` } }));
+            },
+            deployments: async (e, project, known) => {
+                const { c } = ruleAdo(project);
+                const p = new Pipelines(c);
+                const re = new RegExp(e.pipeline, 'i');
+                const env = new RegExp(`(^|[^a-z0-9])${e.environment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i');
+                const out: Array<{ key: string; title: string; url: string; vars: Record<string, string> }> = [];
+                const defs = (await p.definitions({ top: 500 })).items.filter((d) => re.test(`${d.folder} ${d.name}`)).slice(0, 10);
+                for (const d of defs) {
+                    for (const run of (await p.runs({ pipelineId: d.id, top: 5 })).items) {
+                        const key = String(run.id);
+                        // A run seen before is not asked again; a run still going is asked again next time.
+                        if (known.has(key)) { out.push({ key, title: '', url: run.url, vars: {} }); continue; }
+                        let stages;
+                        try { stages = Pipelines.stages(await p.rawTimeline(run.id)); } catch { continue; }
+                        const mine = stages.filter((x) => env.test(`${x.name} ${x.identifier ?? ''}`) && !/smoke|test/i.test(`${x.name} ${x.identifier ?? ''}`));
+                        const deployed = mine.length > 0 && mine.every((x) => x.state === 'completed' && /succeeded/i.test(x.result ?? ''));
+                        if (!deployed) continue;
+                        out.push({ key, title: `${d.name} ${run.number} deployed to ${e.environment}`, url: run.url, vars: { pipeline: d.name, build: run.number, env: e.environment, runId: key, url: run.url } });
+                    }
+                }
+                return out;
+            },
+            pullRequests: async (e, project) => {
+                const { c, web } = ruleAdo(project);
+                const q = new URLSearchParams({ 'searchCriteria.status': 'active', $top: '100', ...(e.target ? { 'searchCriteria.targetRefName': `refs/heads/${e.target}` } : {}) });
+                const r = await c.get<{ value: Array<{ pullRequestId: number; title: string; repository: { name: string }; createdBy?: { displayName?: string }; targetRefName: string }> }>(`git/pullrequests?${q.toString()}`, 'project', 'Code (Read)');
+                return r.value.filter((x) => !e.repository || x.repository.name.toLowerCase() === e.repository.toLowerCase()).map((x) => {
+                    const url = `${web}/_git/${encodeURIComponent(x.repository.name)}/pullrequest/${x.pullRequestId}`;
+                    return { key: `${x.repository.name}/${x.pullRequestId}`, title: `Pull request !${x.pullRequestId} opened in ${x.repository.name}: ${x.title}`, url,
+                        vars: { repository: x.repository.name, pr: String(x.pullRequestId), title: x.title, author: x.createdBy?.displayName ?? '', target: x.targetRefName.replace(/^refs\/heads\//, ''), url } };
+                });
+            },
+            failing: (e) => {
+                const { catalog, runs, project } = qualityRuns(e.project ? { project: e.project } : { project: 'all' });
+                const report = buildQuality({ runs, catalog, window: Math.max(e.runs + 1, 10), project, gate: readQualityState().gate });
+                return report.scenarios.filter((x) => x.failingFor >= e.runs && !x.quarantined).map((x) => ({
+                    // One event a failing streak: the key holds the run the streak started in.
+                    key: `${x.key}\u0000${x.results.filter((r) => r.status !== 'skipped').slice(-x.failingFor)[0]?.run ?? ''}`,
+                    title: `${x.name} failed ${x.failingFor} runs in a row`,
+                    vars: { scenario: x.name, feature: x.feature, runs: String(x.failingFor), project: x.project ?? '', env: x.env ?? '', lastRun: x.lastRun },
+                }));
+            },
+        },
+        actions: {
+            runTests: async (a, why, approved) => {
+                const rr: RunRequest = { project: configProjectParam(a.project), env: envParam(a.env), ...(a.tags ? { tags: a.tags } : {}), headless: true };
+                try { buildArgs(rr); } catch (e) { throw new Error((e as Error).message); }
+                let values: Record<string, string> = {};
+                try { values = Object.fromEntries(resolveFor(rr.project, rr.env).entries.map((e) => [e.key, e.value ?? ''])); } catch { /* no config */ }
+                const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
+                if (prot && !approved) throw new ProtectedEnvironment(`${rr.env} is protected (${prot})`);
+                const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
+                const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env));
+                log('test.run', `${why}: started tests ${run.command.slice(1).join(' ')}`, { id: run.id, ...(prot ? { protected: prot } : {}) });
+                return { id: run.id };
+            },
+            mission: async (agent, inputs, why) => {
+                const m = await missions.start(agent, inputs, { trigger: { kind: 'rule', by: 'rule', ref: why.slice(0, 200) }, queue: true });
+                return { id: m.id, title: m.title };
+            },
+            comment: async (vars, textIn, project) => {
+                const { c } = ruleAdo(project);
+                const t = maskAll(textIn);
+                if (vars.workItem) {
+                    await c.post(`wit/workItems/${encodeURIComponent(vars.workItem)}/comments?api-version=7.1-preview.4`, { text: t }, 'project', 'Work Items (Read & write)');
+                    return `Commented on work item #${vars.workItem}`;
+                }
+                if (vars.repository && vars.pr) {
+                    await c.post(`git/repositories/${encodeURIComponent(vars.repository)}/pullRequests/${encodeURIComponent(vars.pr)}/threads`, { comments: [{ parentCommentId: 0, content: t, commentType: 1 }], status: 1 }, 'project', 'Code (Read & write)');
+                    return `Commented on pull request !${vars.pr}`;
+                }
+                throw new Error('Nothing to comment on: the event has no work item or pull request.');
+            },
+            uiCheck: async (a, why) => {
+                const c = await runUiCheck({ project: configProjectParam(a.project), env: envParam(a.env), trigger: { kind: 'rule', by: 'rule', ref: why.slice(0, 200) } });
+                const t = c.totals;
+                return { id: c.id, project: c.project, summary: `UI check: ${c.screens.firstMap ? 'first map of the screens' : `${c.screens.changes.length} screen change(s)`}; ${t.missing} of ${t.elements} page-object element(s) missing, ${t.proposals} new locator(s) proposed` };
+            },
+            notify: async (title, textIn) => {
+                const chans = notifyChannels().filter((c) => c.enabled);
+                const note = { id: `rule:${Date.now()}`, kind: 'rule', title: maskAll(title), detail: maskAll(textIn), source: { type: 'rule', id: 'rules', title: 'Rules' }, at: new Date().toISOString() };
+                let sent = 0;
+                for (const c of chans) { const url = webhookOf(c); if (!url) continue; const d = await deliverInbox(c, url, note, netConnection()); recordDelivery(d); if (d.ok) sent++; }
+                return sent ? `Sent to ${sent} channel${sent === 1 ? '' : 's'}` : 'No notification channel is set up (Settings → Notifications): kept in the activity only';
+            },
+        },
+    });
+    const rulesView = () => {
+        const { rules: list, problems, raw } = rules.rules();
+        return { rules: list, problems, version: contentVersion(raw), firings: rules.firings().slice(0, 100), agents: missionTemplates(opts.repoRoot).map((t) => ({ key: t.key, title: t.title, inputs: t.inputs.map((i) => ({ key: i.key, label: i.label, required: !!i.required })) })),
+            events: EVENT_VARS, file: RULES_FILE };
+    };
+    app.get('/api/rules', async () => rulesView());
+    app.put('/api/rules', async (req) => {
+        const b = body(req) as { rules?: unknown[]; version?: string; force?: boolean };
+        if (!Array.isArray(b.rules)) throw new BadRequest('Send the rules.');
+        checkVersion(b.version, contentVersion(rules.rules().raw), b.force);
+        const agentsKnown = ruleAgents();
+        const old = new Map(rules.rules().rules.map((r) => [r.id, r]));
+        let list: Rule[];
+        try { list = b.rules.map((r) => validEventRule(r, { agents: agentsKnown })); writeRules(opts.repoRoot, list.map((r) => (JSON.stringify({ ...old.get(r.id), updatedAt: undefined, updatedBy: undefined }) === JSON.stringify({ ...r, updatedAt: undefined, updatedBy: undefined }) ? r : { ...r, updatedAt: new Date().toISOString(), updatedBy: opts.userName ?? 'unknown' }))); }
+        catch (e) { throw new BadRequest((e as Error).message); }
+        log('rules.save', `Saved ${list.length} rule(s)`, { file: RULES_FILE });
+        return rulesView();
+    });
+    app.post('/api/rules/check', async () => { const fired = await rules.check(); return { fired: fired.length, ...rulesView() }; });
+    app.post('/api/rules/preview', async (req) => {
+        let r: Rule;
+        try { r = validEventRule((body(req) as { rule?: unknown }).rule, { agents: ruleAgents() }); } catch (e) { throw new BadRequest((e as Error).message); }
+        const found = await rules.preview(r);
+        return { matches: found.filter((h) => h.title).slice(0, 20).map((h) => ({ title: h.title, url: h.url, vars: h.vars })), total: found.filter((h) => h.title).length };
+    });
+    app.post('/api/rules/events/:id', async (req) => {
+        const b = body(req) as { action?: string };
+        if (b.action !== 'approve' && b.action !== 'reject') throw new BadRequest('approve or reject.');
+        try { await rules.decide(str((req.params as { id: string }).id, 'id', { max: 80 }), b.action === 'approve', opts.userName ?? 'unknown'); } catch (e) { throw new BadRequest((e as Error).message); }
+        return rulesView();
+    });
+    // Azure DevOps rules every 5 minutes (only while one is on); "keeps failing" rules after each run.
+    const rulesTimer = setInterval(() => { if (rules.hasPolled()) void rules.check(['work-item-state', 'deployed', 'pull-request']).catch(() => undefined); }, Number(process.env.CS_STUDIO_RULES_TICK_MS) || 5 * 60_000);
+    rulesTimer.unref?.();
+    app.addHook('onClose', async () => { clearInterval(rulesTimer); });
+    runner.on('ended', () => { if (rules.hasPolled(['keeps-failing'])) void rules.check(['keeps-failing']).catch(() => undefined); });
     // ---- The inbox: everything agents wait for a person on (agents/inbox.ts), answered in place, sent to channels once.
-    const inboxItems = () => collectInbox({ missions: () => missions.list(), conversations: () => agents.conversationsWaiting(), evaluations: () => evals.latestAll() });
+    const inboxItems = () => collectInbox({ missions: () => missions.list(), conversations: () => agents.conversationsWaiting(), evaluations: () => evals.latestAll(),
+        rules: () => { const all = rules.rules().rules; return rules.waiting().map((f) => ({ id: f.id, rule: f.rule, ruleName: f.ruleName, title: f.title, at: f.at, note: f.note, actions: (all.find((r) => r.id === f.rule)?.then ?? []).map(describeAction) })); } });
     const inboxNotifier = new InboxNotifier((item) => {
         for (const c of notifyChannels().filter((x) => x.enabled && x.inbox)) {
             const url = webhookOf(c);
@@ -7974,6 +8657,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     // What waits now is not sent again; from here on each new item is sent once (at once for missions, else within 5 s).
     inboxCheck();
     missions.onChange(() => inboxCheck());
+    rules.onChange(() => inboxCheck());
     const inboxTimer = setInterval(inboxCheck, 5000);
     inboxTimer.unref?.();
     app.addHook('onClose', async () => { clearInterval(inboxTimer); });
@@ -7991,6 +8675,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             if (type === 'm' && part === 'cp') missions.answer(sid, rest, str(b.text, 'text', { max: 20000 }), by);
             else if (type === 'm' && part === 'ap') missions.approve(sid, rest, action === 'approve' ? 'once' : action === 'approve-session' ? 'session' : 'reject', by);
             else if (type === 'c') agents.decide(sid, part, action === 'approve' ? 'once' : action === 'approve-session' ? 'session' : 'reject');
+            else if (type === 'r') await rules.decide(id.slice(2), action === 'approve', by);
             else throw new Error('Nothing to do here: open it.');
         } catch (e) { throw new BadRequest((e as Error).message); }
         log('inbox.act', `${by} ${action === 'answer' ? 'answered' : action === 'reject' ? 'rejected' : 'approved'} from the inbox: ${item.title.slice(0, 200)}`, { inbox: id });
@@ -8027,6 +8712,11 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.post('/api/agent-builder/check-triggers', async () => ({ started: (await polled.check()).map((m) => ({ id: m.id, title: m.title })) }));
 
     app.get('/api/agents/sessions', async () => ({ sessions: agents.list() }));
+    // Another model for a conversation, from its next message on.
+    app.post('/api/agents/sessions/:id/model', async (req) => {
+        const id = str((req.params as { id: string }).id, 'id', { max: 80 });
+        try { return await agents.setModel(id, str(body(req).model, 'model', { max: 120 })); } catch (e) { throw agentErr(e); }
+    });
     app.post('/api/agents/sessions', async (req) => {
         const b = body(req);
         let profile;
@@ -8036,7 +8726,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             if (a.mode !== 'assistant') throw new BadRequest(`${a.name} is a mission agent: start it from Missions.`);
             profile = profileOf(a);
         }
-        try { return await agents.create({ title: typeof b.title === 'string' ? b.title : profile?.name, workflow: typeof b.workflow === 'string' ? b.workflow : undefined, ...(profile ? { profile } : {}) }); } catch (e) { throw agentErr(e); }
+        try { return await agents.create({ title: typeof b.title === 'string' ? b.title : profile?.name, workflow: typeof b.workflow === 'string' ? b.workflow : undefined, ...(profile ? { profile } : {}), ...(typeof b.model === 'string' && b.model ? { model: b.model } : {}) }); } catch (e) { throw agentErr(e); }
     });
     app.delete('/api/agents/sessions/:id', async (req) => { await agents.remove(str((req.params as { id: string }).id, 'id', { max: 80 })); return { ok: true }; });
     app.post('/api/agents/sessions/:id/messages', async (req) => {

@@ -2,9 +2,9 @@ import React from 'react';
 import { useSwitchBranch } from './branchSwitch';
 import { Alert, App, Badge, Button, Divider, Drawer, Dropdown, Form, Input, Layout, Menu, Modal, Result, Select, Space, Tooltip, Typography } from 'antd';
 import {
-    ArrowLeftOutlined, LeftOutlined, RightOutlined,
+    ArrowLeftOutlined, HomeOutlined, LeftOutlined, RightOutlined,
     ApiOutlined, ArrowDownOutlined, DashboardOutlined, DatabaseOutlined, FilePdfOutlined, FieldTimeOutlined, LineChartOutlined, PlayCircleOutlined, RiseOutlined, SwapOutlined, ArrowUpOutlined, BranchesOutlined, CloudSyncOutlined, DownOutlined, EnvironmentOutlined,
-    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, TableOutlined, NodeIndexOutlined, HeartOutlined, AuditOutlined, ThunderboltOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, SettingOutlined, SunOutlined,
+    VideoCameraOutlined, RobotOutlined, CloudServerOutlined, CodeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PullRequestOutlined, ExperimentOutlined, SafetyCertificateOutlined, CheckSquareOutlined, AimOutlined, ApartmentOutlined, BuildOutlined, ReadOutlined, BellOutlined, MedicineBoxOutlined, EyeOutlined, SecurityScanOutlined, TableOutlined, NodeIndexOutlined, HeartOutlined, AuditOutlined, ThunderboltOutlined, HistoryOutlined, LockOutlined, MergeCellsOutlined, MoonOutlined, PlusOutlined, ProfileOutlined, DeploymentUnitOutlined, DiffOutlined, ClearOutlined, SettingOutlined, SunOutlined,
     InboxOutlined,
 } from '@ant-design/icons';
 import { api, GateResult, hasToken, LogEntry, setProtectedRunConfirm } from './api';
@@ -54,12 +54,19 @@ import { Healing } from './pages/Healing';
 import { VisualReview } from './pages/VisualReview';
 import { TestPlans } from './pages/TestPlans';
 import { Coverage } from './pages/Coverage';
+import { ReleaseDashboard } from './pages/ReleaseDashboard';
+import { Rules } from './pages/Rules';
+import { UiChanges } from './pages/UiChanges';
+import { Library } from './pages/Library';
 import { ScanGate } from './components/ScanGate';
 import { MergeDialog } from './components/MergeDialog';
+import { Home } from './pages/Home';
+import { GoToAction, GoToPalette, NavControls, ShortcutHelp, useNavShortcuts } from './components/Navigation';
 
-type Page = 'code' | 'testplans' | 'coverage' | 'runs' | 'quality' | 'healing' | 'visual' | 'security' | 'appmap' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
+type Page = 'home' | 'code' | 'testplans' | 'coverage' | 'release' | 'rules' | 'runs' | 'quality' | 'healing' | 'library' | 'visual' | 'security' | 'appmap' | 'uichanges' | 'monitors' | 'appcoverage' | 'recorder' | 'agents' | 'api' | 'api-runner' | 'api-history' | 'api-mocks' | 'contracts' | 'faults' | 'perf' | 'perf-runs' | 'perf-trends' | 'perf-compare' | 'db' | 'testdata' | 'pdf' | 'git' | 'prs' | 'work' | 'pipelines' | 'env' | 'secrets' | 'pipeline' | 'activity' | 'settings' | 'health' | 'notify' | 'missions' | 'knowledge' | 'agent-builder' | 'inbox';
 /** Title and one line on what the screen is for (shown at the top of each screen). */
 const PAGE_INFO: Record<Page, { title: string; about: string }> = {
+    home: { title: 'My day', about: '' },
     code: { title: 'Code', about: '' },
     runs: { title: 'Run tests', about: 'Pick features, tags or scenarios and run them on this computer.' },
     visual: { title: 'Visual review', about: 'Screenshots and accessibility checks from the runs: see what changed and approve it as the new baseline.' },
@@ -68,6 +75,8 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     contracts: { title: 'API contracts', about: 'What your tests send to an API and get back, as a Pact contract the API\'s team verifies; and OpenAPI changes that break consumers.' },
     appcoverage: { title: 'App coverage', about: 'Which code of the application each test runs (its Node.js inspector), the lines no test runs, and the tests to run for a change.' },
     monitors: { title: 'Monitors', about: 'A page or read-only scenarios checked on a schedule against a live environment: uptime, response times, incidents and alerts.' },
+    library: { title: 'Library clean-up', about: 'Steps and page objects never used or there twice, and the changes that remove or merge them: each shown before it is made.' },
+    uichanges: { title: 'UI changes', about: 'After a deployment: what changed on the screens, which page-object locators no longer find their element, and new ones to apply.' },
     appmap: { title: 'App map', about: 'The application\'s screens and forms, which ones the tests open, and test ideas for the rest: pick them and let a mission write and run the tests.' },
     security: { title: 'Security', about: 'Passive security checks of the traffic your tests make (UI and API runs) or of a site, and ZAP when the team has one: what an attacker could use and how to fix it.' },
     healing: { title: 'Healed locators', about: 'Elements the framework found with another locator than the page object\'s: update the page object or dismiss.' },
@@ -90,6 +99,8 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     db: { title: 'Database', about: 'Query the project\'s databases with its own settings, browse tables, save queries and turn them into tests.' },
     git: { title: 'Source control', about: 'Commit your changes, switch branches, look at history and stashes.' },
     prs: { title: 'Pull requests', about: 'Review a pull request, run its tests and vote.' },
+    release: { title: 'Release dashboard', about: '' },
+    rules: { title: 'Rules', about: 'When something happens in Azure DevOps or the runs, do something: with approval.' },
     coverage: { title: 'Requirements coverage', about: 'Each requirement with the test cases that test it, the scenarios that automate them, and their latest results.' },
     testplans: { title: 'Test plans', about: 'Test plans, suites and test cases in Azure DevOps, their latest outcomes, and the scenarios that automate them.' },
     pipelines: { title: 'Pipelines', about: 'Pipeline runs in Azure DevOps and their test results.' },
@@ -102,7 +113,7 @@ const PAGE_INFO: Record<Page, { title: string; about: string }> = {
     settings: { title: 'Settings', about: 'Your name on commits, Azure DevOps and network. Kept on this computer only.' },
     activity: { title: 'Activity', about: 'What was done with the Studio in this project.' },
 };
-const PAGES: Page[] = ['code', 'testplans', 'coverage', 'runs', 'quality', 'healing', 'visual', 'security', 'appmap', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
+const PAGES: Page[] = ['home', 'code', 'testplans', 'coverage', 'release', 'rules', 'runs', 'quality', 'healing', 'library', 'visual', 'security', 'appmap', 'uichanges', 'monitors', 'appcoverage', 'recorder', 'agents', 'api', 'api-runner', 'api-history', 'api-mocks', 'contracts', 'faults', 'perf', 'perf-runs', 'perf-trends', 'perf-compare', 'db', 'testdata', 'pdf', 'git', 'prs', 'work', 'pipelines', 'env', 'secrets', 'pipeline', 'activity', 'settings', 'health', 'notify', 'missions', 'knowledge', 'agent-builder', 'inbox'];
 
 /** Runs against a protected (production-like) environment: the user confirms each one. */
 function ProtectedRunPrompt() {
@@ -146,21 +157,6 @@ function placeName(hash: string): string {
     const last = parts.length ? parts[parts.length - 1].split('/').pop()! : '';
     const item = last && !/^\d+$/.test(last) ? last : parts.length > 1 ? parts[parts.length - 2].split('/').pop()! : last;
     return item ? `${page} › ${item.length > 40 ? item.slice(0, 39) + '…' : item}` : page;
-}
-
-/** The Studio's own Back and Forward (the browser's buttons and Alt+← / Alt+→ do the same). */
-function BackForward() {
-    const { back, forward, go } = useBackForward();
-    return (
-        <Space.Compact>
-            <Tooltip title={back === null ? 'Nothing to go back to' : `Back to ${back ? placeName(back) : 'the previous screen'} (Alt+←)`}>
-                <Button icon={<LeftOutlined />} aria-label={back === null ? 'Back (nothing to go back to)' : `Back to ${back ? placeName(back) : 'the previous screen'}`} disabled={back === null} onClick={() => go(-1)} />
-            </Tooltip>
-            <Tooltip title={forward === null ? 'Nothing to go forward to' : `Forward to ${forward ? placeName(forward) : 'the next screen'} (Alt+→)`}>
-                <Button icon={<RightOutlined />} aria-label={forward === null ? 'Forward (nothing to go forward to)' : `Forward to ${forward ? placeName(forward) : 'the next screen'}`} disabled={forward === null} onClick={() => go(1)} />
-            </Tooltip>
-        </Space.Compact>
-    );
 }
 
 function BranchMenu() {
@@ -422,7 +418,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     const page: Page = PAGES.includes(route[0] as Page) ? route[0] as Page : 'git';
     React.useEffect(() => {
         if (PAGES.includes(route[0] as Page)) { try { localStorage.setItem('cs-studio-page', route[0]); } catch { /* ignore */ } return; }
-        let last: Page = 'git';
+        let last: Page = 'home';
         try { const p = localStorage.getItem('cs-studio-page') as Page; if (PAGES.includes(p)) last = p; } catch { /* ignore */ }
         // An address that is not a screen (an old bookmark, a typo): said, then the last screen is shown.
         if (route[0]) shellMessage.warning(`"#/${route.join('/')}" is not a Studio screen: showing ${PAGE_INFO[last].title} instead.`);
@@ -489,6 +485,21 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
     // Copilot panel (every screen) and the screen it is told about.
     const [agentOpen, setAgentOpen] = React.useState(false);
+    // Go to anything (Ctrl+K) and the keyboard shortcuts (?).
+    const [goToOpen, setGoToOpen] = React.useState(false);
+    const [helpOpen, setHelpOpen] = React.useState(false);
+    useNavShortcuts(React.useCallback(() => setGoToOpen(true), []), React.useCallback(() => setHelpOpen(true), []));
+    const screens = React.useMemo(() => (Object.entries(PAGE_INFO) as Array<[Page, { title: string; about: string }]>).map(([p, i]) => ({ page: p, title: i.title, about: i.about })), []);
+    const goToActions: GoToAction[] = [
+        { key: 'copilot', label: 'Ask Copilot', hint: 'Open the Copilot chat (Ctrl+I)', run: () => setAgentOpen(true) },
+        { key: 'run', label: 'Run tests', hint: 'Pick features, tags or scenarios and run them', run: () => navigate(['runs'], false, { menu: true }) },
+        { key: 'record', label: 'Record a test', hint: 'Record a browser session as a framework feature', run: () => navigate(['recorder'], false, { menu: true }) },
+        { key: 'load', label: 'New load test', hint: 'Performance: browser, API or database users', run: () => navigate(['perf'], false, { menu: true }) },
+        { key: 'query', label: 'Query a database', hint: 'Database screen', run: () => navigate(['db'], false, { menu: true }) },
+        { key: 'health', label: 'Health check', hint: 'Tools, framework, browsers, configuration', run: () => navigate(['health'], false, { menu: true }) },
+        { key: 'theme', label: dark ? 'Light theme' : 'Dark theme', hint: 'Switch the theme', run: onToggleTheme },
+        { key: 'keys', label: 'Keyboard shortcuts', hint: '?', run: () => setHelpOpen(true) },
+    ];
     // Two conversations side by side: the panel is wider.
     const [agentWide, setAgentWide] = React.useState(false);
     const closeAgent = React.useCallback(() => setAgentOpen(false), []);
@@ -500,6 +511,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     // Screens stay loaded when hidden: a dialog still open on the screen left behind is closed with it.
     const prevPage = React.useRef(page);
     React.useEffect(() => { if (prevPage.current !== page) { Modal.destroyAll(); questionClosed(); prevPage.current = page; } }, [page]);
+    // The current screen's menu item in view (a screen low in the menu, opened from a link or Go to).
+    React.useEffect(() => { const t = window.setTimeout(() => document.querySelector('.side-menu .ant-menu-item-selected')?.scrollIntoView({ block: 'nearest' }), 50); return () => window.clearTimeout(t); }, [page]);
     React.useEffect(() => { setAgentScreen({ page: PAGE_INFO[page].title, screen: page, route: route.join('/') }); }, [page, route.join('/')]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => {
         const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); setAgentOpen((o) => !o); } };
@@ -510,16 +523,21 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
     }, []);
     const changes = status?.files.length ?? 0;
     // The project's logo (logo.png, as in the HTML report) in place of the CS mark, and as the tab's icon.
+    // logo.png is white (the dark theme); logo-light.png is for the light theme. A light theme without logo-light.png
+    // shows logo.png on a dark backing, so a white logo stays visible.
     const [logo, setLogo] = React.useState<string | null>(null);
+    const [logoBacked, setLogoBacked] = React.useState(false);
     React.useEffect(() => {
-        // A newer request (another repository) wins; an image is released only once another one replaced it.
+        // A newer request (another repository, the other theme) wins; an image is released only once another one replaced it.
         let stale = false;
-        api.brandLogo().catch(() => null).then((u) => {
+        api.brandLogo(dark ? 'dark' : 'light').catch(() => null).then((r) => {
+            const u = r?.url ?? null;
             if (stale) { if (u) URL.revokeObjectURL(u); return; }
+            setLogoBacked(!dark && r?.variant === 'dark');
             setLogo((old) => { if (old && old !== u) setTimeout(() => URL.revokeObjectURL(old), 1000); return u; });
         });
         return () => { stale = true; };
-    }, [repoRoot]);
+    }, [repoRoot, dark]);
     React.useEffect(() => {
         let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
         if (!logo) { link?.remove(); return; }
@@ -532,12 +550,12 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
             <Layout.Header style={{ display: 'flex', alignItems: 'center', gap: 16, paddingInline: 16, height: 56, lineHeight: '56px', background: dark ? '#141414' : '#fff', borderBottom: '1px solid var(--panel-border)' }}>
                 <Space size={10}>
                     {logo
-                        ? <img src={logo} alt="" className="app-logo" style={{ height: 32, maxWidth: 140, objectFit: 'contain', display: 'block' }} />
+                        ? <img src={logo} alt="" className="app-logo" style={{ height: 32, maxWidth: 140, objectFit: 'contain', display: 'block', ...(logoBacked ? { background: '#1f1f1f', borderRadius: 6, padding: '3px 6px', boxSizing: 'border-box' } : {}) }} />
                         : <div style={{ width: 28, height: 28, borderRadius: 6, background: '#93186C', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 13, lineHeight: 1 }}>CS</div>}
                     <Typography.Text strong style={{ fontSize: 15 }}>Test Studio</Typography.Text>
                 </Space>
                 <Divider type="vertical" />
-                <BackForward />
+                <NavControls placeName={placeName} onGoTo={() => setGoToOpen(true)} />
                 <RepoSwitcher repoRoot={repoRoot} />
                 <BranchMenu />
                 {status?.upstreamGone && <Tooltip title={`${status.upstream ?? 'The remote branch'} was deleted on the server (often after its pull request was merged). Push publishes it again; or switch to another branch.`}><Badge status="warning" text="remote branch deleted" /></Tooltip>}
@@ -546,6 +564,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                 <Tooltip title="Copilot: ask about this screen or give a task (Ctrl+I)"><Button type={agentOpen ? 'primary' : 'default'} icon={<RobotOutlined />} onClick={() => setAgentOpen((o) => !o)} aria-label="Copilot">Copilot</Button></Tooltip>
                 <Tooltip title={dark ? 'Light theme' : 'Dark theme'}><Button type="text" aria-label={dark ? 'Light theme' : 'Dark theme'} icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={onToggleTheme} /></Tooltip>
             </Layout.Header>
+            <GoToPalette open={goToOpen} onClose={() => setGoToOpen(false)} screens={screens} placeName={placeName} actions={goToActions} />
+            <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
             <Layout>
                 <Layout.Sider width={menuWidth} collapsedWidth={56} collapsed={collapsed} theme="light" style={{ borderRight: '1px solid var(--panel-border)', display: 'flex', flexDirection: 'column', position: 'relative' }}>
                     <div role="separator" aria-orientation="vertical" aria-label="Resize the menu" aria-valuemin={MENU_MIN} aria-valuemax={MENU_MAX} aria-valuenow={collapsed ? 56 : menuWidth} tabIndex={0} className="menu-resizer" title="Drag to resize the menu (double-click: default width)"
@@ -553,14 +573,17 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         onDoubleClick={() => { setCollapsed(false); setMenuWidth(MENU_DEFAULT); saveWidth(MENU_DEFAULT); try { localStorage.setItem('cs-studio-menu', 'open'); } catch { /* ignore */ } }}
                         onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const w = Math.max(MENU_MIN, Math.min(MENU_MAX, menuWidth + (e.key === 'ArrowRight' ? 16 : -16))); setCollapsed(false); setMenuWidth(w); saveWidth(w); } }} />
                     <Menu mode="inline" selectedKeys={[page]} onClick={({ key }) => go(key as Page)} className="side-menu" items={[
+                        { key: 'home', icon: <HomeOutlined />, label: 'My day' },
                         grp('Tests', [
                             { key: 'code', icon: <CodeOutlined />, label: 'Code' },
                             { key: 'runs', icon: <ExperimentOutlined />, label: 'Run tests' },
                             { key: 'quality', icon: <SafetyCertificateOutlined />, label: 'Quality' },
                             { key: 'healing', icon: <MedicineBoxOutlined />, label: 'Healed locators' },
+                            { key: 'library', icon: <ClearOutlined />, label: 'Library clean-up' },
                             { key: 'visual', icon: <EyeOutlined />, label: 'Visual review' },
                             { key: 'security', icon: <SecurityScanOutlined />, label: 'Security' },
                             { key: 'appmap', icon: <NodeIndexOutlined />, label: 'App map' },
+                            { key: 'uichanges', icon: <DiffOutlined />, label: 'UI changes' },
                             { key: 'monitors', icon: <HeartOutlined />, label: 'Monitors' },
                             { key: 'appcoverage', icon: <AimOutlined />, label: 'App coverage' },
                             { key: 'recorder', icon: <VideoCameraOutlined />, label: 'Recorder' },
@@ -595,11 +618,13 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                             { key: 'git', icon: <BranchesOutlined />, label: <span className="side-label">Source control{changes > 0 && <Badge count={changes} size="small" color="#93186C" />}{status?.hasConflicts && <Badge status="error" />}</span> },
                         ]),
                         grp('Azure DevOps', [
+                            { key: 'release', icon: <DashboardOutlined />, label: 'Release dashboard' },
                             { key: 'prs', icon: <PullRequestOutlined />, label: 'Pull requests' },
                             { key: 'pipelines', icon: <DeploymentUnitOutlined />, label: 'Pipelines' },
                             { key: 'work', icon: <ProfileOutlined />, label: 'Work items' },
                             { key: 'testplans', icon: <CheckSquareOutlined />, label: 'Test plans' },
                             { key: 'coverage', icon: <ApartmentOutlined />, label: 'Coverage' },
+                            { key: 'rules', icon: <ThunderboltOutlined />, label: 'Rules' },
                         ]),
                         grp('Setup', [
                             { key: 'env', icon: <EnvironmentOutlined />, label: 'Environments' },
@@ -626,7 +651,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                         const back = from && fromPage && fromPage !== page && PAGE_INFO[fromPage]
                             ? <Button size="small" icon={<ArrowLeftOutlined />} className="back-to" onClick={() => goBack(from)} title={`Back to ${PAGE_INFO[fromPage].title}, as you left it`}>Back to {PAGE_INFO[fromPage].title}</Button>
                             : null;
-                        if (page === 'code') return back ? <div className="page-back">{back}</div> : null;
+                        if (page === 'code' || page === 'home' || page === 'release') return back ? <div className="page-back">{back}</div> : null;
                         return <div className="page-head">{back}<h1>{PAGE_INFO[page].title}</h1><span>{PAGE_INFO[page].about}</span></div>;
                     })()}
                     {/* Code stays mounted so open tabs and unsaved edits survive switching screens. */}
@@ -637,6 +662,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'pdf' && <PdfChecks />}
                     {page === 'security' && <Security />}
                     {page === 'appmap' && <AppMap />}
+                    {page === 'uichanges' && <UiChanges />}
+                    {page === 'library' && <Library />}
                     {page === 'monitors' && <Monitors />}
                     {page === 'appcoverage' && <AppCoverage />}
                     {page === 'contracts' && <Contracts />}
@@ -648,6 +675,7 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'api-runner' && <ApiRunner />}
                     {page === 'api-history' && <ApiHistory />}
                     {page === 'api-mocks' && <ApiMocks />}
+                    {page === 'home' && <Home />}
                     {page === 'quality' && <Quality />}
                     {page === 'healing' && <Healing />}
                     {page === 'visual' && <VisualReview />}
@@ -660,6 +688,8 @@ function Shell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => vo
                     {page === 'work' && <WorkItems />}
                     {page === 'testplans' && <TestPlans />}
                     {page === 'coverage' && <Coverage />}
+                    {page === 'release' && <ReleaseDashboard />}
+                    {page === 'rules' && <Rules />}
                     {page === 'pipelines' && <Pipelines />}
                     {page === 'env' && <Environments />}
                     {page === 'secrets' && <Secrets />}

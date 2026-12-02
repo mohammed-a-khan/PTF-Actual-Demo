@@ -49,6 +49,19 @@ test('an agents runtime that is installed but cannot start says why (not "not in
         const p3: string[] = [];
         const l = loadSdk(path.join(tmp, 'repo'), ok, p3);
         assert.equal(l?.version, '1.0.34'); assert.equal(l?.source, 'studio'); assert.deepEqual(p3, []);
+        // Installed, but Node's lookup fails (here: no "require" entry in its exports): loaded from its package.json's
+        // entry point, not "not installed" (the Studio would ask to install it again and again).
+        const esmOnly = path.join(tmp, 'esm-only');
+        write(esmOnly, { exports: { '.': { import: './index.js' } } }, 'module.exports = { CopilotClient: class {} };');
+        const p5: string[] = [];
+        const l5 = loadSdk(path.join(tmp, 'repo'), esmOnly, p5);
+        assert.equal(l5?.version, '1.0.34'); assert.equal(l5?.source, 'studio'); assert.deepEqual(p5, []);
+        // Its entry file missing (an install cut short): said, with what to do.
+        const cut = path.join(tmp, 'cut');
+        write(cut, { exports: { '.': { require: { default: './dist/cjs/index.js' } } } }, '');
+        const p6: string[] = [];
+        assert.equal(loadSdk(path.join(tmp, 'repo'), cut, p6), null);
+        assert.match(p6[0], /in the Studio's folder is incomplete: node_modules[\\/]@github[\\/]copilot-sdk[\\/]dist[\\/]cjs[\\/]index\.js is missing .*Install it again\./);
         // Not installed at all: no problem, just not found.
         const p4: string[] = [];
         assert.equal(loadSdk(path.join(tmp, 'repo'), path.join(tmp, 'none'), p4), null);

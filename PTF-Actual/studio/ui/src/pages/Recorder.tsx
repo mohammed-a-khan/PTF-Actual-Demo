@@ -7,7 +7,7 @@
 import React from 'react';
 import type { Breakpoint } from 'antd/es/_util/responsiveObserver';
 import { Alert, App, AutoComplete, Button, Checkbox, Col, Collapse, Empty, Form, Input, Modal, Popover, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
-import { BlockOutlined, CaretRightOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, ScissorOutlined, StopOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { BlockOutlined, CaretRightOutlined, DashboardOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, ScissorOutlined, StopOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { api, baseHashesOf, RecDataChoice, RecDataFileInfo, RecLocator, RecordingInfo, RecPreview, RecRow, RecValueMode } from '../api';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { LiveRecorder } from '../components/LiveRecorder';
@@ -267,6 +267,18 @@ export function Recorder() {
         catch (e) { setErr(errText(e)); } finally { setBusy(false); }
     };
 
+    /** The recording as a browser path for UI load tests (Performance → New scenario → A saved path). */
+    const forLoad = async () => {
+        if (!cur?.script || !project) return;
+        setBusy(true);
+        try {
+            const r = await api.loadBrowserPathFromRecording({ project, name: name.trim(), script: cur.script, testIdAttribute: cur.testIdAttribute, signIn, save: true });
+            modal.success({ title: `Saved ${r.file}`, width: 620, okText: 'Open Performance', onOk: () => navigate(['perf']), content: <Space direction="vertical" size={4}>
+                <span>Each browser user opens {r.path.startUrl}{r.path.signIn.length ? `, signs in once (${r.path.signIn.length} steps)` : ''} and repeats {r.path.actions.length} step(s). In Performance: New scenario → Browser users → A saved path.</span>
+                {r.skipped.length > 0 && <Typography.Text type="warning">Not replayed under load: {r.skipped.join(' ')}</Typography.Text>}
+            </Space> });
+        } catch (e) { message.error(errText(e)); } finally { setBusy(false); }
+    };
     const remove = (r: RecordingInfo) => modal.confirm({ title: 'Delete this recording?', content: 'The recorded script is removed (tests saved from it stay).', okText: 'Delete', okButtonProps: { danger: true },
         onOk: (close) => { void (async () => { try { await api.recDelete(r.id); if (cur?.id === r.id) setCur(null); close(); await refresh(); } catch (e) { message.error(errText(e)); } })(); } });
 
@@ -382,6 +394,8 @@ export function Recorder() {
                                 <Button size="small" icon={<VideoCameraOutlined />} loading={busy} onClick={() => void recordFrom(preview!.rows.length - 1)}>Record more</Button></Tooltip>}
                             <Button size="small" loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim()} title={!name.trim() ? 'Name the recording first' : undefined} onClick={() => void save(false)}>Save</Button>
                             <Button size="small" type="primary" icon={<CaretRightOutlined />} loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim()} onClick={() => void save(true)}>Save and run</Button>
+                            <Tooltip title="Use this journey for a UI load test: every virtual user is a real browser doing these steps (the sign-in steps once per user). Saved as a browser path under Performance.">
+                                <Button size="small" icon={<DashboardOutlined />} loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim() || !cur.script} onClick={() => void forLoad()}>Load test</Button></Tooltip>
                             </div>
                         {cur.state === 'failed' && cur.error && <Alert type="error" showIcon message={<pre className="db-error" style={{ margin: 0 }}>{cur.error}</pre>} />}
                         {cur.saveProblem && <Alert type="warning" showIcon message={cur.saveProblem} description="The recording goes on, but its details may be missing after the Studio restarts." />}

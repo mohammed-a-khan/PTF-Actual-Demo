@@ -29,13 +29,13 @@ function Item({ it, onDone, openConversation }: { it: InboxItemDef; onDone: (ite
         try { const r = await api.inboxAct(it.id, action, t); onDone(r.items); message.success(action === 'reject' ? 'Rejected' : action === 'answer' ? 'Answered' : 'Approved'); }
         catch (e) { message.error(errText(e)); } finally { acting.current = false; setBusy(false); }
     };
-    const open = () => (it.source.type === 'mission' ? navigate(['missions', it.source.id]) : it.source.type === 'conversation' ? openConversation(it.source.id) : navigate(['agent-builder']));
+    const open = () => (it.source.type === 'mission' ? navigate(['missions', it.source.id]) : it.source.type === 'conversation' ? openConversation(it.source.id) : it.source.type === 'rule' ? navigate(['rules']) : navigate(['agent-builder']));
     return (
         // A long title (a shell command) ends with "…" on narrow screens; the whole of it shows on hover.
         <Card size="small" title={<div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}><Tag color={KIND[it.kind].color} style={{ flex: 'none' }}>{KIND[it.kind].label}</Tag><Typography.Text strong ellipsis={{ tooltip: it.title }} style={{ minWidth: 0, flex: 1 }}>{it.title}</Typography.Text></div>}
             extra={<Button size="small" type="link" icon={it.source.type === 'mission' ? <AimOutlined /> : it.source.type === 'conversation' ? <MessageOutlined /> : <ExperimentOutlined />} onClick={open}>Open</Button>}>
             <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{it.source.type === 'mission' ? 'Mission' : it.source.type === 'conversation' ? 'Conversation' : 'Evaluation'}: {it.source.title}{it.who ? ` · ${it.who}` : ''} · {ago(it.at)}</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{it.source.type === 'mission' ? 'Mission' : it.source.type === 'conversation' ? 'Conversation' : it.source.type === 'rule' ? 'Rule' : 'Evaluation'}: {it.source.title}{it.who ? ` · ${it.who}` : ''} · {ago(it.at)}</Typography.Text>
                 {it.detail && (it.kind === 'approval' ? <pre style={{ margin: 0, maxHeight: 220, overflow: 'auto', fontSize: 12, whiteSpace: 'pre-wrap' }}>{it.detail}</pre> : <div style={{ maxHeight: 300, overflow: 'auto' }}><Markdown text={it.kind === 'plan' ? `\`\`\`gherkin\n${it.detail}\n\`\`\`` : it.detail} /></div>)}
                 {it.actions.includes('answer') && (
                     <Space direction="vertical" style={{ width: '100%' }}>
@@ -50,7 +50,7 @@ function Item({ it, onDone, openConversation }: { it: InboxItemDef; onDone: (ite
                 {it.actions.includes('approve') && (
                     <Space>
                         <Button type="primary" icon={<CheckOutlined />} loading={busy} onClick={() => void act('approve')}>Approve</Button>
-                        <Button loading={busy} onClick={() => void act('approve-session')}>Approve for this {it.source.type === 'mission' ? 'mission' : 'conversation'}</Button>
+                        {it.actions.includes('approve-session') && <Button loading={busy} onClick={() => void act('approve-session')}>Approve for this {it.source.type === 'mission' ? 'mission' : 'conversation'}</Button>}
                         <Button danger icon={<CloseOutlined />} loading={busy} onClick={() => void act('reject')}>Reject</Button>
                     </Space>
                 )}

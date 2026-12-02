@@ -182,5 +182,19 @@ export function useBackForward(): { back: string | null; forward: string | null;
     }, []);
     return { ...st, go: (delta) => history.go(delta) };
 }
+/**
+ * This tab's history as places: every address in order, where the screen is now, and a step to any of them (the
+ * history list beside Back / Forward, as a browser's long press shows it).
+ */
+export function useNavPlaces(): { entries: string[]; idx: number; goTo: (i: number) => void } {
+    const read = () => ({ entries: [...entries], idx: idxOf(history.state) ?? shownIdx });
+    const [st, setSt] = React.useState(read);
+    React.useEffect(() => {
+        const h = () => setSt(read());
+        for (const ev of ['popstate', 'hashchange', EVENT, NAV_EVENT]) window.addEventListener(ev, h);
+        return () => { for (const ev of ['popstate', 'hashchange', EVENT, NAV_EVENT]) window.removeEventListener(ev, h); };
+    }, []);
+    return { ...st, goTo: (i) => { const cur = idxOf(history.state) ?? shownIdx; if (i !== cur && entries[i] !== undefined) history.go(i - cur); } };
+}
 /** The route parts of an address ("#/runs/123" → ["runs", "123"]). */
 export function routeOfHash(hash: string): string[] { return routeOf(hash); }

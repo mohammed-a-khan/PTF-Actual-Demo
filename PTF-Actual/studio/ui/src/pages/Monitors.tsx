@@ -9,6 +9,7 @@ import { DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadO
 import { api, MonitorCheckDef, MonitorDefIn, MonitorStatsDef, MonitorViewDef } from '../api';
 import { errText, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '–');
@@ -108,7 +109,7 @@ export function Monitors() {
         try { const r = await api.monitorRun(m.id); if (r.ok) message.success(`${m.name}: ok in ${ms(r.ms)}.`); else message.warning(`${m.name}: ${r.error}`); await load(); }
         catch (e) { message.error(errText(e)); } finally { setRunning(null); }
     };
-    if (!data) return <div className="panel" style={{ padding: 24 }}>Loading…</div>;
+    if (!data) return <SlowLoading what="the monitors" />;
     return (
         <div className="panel" style={{ height: 'calc(100vh - var(--chrome))', display: 'flex', flexDirection: 'column' }}>
             <div className="toolbar">

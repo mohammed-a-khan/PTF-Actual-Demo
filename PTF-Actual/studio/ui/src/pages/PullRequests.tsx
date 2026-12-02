@@ -8,6 +8,7 @@
  * Writing to Azure DevOps (comments, votes) always asks first.
  */
 import React from 'react';
+import { nextModel } from '../components/ModelPicker';
 import { Alert, App, Badge, Button, Card, Checkbox, Col, Descriptions, Dropdown, Empty, Form, Input, InputNumber, List, Modal, Row, Segmented, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { BranchesOutlined, CaretRightOutlined, CheckCircleOutlined, CloseCircleOutlined, CommentOutlined, DeleteOutlined, DownOutlined, ExperimentOutlined, ExportOutlined, LoadingOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { api, ImpactLevel, PrDetail, PrGlance, PrImpact, PrImpactFeature, PrRepo, PrSummary, RunInfo, SelectionCheck, setPrProject , PrNewDef } from '../api';
@@ -259,7 +260,7 @@ function PrView({ repo, id, tab, fileArg, onChanged }: { repo: string; id: numbe
                 if (!t?.project || !t.env) { message.warning('Choose a project and environment on Run tests first: the fixes are tested there.'); return; }
                 inputs = { ...inputs, project: t.project, env: t.env };
             }
-            const m = await api.missionStart(which === 'review' ? 'code-review' : 'fix-review', inputs, 'autonomous', {}, true);
+            const m = await api.missionStart(which === 'review' ? 'code-review' : 'fix-review', inputs, 'autonomous', {}, true, nextModel() || undefined);
             message.success(which === 'review' ? 'The code review agent started: its comments open under Missions' : 'The review-fix agent started on the pull request\'s branch');
             navigate(['missions', m.id]);
         } catch (e) { message.error(errText(e)); }

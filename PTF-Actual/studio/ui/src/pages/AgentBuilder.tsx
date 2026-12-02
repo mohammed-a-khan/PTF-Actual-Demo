@@ -4,9 +4,10 @@
  * Studio, started by a person or by a trigger (a failed run, a schedule, new work items, new pull requests).
  */
 import React from 'react';
+import { modelOptions } from '../components/ModelPicker';
 import { Alert, App, Button, Card, Checkbox, Col, Dropdown, Empty, Form, Input, Modal, Radio, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { DeleteOutlined, DownOutlined, ExperimentOutlined, MessageOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, RocketOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { AgentBuilderDef, AgentTriggerDef, api, MissionInputDef, TeamAgentDef, ToolGroupId } from '../api';
+import { AgentBuilderDef, AgentStatus, AgentTriggerDef, api, MissionInputDef, TeamAgentDef, ToolGroupId } from '../api';
 import { errText, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
 import { useUnsaved } from '../unsaved';
@@ -135,6 +136,9 @@ function tabOfError(t: string, mission: boolean): string | null {
 }
 
 function AgentEditor({ d, agent, isNew, onClose, onSaved, onChat, onReload }: { d: AgentBuilderView; agent: TeamAgentDef; isNew: boolean; onClose: () => void; onSaved: (r: AgentBuilderDef) => void; onChat: (a: TeamAgentDef) => void; onReload: (id: string) => void }) {
+    // The models the signed-in account offers, for the agent's model.
+    const [agentStatus, setAgentStatus] = React.useState<AgentStatus | null>(null);
+    React.useEffect(() => { api.agentStatus().then(setAgentStatus).catch(() => undefined); }, []);
     const { message, modal } = App.useApp();
     const { env } = useStudio();
     const [a, setA] = React.useState<TeamAgentDef>(agent);
@@ -236,7 +240,11 @@ function AgentEditor({ d, agent, isNew, onClose, onSaved, onChat, onReload }: { 
                             options={[{ value: 'assistant', label: <span><RobotOutlined /> Assistant</span> }, { value: 'mission', label: <span><RocketOutlined /> Mission</span> }]} />
                     </Form.Item></Col>
                     <Col xs={24} md={12}><Form.Item label="Model" tooltip={d.policyModels ? `The repository's policy allows: ${d.policyModels.join(', ')}` : 'Empty: each person\'s own model setting'}>
-                        {d.policyModels ? <Select allowClear value={a.model} aria-label="Model" onChange={(v) => up({ model: v })} options={d.policyModels.map((m) => ({ value: m }))} placeholder="Each person's setting" /> : <Input value={a.model} aria-label="Model" placeholder="Each person's setting" onChange={(e) => up({ model: e.target.value || undefined })} />}
+                        {/* The models the account offers (and the policy allows); a name typed for an organisation's own endpoint. */}
+                        {d.policyModels || agentStatus?.models?.length
+                            ? <Select allowClear showSearch optionFilterProp="label" value={a.model} aria-label="Model" onChange={(v) => up({ model: v || undefined })} placeholder="Each person's setting"
+                                options={d.policyModels ? d.policyModels.map((m) => ({ value: m, label: modelOptions(agentStatus).find((o) => o.value === m)?.label ?? m })) : modelOptions(agentStatus)} />
+                            : <Input value={a.model} aria-label="Model" placeholder="Each person's setting" onChange={(e) => up({ model: e.target.value || undefined })} />}
                     </Form.Item></Col>
                 </Row>
             </Form>

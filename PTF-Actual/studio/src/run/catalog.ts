@@ -12,6 +12,7 @@
  */
 import { gherkinFor, gherkinProblems } from '../lang/gherkin';
 import * as fs from 'fs';
+import { onRepoWrite } from '../core/changes';
 import * as path from 'path';
 
 export interface CatalogScenario { name: string; line: number; tags: string[]; outline: boolean; examples: number }
@@ -57,33 +58,63 @@ export function parseFeatureOutline(text: string, file: string): CatalogFeature 
     return feature;
 }
 
+/**
+ * The catalog is read by many screens: on a large repository or a network drive the folder walk and reading every
+ * feature file were slow on each visit. Which feature files exist is reused while none of the folders walked changed
+ * (a folder's modification time changes when a file in it is added, removed or renamed: one look per folder instead
+ * of listing it); each file's content is always current: it is parsed again whenever its size or time changed.
+ */
+const walked = new Map<string, { files: string[]; dirs: Map<string, number> }>();
+const parsedFeatures = new Map<string, { mtimeMs: number; size: number; feature: CatalogFeature | null }>();
+onRepoWrite(() => walked.clear());
+const unchanged = (dirs: Map<string, number>) => { for (const [d, t] of dirs) { try { if (fs.statSync(d).mtimeMs !== t) return false; } catch { return false; } } return true; };
+
 /** All feature files of the repository (relative paths, sorted). */
 export function readCatalog(repoRoot: string): CatalogFeature[] {
-    const out: CatalogFeature[] = [];
+    const key = path.resolve(repoRoot);
+    let hit = walked.get(key);
+    if (!hit || !unchanged(hit.dirs)) { hit = featureFiles(repoRoot); walked.set(key, hit); }
     const gherkin = gherkinFor(repoRoot);
+    const out: CatalogFeature[] = [];
+    for (const a of hit.files) {
+        let st: fs.Stats;
+        try { st = fs.statSync(a); if (st.size > 2 * 1024 * 1024) continue; } catch { continue; }
+        const known = parsedFeatures.get(a);
+        if (known && known.mtimeMs === st.mtimeMs && known.size === st.size) { if (known.feature) out.push(copyFeature(known.feature)); continue; }
+        let text = '';
+        try { text = fs.readFileSync(a, 'utf8'); } catch { continue; }
+        const rel = path.relative(repoRoot, a).split(path.sep).join('/');
+        const f = parseFeatureOutline(text, rel);
+        if (f) {
+            const p = gherkinProblems(text, gherkin);
+            if (p.length) f.parseError = `line ${p[0].line}: ${p[0].message.replace(/^The framework cannot parse this feature, so it is left out of the run: /, '')}`;
+            out.push(copyFeature(f));
+        }
+        parsedFeatures.set(a, { mtimeMs: st.mtimeMs, size: st.size, feature: f });
+    }
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** A copy a caller may change without changing the kept one. */
+const copyFeature = (f: CatalogFeature): CatalogFeature => ({ ...f, tags: [...f.tags], scenarios: f.scenarios.map((s) => ({ ...s, tags: [...s.tags] })) });
+
+/** The feature files under the repository (absolute paths), and the folders walked with their modification times. */
+function featureFiles(repoRoot: string): { files: string[]; dirs: Map<string, number> } {
+    const out: string[] = [];
+    const dirs = new Map<string, number>();
     const walk = (dir: string, depth: number) => {
         if (depth > 12 || out.length > 5000) return;
         let entries: fs.Dirent[] = [];
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        try { dirs.set(dir, fs.statSync(dir).mtimeMs); entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
         for (const e of entries) {
             if (e.name.startsWith('.')) continue;
             const a = path.join(dir, e.name);
             if (e.isDirectory()) { if (!SKIP.has(e.name) && !/^test-results-/.test(e.name)) walk(a, depth + 1); }
-            else if (e.isFile() && e.name.endsWith('.feature')) {
-                let text = '';
-                try { if (fs.statSync(a).size > 2 * 1024 * 1024) continue; text = fs.readFileSync(a, 'utf8'); } catch { continue; }
-                const rel = path.relative(repoRoot, a).split(path.sep).join('/');
-                const f = parseFeatureOutline(text, rel);
-                if (f) {
-                    const p = gherkinProblems(text, gherkin);
-                    if (p.length) f.parseError = `line ${p[0].line}: ${p[0].message.replace(/^The framework cannot parse this feature, so it is left out of the run: /, '')}`;
-                    out.push(f);
-                }
-            }
+            else if (e.isFile() && e.name.endsWith('.feature')) out.push(a);
         }
     };
     walk(repoRoot, 0);
-    return out.sort((a, b) => a.path.localeCompare(b.path));
+    return { files: out, dirs };
 }
 
 /** The folder the framework runs for a project when no features are given (if it exists). */

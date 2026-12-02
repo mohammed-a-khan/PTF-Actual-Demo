@@ -4,10 +4,12 @@
  * pull request, or discard it. Team notes for agents and the team's triggers are here too.
  */
 import React from 'react';
+import { ModelPicker, nextModel } from '../components/ModelPicker';
 import { ReviewComments, ReviewThreads } from '../components/MissionReview';
 import { Alert, App, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, List, Modal, Popconfirm, Progress, Radio, Result, Row, Select, Space, Table, Tabs, Tag, Timeline, Tooltip, Typography } from 'antd';
 import { AimOutlined, ArrowLeftOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, ExperimentOutlined, FileTextOutlined, PauseCircleOutlined, PullRequestOutlined, ReloadOutlined, TeamOutlined, HistoryOutlined, RocketOutlined, SafetyCertificateOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { api, ApiError, ExploreNoteDef, MissionDef, MissionStateDef, MissionSummaryDef, MissionTemplateDef, RunInfo } from '../api';
+import { AgentStatus, api, ApiError, ExploreNoteDef, MissionDef, MissionStateDef, MissionSummaryDef, MissionTemplateDef, RunInfo } from '../api';
+import { MissionTrust, VERDICT } from '../components/MissionTrust';
 import { errText, useStudio } from '../state';
 import { cameFrom, goBack, navigate, useRoute } from '../route';
 import { DiffView } from '../components/DiffView';
@@ -101,8 +103,9 @@ export function Missions({ openConversation }: { openConversation: (session: str
     const remove = async (id: string) => { try { await agentsApi.deleteMission(id); message.success('Mission deleted'); if (open === id) navigate(['missions', 'finished']); load(); } catch (e) { message.error(errText(e)); } };
     const table = (rows: MissionSummaryDef[], empty: string) => rows.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} /> : (
         <Table<MissionSummaryDef> size="small" rowKey="id" dataSource={rows} pagination={{ pageSize: 15, hideOnSinglePage: true }} onRow={(r) => ({ onClick: () => navigate(['missions', r.id]), style: { cursor: 'pointer' } })} columns={[
-            { title: 'Mission', dataIndex: 'title', render: (v: string, r) => <Space direction="vertical" size={0}><Typography.Text strong>{v}</Typography.Text><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.trigger.kind === 'manual' ? `by ${r.trigger.by}` : r.trigger.kind === 'run-failed' ? `after failed run ${r.trigger.ref ?? ''}` : r.trigger.kind === 'pipeline' ? 'from a pipeline' : `on schedule ${r.trigger.ref ?? ''}`} · {ago(r.createdAt)}</Typography.Text></Space> },
-            { title: 'State', width: 190, render: (_: unknown, r) => <Space size={4} wrap><Tag color={STATE[r.state].color}>{STATE[r.state].label}</Tag>{r.verified && <Tooltip title="The Studio ran the proof itself and it passed"><Tag icon={<SafetyCertificateOutlined />} color="green">verified</Tag></Tooltip>}</Space> },
+            { title: 'Mission', dataIndex: 'title', render: (v: string, r) => <Space direction="vertical" size={0}><Typography.Text strong>{v}</Typography.Text><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.trigger.kind === 'manual' ? `by ${r.trigger.by}` : r.trigger.kind === 'run-failed' ? `after failed run ${r.trigger.ref ?? ''}` : r.trigger.kind === 'pipeline' ? 'from a pipeline' : r.trigger.kind === 'rule' ? `by a rule: ${r.trigger.ref ?? ''}` : r.trigger.kind === 'work-item' ? `for work item ${r.trigger.ref ?? ''}` : r.trigger.kind === 'pull-request' ? `for pull request ${r.trigger.ref ?? ''}` : `on schedule ${r.trigger.ref ?? ''}`} · {ago(r.createdAt)}</Typography.Text></Space> },
+            { title: 'State', width: 190, render: (_: unknown, r) => <Space size={4} wrap><Tag color={STATE[r.state].color}>{STATE[r.state].label}</Tag>{r.verdict ? <Tooltip title={r.verdict === 'needs-sign-off' ? 'The tests passed, but they check less or differently than before: someone signs off first' : r.verdict === 'not-verified' ? 'No test run proves it' : 'The Studio ran the proof itself and it passed; no test checks less'}><Tag icon={VERDICT[r.verdict].icon} color={VERDICT[r.verdict].color}>{VERDICT[r.verdict].label.toLowerCase()}</Tag></Tooltip>
+                : r.verified && <Tooltip title="The Studio ran the proof itself and it passed"><Tag icon={<SafetyCertificateOutlined />} color="green">verified</Tag></Tooltip>}</Space> },
             { title: 'Work', width: 220, render: (_: unknown, r) => <Space direction="vertical" size={0} style={{ width: '100%' }}>{budgetBar(r.used.activeMs, r.budget.minutes * 60000, mins(r.used.activeMs))}<Typography.Text type={r.used.modelCalls >= r.budget.modelCalls ? 'danger' : 'secondary'} style={{ fontSize: 11 }}>{r.used.modelCalls}/{r.budget.modelCalls} model calls</Typography.Text></Space> },
             { title: 'Changes', dataIndex: 'changes', width: 140, render: (n: number, r) => (n ? `${n} file${n === 1 ? '' : 's'}` : '—') + (r.result ? ` · ${r.result}` : '') },
             ...(rows.some((r) => !LIVE.includes(r.state)) ? [{ title: '', width: 50, render: (_: unknown, r: MissionSummaryDef) => LIVE.includes(r.state) ? null : (
@@ -167,6 +170,10 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
     const { env } = useStudio();
     const [v, setV] = React.useState<Record<string, string>>({});
     const [autonomy, setAutonomy] = React.useState<'autonomous' | 'supervised'>('autonomous');
+    // The model of this mission (its lead and team): the one chosen for conversations on this computer to start with.
+    const [model, setModel] = React.useState<string>(() => nextModel());
+    const [agentStatus, setAgentStatus] = React.useState<AgentStatus | null>(null);
+    React.useEffect(() => { api.agentStatus().then((st) => { setAgentStatus(st); setModel((m) => m || (st.effective ?? st.settings)?.model || 'auto'); }).catch(() => undefined); }, []);
     const [budget, setBudget] = React.useState(t.budget);
     const [runs, setRuns] = React.useState<RunInfo[]>([]);
     const [busy, setBusy] = React.useState(false);
@@ -190,7 +197,7 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
         if (badUrl) { message.warning(`${badUrl.label}: a web address starting with http:// or https://, or leave it empty for the environment's BASE_URL.`); return; }
         if (t.oneOf?.length && !t.oneOf.some((k) => (v[k] ?? '').trim())) { message.warning(`Fill in one of: ${t.oneOf.map((k) => t.inputs.find((i) => i.key === k)?.label ?? k).join(' or ')}`); return; }
         setBusy(true); startingNow.current = true;
-        try { const m = await api.missionStart(t.key, v, autonomy, budget, queue); message.success(queue ? 'Mission queued: it starts when the one working ends' : 'Mission started'); onStarted(m.id); }
+        try { const m = await api.missionStart(t.key, v, autonomy, budget, queue, model || undefined); message.success(queue ? 'Mission queued: it starts when the one working ends' : 'Mission started'); onStarted(m.id); }
         catch (e) { message.error(errText(e)); } finally { setBusy(false); startingNow.current = false; }
     };
     return (
@@ -215,6 +222,9 @@ function StartMission({ t, queue, onClose, onStarted }: { t: MissionTemplateDef;
                         </Radio.Group>
                     </Form.Item>
                 )}
+                <Form.Item label="Model" tooltip="The model its agent (and its team) use for this mission. Auto lets Copilot choose; ×n is premium requests per message.">
+                    <ModelPicker status={agentStatus} value={model} onChange={setModel} width={300} label="Mission model" />
+                </Form.Item>
                 <Form.Item label="Budget" tooltip="The mission stops when it uses more. Time waiting for you does not count." style={{ marginBottom: 0 }}>
                     <Row gutter={8}>
                         <Col span={8}><WholeNumber min={5} max={480} fallback={t.budget.minutes} value={budget.minutes} onChange={(x) => setBudget((b) => ({ ...b, minutes: x }))} suffix="min" label="Minutes" onValidity={numbers.ok('Minutes')} /></Col>
@@ -262,7 +272,8 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
             extra={<Button type="primary" onClick={onClose}>Back to the missions</Button>} /></Card>
     );
     return (
-        <Drawer open width="min(980px, calc(100vw - 32px))" onClose={onClose} title={m ? <Space wrap>{back}<span>{m.title}</span><Tag color={STATE[m.state].color}>{STATE[m.state].label}</Tag>{v?.passed && !(v as { reportOnly?: boolean }).reportOnly && <Tag icon={<SafetyCertificateOutlined />} color="green">verified by the Studio</Tag>}{v?.passed && (v as { reportOnly?: boolean }).reportOnly && <Tooltip title="Accepted on the agent's report: nothing was run to verify it"><Tag bordered={false}>report only, not verified</Tag></Tooltip>}</Space> : 'Mission'}
+        <Drawer open width="min(980px, calc(100vw - 32px))" onClose={onClose} title={m ? <Space wrap>{back}<span>{m.title}</span><Tag color={STATE[m.state].color}>{STATE[m.state].label}</Tag>{m.verdict ? <Tag icon={VERDICT[m.verdict].icon} color={VERDICT[m.verdict].color}>{m.verdict === 'verified' ? 'verified by the Studio' : VERDICT[m.verdict].label.toLowerCase()}</Tag>
+                    : v?.passed && !(v as { reportOnly?: boolean }).reportOnly && <Tag icon={<SafetyCertificateOutlined />} color="green">verified by the Studio</Tag>}{v?.passed && (v as { reportOnly?: boolean }).reportOnly && <Tooltip title="Accepted on the agent's report: nothing was run to verify it"><Tag bordered={false}>report only, not verified</Tag></Tooltip>}</Space> : 'Mission'}
             extra={m && <Space>
                 {!finished && <Button danger icon={<StopOutlined />} onClick={() => modal.confirm({ title: 'Stop the mission?', content: 'What it changed so far is kept on its branch.', okText: 'Stop', okButtonProps: { danger: true }, onOk: () => act(() => api.missionStop(m.id), 'Stopped') })}>Stop</Button>}
                 {m.session && <Button onClick={() => openConversation(m.session!)}>Conversation</Button>}
@@ -272,7 +283,8 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
             {err && <Alert type="error" showIcon message={err} />}
             {m && (
                 <Space direction="vertical" size={14} style={{ width: '100%' }}>
-                    {m.reason && <Alert type={m.state === 'succeeded' ? 'success' : m.state === 'partial' || m.state === 'waiting' ? 'warning' : finished ? 'error' : 'info'} showIcon message={m.state === 'over-budget' && /model calls/.test(m.reason) ? `Over budget: ${m.used.modelCalls} model calls used (the budget is ${m.budget.modelCalls}).` : m.reason} />}
+                    {m.verdict === 'needs-sign-off' && <Alert type="warning" showIcon message="The tests passed, but they check less or differently than before: look at the Review tab and sign off before the work is taken." />}
+                    {m.reason && m.verdict !== 'needs-sign-off' && <Alert type={m.state === 'succeeded' ? 'success' : m.state === 'partial' || m.state === 'waiting' ? 'warning' : finished ? 'error' : 'info'} showIcon message={m.state === 'over-budget' && /model calls/.test(m.reason) ? `Over budget: ${m.used.modelCalls} model calls used (the budget is ${m.budget.modelCalls}).` : m.reason} />}
                     {/* A finished mission waits for nothing: its approvals and questions are closed. */}
                     {!finished && m.approvals?.map((ap) => (
                         <Card key={ap.id} size="small" style={{ borderColor: '#d48806' }} title={<Space><PauseCircleOutlined />The agent waits for your approval</Space>}>
@@ -322,6 +334,7 @@ function MissionDrawer({ id, onClose, onChanged, openConversation, onDelete }: {
                                 </Space></List.Item>
                             )} />
                         ) }] : []),
+                        ...(finished && m.commit ? [{ key: 'review', label: 'Review', children: <MissionTrust key={`${m.id}:${m.commit}:${m.signOff?.at ?? ''}`} id={m.id} canAct={!m.result} onChanged={() => { load(); onChanged(); }} /> }] : []),
                         { key: 'report', label: 'Result', children: (
                             <Space direction="vertical" size={12} style={{ width: '100%' }}>
                                 {!m.report && !m.verifications.length ? <Empty description={finished ? 'No report.' : 'The agent is working on it.'} /> : null}

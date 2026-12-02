@@ -251,6 +251,15 @@ async function runOnce(page: Page, a: RecordedAction): Promise<void> {
         case 'switch_tab': { const p = page.__popupPage; if (p && !p.isClosed()) { await p.bringToFront(); if (a.selector) await p.click(a.selector, { timeout: T }); } return; }
         case 'close_tab': { const p = page.__popupPage; if (p && !p.isClosed()) { await p.close(); delete page.__popupPage; } return; }
         case 'evaluate': if (a.script) await page.evaluate(a.script); return;
+        // The step code waited for an element: so do the users; one that never comes fails the step, as in the test.
+        case 'wait_for': if (a.selector) await page.waitForSelector(a.selector, { state: a.value === 'hidden' ? 'hidden' : 'visible', timeout: a.waitTime || 30_000 }); return;
+        // A BDD step of a traced scenario: its browser actions, one transaction. A value still {env:NAME} (a secret not
+        // given to this run) fails the step with the reason instead of typing the placeholder.
+        case 'step': for (const sub of a.thenActions ?? []) {
+            const left = /\{env:([\w.-]+)\}/.exec(sub.value ?? '');
+            if (left) throw new Error(`The secret ${left[1]} is not set: add it in Secrets for this project.`);
+            await runOnce(page, sub);
+        } return;
         default: return;
     }
 }
@@ -278,11 +287,12 @@ const VITALS_SCRIPT = `(() => {
 })();`;
 
 /** {{column}} of the user's data row in a recorded step (values typed, addresses, conditions). */
-function withRow(a: RecordedAction, row: Record<string, string>): RecordedAction {
-    if (!Object.keys(row).length) return a;
-    const f = (s?: string) => (s === undefined ? s : s.replace(/\{\{\s*([\w .-]+)\s*\}\}/g, (m, k: string) => (k in row ? row[k] : m)));
+/** The action with the user's test data ({{column}}) and secrets ({env:NAME}: the project's secrets, else this process's environment) filled in. */
+export function withRow(a: RecordedAction, row: Record<string, string>, env: Record<string, string | undefined> = {}): RecordedAction {
+    const f = (s?: string) => (s === undefined ? s : s.replace(/\{\{\s*([\w .-]+)\s*\}\}/g, (m, k: string) => (k in row ? row[k] : m))
+        .replace(/\{env:([A-Za-z_][\w.-]*)\}/g, (m, k: string) => env[k] ?? process.env[k] ?? m));
     return { ...a, value: f(a.value), url: f(a.url), expectedValue: f(a.expectedValue), ...(a.condition ? { condition: { ...a.condition, value: f(a.condition.value) } } : {}),
-        ...(a.thenActions ? { thenActions: a.thenActions.map((x) => withRow(x, row)) } : {}), ...(a.elseActions ? { elseActions: a.elseActions.map((x) => withRow(x, row)) } : {}) };
+        ...(a.thenActions ? { thenActions: a.thenActions.map((x) => withRow(x, row, env)) } : {}), ...(a.elseActions ? { elseActions: a.elseActions.map((x) => withRow(x, row, env)) } : {}) };
 }
 
 /** Browser users: up to 25 users share one browser process (each with its own context). CS_BROWSER_EXECUTABLE points Chromium at an installed browser. */
@@ -309,7 +319,8 @@ async function emulateWan(context: BrowserContext, page: Page, wan: WanProfile, 
     }
 }
 
-export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: string; vitals?: boolean; /** Network emulation of these users (Chromium: in the browser). */ wan?: WanProfile }): UserPath {
+export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; headless?: boolean; usersPerBrowser?: number; timeout: number; row?: (index: number) => Record<string, string>; proxy?: string; vitals?: boolean; /** Network emulation of these users (Chromium: in the browser). */ wan?: WanProfile; /** Secrets for {env:NAME} values. */ env?: Record<string, string> }): UserPath {
+    const env = o.env ?? {};
     const pw = loadPlaywright(o.projectRoot);
     const per = o.usersPerBrowser ?? 25;
     const browsers: Array<{ browser: Promise<Browser>; users: number }> = [];
@@ -349,14 +360,14 @@ export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; h
             return {
                 async iteration(measure, pause, stopped, report) {
                     const row = o.row?.(index) ?? {};
-                    const startUrl = withRow({ type: 'navigate', url: def.startUrl }, row).url!;
+                    const startUrl = withRow({ type: 'navigate', url: def.startUrl }, row, env).url!;
                     // Until the page's load event (images, scripts): what a user waits for.
                     const openErr = await measure('_open', `Open ${def.startUrl}`, onPage(async () => { await page.goto(startUrl, { waitUntil: 'load', timeout: o.timeout }); }));
                     if (openErr) { await pause(); return; }
                     await vitals(report, 'start page');
                     // Each user signs in once with its own session (shared sessions are cut off by SSO).
                     if (!signedIn) {
-                        const err = await measure('_signin', 'Sign in', onPage(async () => { for (const a of def.signIn) await runAction(page, withRow(a, row)); }));
+                        const err = await measure('_signin', 'Sign in', onPage(async () => { for (const a of def.signIn) await runAction(page, withRow(a, row, env)); }));
                         if (err) { await pause(); return; }
                         signedIn = true;
                     }
@@ -370,8 +381,8 @@ export function browserUserPath(def: BrowserPathDef, o: { projectRoot: string; h
                             if ((await page.locator(a.selector).count().catch(() => 0)) === 0) continue;
                             skipping = false;
                         }
-                        await measure(`a${i}`, `${i + 1}. ${actionLabel(a)}`, onPage(() => runAction(page, withRow(a, row))));
-                        if (a.type === 'navigate' || a.type === 'click') {
+                        await measure(`a${i}`, `${i + 1}. ${actionLabel(a)}`, onPage(() => runAction(page, withRow(a, row, env))));
+                        if (a.type === 'navigate' || a.type === 'click' || a.type === 'step') {
                             // A click that submits or follows a link navigates a moment later: wait briefly for it (not measured).
                             if (a.type === 'click') { await page.waitForURL((x: URL) => x.href !== lastUrl, { timeout: 500 }).catch(() => {}); await page.waitForLoadState('load').catch(() => {}); }
                             const u = page.url(); if (u !== lastUrl) { lastUrl = u; await vitals(report, `${i + 1}. ${actionLabel(a)}`); } }

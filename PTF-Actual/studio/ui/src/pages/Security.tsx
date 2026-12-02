@@ -11,6 +11,7 @@ import { api, SecurityFindingDef, SecurityKind, SecurityScanDef, SecurityScanRow
 import { errText, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
 import { useKept } from '../kept';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const SEV: Record<SecuritySeverity, { color: string; label: string }> = {
@@ -186,7 +187,7 @@ export function Security() {
     const unaccept = async (f: SecurityFindingDef) => { try { await api.securityUnaccept(f.rule, f.origin); if (openId) await loadScan(openId); void load(); } catch (e) { message.error(errText(e)); } };
     const report = (fmt: 'html' | 'sarif' | 'junit' | 'md') => { if (scan) api.securityReport(scan.id, fmt).catch((e) => message.error(errText(e))); };
 
-    if (!rows) return <div className="panel" style={{ padding: 24 }}>{loading ? 'Loading…' : null}</div>;
+    if (!rows) return loading ? <SlowLoading what="the security results" /> : <div className="panel" style={{ padding: 24 }} />;
     const counts = scan ? SEVS.reduce((o, s) => ({ ...o, [s]: scan.findings.filter((f) => !f.accepted && f.severity === s).length }), {} as Record<SecuritySeverity, number>) : null;
     const shown = scan?.findings.filter((f) => sev === 'all' || f.severity === sev) ?? [];
     const failed = scan && scan.failOn !== 'none' && scan.findings.some((f) => !f.accepted && SEVS.indexOf(f.severity) <= SEVS.indexOf(scan.failOn as SecuritySeverity));

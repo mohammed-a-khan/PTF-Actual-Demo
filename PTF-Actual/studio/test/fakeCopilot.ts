@@ -49,6 +49,7 @@ class Session {
     };
   }
   on(h) { (st.handlers = st.handlers || []).push(h); return () => {}; }
+  async send(m) { st.lastPrompt = m.prompt; return 'msg-' + (++st.n); }
   async disconnect() {}
 }
 function firstStep(method, host) {
@@ -67,7 +68,7 @@ class CopilotClient {
   async getAuthStatus() { return st.signedIn ? { isAuthenticated: true, authType: 'user', login: st.login, host: st.host } : { isAuthenticated: false, statusMessage: 'Not authenticated' }; }
   async listModels() { return [{ id: 'gpt-mini', name: 'GPT mini', billing: { multiplier: 0 } }, { id: 'big-model', name: 'Big model', billing: { multiplier: 1 } }, { id: 'off-model', name: 'Off model', policy: { state: 'disabled', terms: '' } }]; }
   async createSession(c) { st.lastConfig = c; return new Session(); }
-  async resumeSession() { return new Session(); }
+  async resumeSession(id, c) { st.lastConfig = c; st.resumed = (st.resumed || 0) + 1; return new Session(); }
 }
 module.exports = { CopilotClient };
 `);

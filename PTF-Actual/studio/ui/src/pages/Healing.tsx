@@ -10,6 +10,7 @@ import { api, HealGroup, HealPreview, HealStatus } from '../api';
 import { errText, loadRunTarget, useStudio } from '../state';
 import { navigate, useRoute } from '../route';
 import { useKept } from '../kept';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const STATUS: Record<HealStatus, { label: string; color: string; about: string }> = {
@@ -123,7 +124,7 @@ export function Healing() {
 
     // Below about 1280 px the table is wider than the screen: say so (the fixed first and last columns show its edges).
     const narrow = window.innerWidth < 1280;
-    if (!data) return <div className="panel" style={{ padding: 24 }}>{loading ? 'Loading…' : null}</div>;
+    if (!data) return loading ? <SlowLoading /> : <div className="panel" style={{ padding: 24 }} />;
     const counts = (s: HealStatus) => data.groups.filter((g) => g.status === s).length;
     const shown = data.groups.filter((g) => status === 'all' || g.status === status);
 

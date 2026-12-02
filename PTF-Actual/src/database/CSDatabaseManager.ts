@@ -4,6 +4,7 @@ import { CSDatabase } from './client/CSDatabase';
 import { DatabaseConfig } from './types/database.types';
 import { CSConfigurationManager } from '../core/CSConfigurationManager';
 import { CSReporter } from '../reporter/CSReporter';
+import { applySqlServerSignIn, sqlServerSignInFor } from './auth/CSSqlServerConfig';
 
 export class CSDatabaseManager {
     private static instance: CSDatabaseManager;
@@ -92,18 +93,23 @@ export class CSDatabaseManager {
     private getDefaultConfig(alias: string, configManager: CSConfigurationManager = this.configManager): DatabaseConfig {
         const upperAlias = alias.toUpperCase();
 
-        // Check if Windows Authentication is enabled
-        const trustedConnection = configManager.get(`DB_${upperAlias}_TRUSTED_CONNECTION`);
-        const useTrustedConnection = String(trustedConnection) === 'true';
-
         // Redis: the database number is optional (0) and so are credentials; MongoDB: credentials only when the server asks.
         const dbType = String(configManager.get(`DB_${upperAlias}_TYPE`, 'sqlserver') || 'sqlserver').toLowerCase();
         const noSql = dbType === 'redis' || dbType === 'mongodb';
+        // SQL Server / Azure SQL: how it signs in (SQL login, Windows, Microsoft Entra), and what a connection string says.
+        const signIn = sqlServerSignInFor(alias, dbType, (k) => configManager.get(k));
+        const parsed = signIn?.parsed;
+
+        // Check if Windows Authentication is enabled
+        const trustedConnection = configManager.get(`DB_${upperAlias}_TRUSTED_CONNECTION`);
+        const useTrustedConnection = String(trustedConnection) === 'true' || signIn?.authType === 'windows';
+        const useEntra = !!signIn?.entra;
+
         const config: DatabaseConfig = {
             type: configManager.get(`DB_${upperAlias}_TYPE`, 'sqlserver') as any,
-            host: configManager.get(`DB_${upperAlias}_HOST`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_HOST is missing`); })(),
-            port: configManager.getNumber(`DB_${upperAlias}_PORT`),
-            database: configManager.get(`DB_${upperAlias}_DATABASE`) || (dbType === 'redis' ? '0' : (() => { throw new Error(`Required configuration DB_${upperAlias}_DATABASE is missing`); })()),
+            host: configManager.get(`DB_${upperAlias}_HOST`) || parsed?.host || (() => { throw new Error(`Required configuration DB_${upperAlias}_HOST is missing (or set DB_${upperAlias}_CONNECTION_STRING)`); })(),
+            port: configManager.getNumber(`DB_${upperAlias}_PORT`) || parsed?.port,
+            database: configManager.get(`DB_${upperAlias}_DATABASE`) || parsed?.database || (dbType === 'redis' ? '0' : (() => { throw new Error(`Required configuration DB_${upperAlias}_DATABASE is missing`); })()),
             connectionTimeout: configManager.getNumber(`DB_${upperAlias}_CONNECTION_TIMEOUT`, 60000),
             queryTimeout: configManager.getNumber(`DB_${upperAlias}_REQUEST_TIMEOUT`, 15000),
             poolMax: configManager.getNumber(`DB_${upperAlias}_POOL_MAX`, 10),
@@ -112,14 +118,16 @@ export class CSDatabaseManager {
         };
 
         // Username and password are only required when NOT using Windows Authentication
-        if (noSql) {
+        if (useEntra) {
+            // Microsoft Entra: no user name or password; the token comes from the sign-in (see DB_<ALIAS>_AUTH_TYPE).
+        } else if (noSql) {
             const username = configManager.get(`DB_${upperAlias}_USERNAME`);
             const password = configManager.get(`DB_${upperAlias}_PASSWORD`);
             if (username) config.username = username;
             if (password) config.password = password;
         } else if (!useTrustedConnection) {
-            config.username = configManager.get(`DB_${upperAlias}_USERNAME`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_USERNAME is missing`); })();
-            config.password = configManager.get(`DB_${upperAlias}_PASSWORD`) || (() => { throw new Error(`Required configuration DB_${upperAlias}_PASSWORD is missing`); })();
+            config.username = configManager.get(`DB_${upperAlias}_USERNAME`) || parsed?.username || (() => { throw new Error(`Required configuration DB_${upperAlias}_USERNAME is missing (for Azure SQL with Microsoft Entra, set DB_${upperAlias}_AUTH_TYPE=entra-interactive instead)`); })();
+            config.password = configManager.get(`DB_${upperAlias}_PASSWORD`) || parsed?.password || (() => { throw new Error(`Required configuration DB_${upperAlias}_PASSWORD is missing`); })();
         } else {
             // For Windows Integrated Authentication:
             // - If USERNAME/PASSWORD are provided → use NTLM auth with domain credentials
@@ -150,6 +158,8 @@ export class CSDatabaseManager {
         if (useTrustedConnection) {
             additionalOptions.trustedConnection = true;
         }
+
+        if (signIn) applySqlServerSignIn(additionalOptions, signIn, alias, !!encrypt, !!trustServerCert);
 
         if (Object.keys(additionalOptions).length > 0) {
             config.additionalOptions = additionalOptions;

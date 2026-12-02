@@ -9,6 +9,7 @@ import { CheckOutlined, ExportOutlined, LikeOutlined, ReloadOutlined } from '@an
 import { A11yCheck, api, ApiError, AriaSnapshotInfo, VisualSnapshot, VisualStatus } from '../api';
 import { errText } from '../state';
 import { navigate, useRoute } from '../route';
+import { SlowLoading } from '../components/SlowLoading';
 import '../styles-tests.css';
 
 const STATUS: Record<VisualStatus, { label: string; color: string; about: string }> = {
@@ -187,7 +188,7 @@ function VisualTab() {
         try { setData(await api.visual()); } catch (e) { message.error(errText(e)); } finally { setLoading(false); }
     }, [message]);
     React.useEffect(() => { void load(); }, [load]);
-    if (!data) return <div style={{ padding: 24 }}>{loading ? 'Loading…' : null}</div>;
+    if (!data) return loading ? <SlowLoading what="the visual and accessibility results" panel={false} /> : <div style={{ padding: 24 }} />;
     const count = (s: VisualStatus) => data.snapshots.filter((v) => v.status === s).length;
     const toReview = (v: VisualSnapshot) => v.status === 'changed' || v.status === 'new' || v.status === 'cosmetic';
     const shown = data.snapshots.filter((v) => filter === 'all' || (filter === 'review' ? toReview(v) : v.status === filter));
@@ -233,7 +234,7 @@ function AccessibilityTab() {
         try { setData(await api.accessibility()); } catch (e) { message.error(errText(e)); } finally { setLoading(false); }
     }, [message]);
     React.useEffect(() => { void load(); }, [load]);
-    if (!data) return <div style={{ padding: 24 }}>{loading ? 'Loading…' : null}</div>;
+    if (!data) return loading ? <SlowLoading what="the visual and accessibility results" panel={false} /> : <div style={{ padding: 24 }} />;
     const approve = (s: AriaSnapshotInfo) => modal.confirm({
         title: `Approve the new accessibility tree of "${s.name}"?`, okText: 'Approve', icon: <CheckOutlined />,
         content: 'The last run\'s accessibility snapshot becomes the baseline. Commit it under Source control.',

@@ -127,14 +127,14 @@ export interface MissionBudgetDef { minutes: number; modelCalls: number; attempt
 export interface MissionTemplateDef { key: string; title: string; about: string; inputs: MissionInputDef[]; oneOf?: string[]; writes: boolean; budget: MissionBudgetDef; team?: Array<{ id: string; name: string }> }
 export type MissionStateDef = 'queued' | 'preparing' | 'working' | 'waiting' | 'verifying' | 'succeeded' | 'partial' | 'failed' | 'blocked' | 'over-budget' | 'stopped';
 export interface MissionUsedDef { activeMs: number; modelCalls: number; inputTokens: number; outputTokens: number; cost: number; attempts: number }
-export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; waiting: boolean; result?: string }
+export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; verdict?: MissionTrustDef['verdict']; waiting: boolean; result?: string; /** The model chosen for it (none: the Studio's setting). */ model?: string }
 export interface MissionTriggerDef { mission: string; on: 'run-failed' | 'schedule'; cron?: string; projects?: string[]; envs?: string[]; inputs?: Record<string, string>; enabled?: boolean; maxPerDay?: number }
 export interface MissionsDef { templates: MissionTemplateDef[]; runs: MissionSummaryDef[]; triggers: MissionTriggerDef[]; problems: string[]; file: string }
 export interface ExploreNoteDef { id: string; kind: 'covered' | 'bug' | 'risk' | 'question' | 'idea'; title: string; detail?: string; screen?: string; severity?: 'high' | 'medium' | 'low'; steps?: string[]; shot?: string; by?: string; at: string }
 export interface MissionDef {
     id: string; key: string; title: string; inputs: Record<string, string>; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; autonomy: 'supervised' | 'autonomous';
     createdAt: string; endedAt?: string; budget: MissionBudgetDef; used: MissionUsedDef; session?: string;
-    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } }; commit?: string; changes: Array<{ path: string; status: string }>;
+    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } }; commit?: string; signOff?: { by: string; at: string; key: string; note?: string }; verdict?: MissionTrustDef['verdict']; changes: Array<{ path: string; status: string }>;
     timeline: Array<{ at: string; text: string; kind: string }>;
     approvals?: Array<{ id: string; title: string; detail: string; kind: string; who?: string }>;
     exploration?: { notes: ExploreNoteDef[] };
@@ -159,7 +159,7 @@ export type AgentTriggerDef =
     | { on: 'schedule'; cron: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean }
     | { on: 'work-item'; query: string; input?: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean }
     | { on: 'pull-request'; target?: string; repository?: string; inputs?: Record<string, string>; maxPerDay?: number; enabled?: boolean };
-export interface InboxItemDef { id: string; kind: 'question' | 'plan' | 'approval' | 'review' | 'regression'; title: string; detail?: string; source: { type: 'mission' | 'conversation' | 'evaluation'; id: string; title: string }; at: string; options?: string[]; actions: Array<'answer' | 'approve' | 'approve-session' | 'reject' | 'open'>; who?: string }
+export interface InboxItemDef { id: string; kind: 'question' | 'plan' | 'approval' | 'review' | 'regression'; title: string; detail?: string; source: { type: 'mission' | 'conversation' | 'evaluation' | 'rule'; id: string; title: string }; at: string; options?: string[]; actions: Array<'answer' | 'approve' | 'approve-session' | 'reject' | 'open'>; who?: string }
 export type EvalCheckDef =
     | { kind: 'contains' | 'not-contains'; text: string } | { kind: 'matches'; pattern: string } | { kind: 'tool-called'; tool: string; args?: string } | { kind: 'tool-not-called'; tool: string }
     | { kind: 'cites-knowledge' } | { kind: 'max-calls'; calls: number } | { kind: 'max-seconds'; seconds: number } | { kind: 'judge'; criteria: string };
@@ -417,7 +417,7 @@ export interface LoadSlaProfileInfo { file: string; name: string; description?: 
 export interface LoadPhases { blocked: number; dns: number; connect: number; tls: number; send: number; wait: number; download: number }
 export type DbCell = null | number | boolean | string | { $t: 'date' | 'big' | 'json'; v: string } | { $t: 'bin' | 'text'; v: string; n: number };
 export interface DbColumn { name: string; type: string }
-export interface DbConnection { alias: string; type: string; host: string; port: number; database: string; username: string; passwordSet: boolean; trusted: boolean; problems: string[]; readOnlyByConfig: boolean; queryTimeoutMs: number; driver: string | null; driverInstalled: boolean }
+export interface DbConnection { alias: string; type: string; host: string; port: number; database: string; username: string; passwordSet: boolean; trusted: boolean; problems: string[]; readOnlyByConfig: boolean; queryTimeoutMs: number; driver: string | null; driverInstalled: boolean; signIn?: string }
 export interface DbConnections { projects: string[]; environments: Record<string, string[]>; project?: string; environment?: string; frameworkInstalled?: boolean; protected?: string | null; connections: DbConnection[]; running?: boolean }
 export interface DbObject { schema: string; name: string; kind: 'table' | 'view' | 'procedure' | 'function'; rows?: number }
 export interface DbColumnInfo { name: string; type: string; nullable: boolean; key: boolean; default?: string }
@@ -487,6 +487,8 @@ export interface RecDialog { type: string; message: string; defaultValue: string
 export interface RecProposal { kind: RecCheckKind; code: string; expected: string; label: string; password?: boolean; attribute?: string; attributes?: Array<{ name: string; value: string }>; /** compare: names remembered so far. */ remembered?: string[]; op?: string; name?: string; plus?: number; /** column: its values now and its header. */ values?: string[]; column?: string; reload?: boolean; seconds?: number }
 /** What an action in the recording window needs from the Studio (a list to choose in, files, a dialog's answer). */
 export interface RecWindowUi { seq: number; select?: { options: Array<{ value: string; label: string; selected: boolean }>; multiple: boolean; label: string }; file?: { label: string; multiple: boolean }; dialog?: RecDialog | null; note?: string }
+/** A browser path made from a recording or from pages (file: when saved). */
+export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; file?: string }
 export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string }
 export type RecValueMode = 'data' | 'fixed' | 'secret' | 'unique' | 'date';
 /** A check the recorder suggests from what the last action changed on the page. */
@@ -522,7 +524,7 @@ export interface AgentChange { path: string; state: 'new' | 'modified' | 'delete
 /** A file an agent conversation changed and nobody kept or undid yet: before = as it was before the conversation's first change (null: new). */
 export interface AgentReviewFile { session: string; title: string; busy: boolean; path: string; state: 'new' | 'modified' | 'deleted'; added: number; removed: number; before: string | null; after: string | null }
 export type AgentEventDef = { seq: number; at: number } & (
-    | { type: 'user'; text: string; context?: string } | { type: 'delta'; text: string } | { type: 'assistant'; text: string } | { type: 'reasoning'; text: string }
+    | { type: 'user'; text: string; context?: string; /** Files attached with #file. */ attached?: string[] } | { type: 'delta'; text: string } | { type: 'assistant'; text: string } | { type: 'reasoning'; text: string }
     | { type: 'tool-start'; id: string; tool: string; args: string; server?: string } | { type: 'tool-end'; id: string; ok: boolean; result: string }
     | { type: 'approval'; id: string; title: string; detail: string; kind: string } | { type: 'approval-done'; id: string; decision: string }
     | { type: 'error'; text: string } | { type: 'idle' } | { type: 'info'; text: string });
@@ -546,6 +548,8 @@ export interface RunRequest { rerunOf?: string; project: string; env: string; fe
     retries?: number; device?: string; viewport?: { width: number; height: number }; variables?: Record<string, string>;
     /** Send results to Azure DevOps for this run; not set: as the project is configured. */
     ado?: boolean;
+    /** Also write the Excel and PDF reports (not set: the HTML report only). */
+    extraReports?: boolean;
     /** A debug run: pause before each step and/or on a failure, browser shown, one scenario at a time. */
     debug?: { steps?: boolean; pauseOnFailure?: boolean; slowMo?: number; exceptions?: boolean; /** Set by the server: the saved breakpoints the run started with. */ breakpoints?: Breakpoint[] } }
 export interface DebugPause { kind: 'before-step' | 'after-failure'; step: string; scenario?: string; error?: string; file?: string; line?: number; reason?: 'breakpoint' | 'step' }
@@ -648,7 +652,7 @@ export interface TcDraftItemDef {
     existing?: { id: number; title?: string; changedInAdo: boolean; samePublished: boolean; changedBy?: string; changedDate?: string };
 }
 export interface TcPublishResultDef { line: number; name: string; id?: number; action?: 'created' | 'updated' | 'unchanged'; skipped?: string; error?: string; note?: string }
-export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
+export interface RunInfo { id: string; request: RunRequest; workdir?: string; pr?: { id: number; repository: string; title: string; commit: string; based: 'merge' | 'source'; selection?: RunSelection }; command: string[]; state: 'running' | 'passed' | 'failed' | 'stopped' | 'error'; startedAt: string; endedAt?: string; phases?: { startup: number; tests: number; finish: number }; exitCode?: number | null; summary?: RunSummary; message?: string; secretNames: string[]; reportKey?: string; reportIndex?: string | null; paused?: DebugPause | null; codePaused?: CodePause | null; commit?: string; dirty?: boolean; bisect?: { commit: string } }
 export interface BisectStep { commit: string; subject: string; outcome: 'pass' | 'fail' | 'skip'; note?: string; run?: string; end?: 'good' | 'bad' }
 export interface BisectInfo {
     state: 'running' | 'found' | 'inconclusive' | 'error' | 'stopped'; good: string; bad: string; commits: number; estimate: number; steps: BisectStep[];
@@ -990,6 +994,9 @@ export const api = {
     apiFeature: (project: string, collection: ApiCollectionDef, save = false, overwrite = false, apply: { baseHashes?: Record<string, string | null>; force?: boolean; env?: string } = {}) => request<ApiFeaturePreview>('POST', '/api/apiws/feature', { project, collection, save, overwrite, ...apply }),
     loadScenarios: () => request<{ projects: string[]; environments: Record<string, string[]>; scenarios: Array<{ project: string; file: string; name: string; collection: string; users: number; duration: number }>; collections: ApiCollectionInfo[]; browserPaths: BrowserPathInfo[]; running: LoadRunInfoDef | null }>('GET', '/api/load/scenarios'),
     loadBrowserPath: (file: string) => request<{ file: string; path: BrowserPathDef }>('GET', '/api/load/browser-path' + q({ file })),
+    loadBrowserPathFromRecording: (b: { project: string; name: string; script: string; testIdAttribute?: string; signIn?: number | null; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-recording', b),
+    loadBrowserPathFromRun: (b: { project: string; name: string; run: string; scenario?: string; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-run', b),
+    loadBrowserPathFromPages: (b: { project: string; name: string; pages: string[]; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-pages', b),
     loadImportBrowserPaths: (project: string, text: string) => request<{ files: string[] }>('POST', '/api/load/browser-paths/import', { project, text }),
     loadFromOpenApi: (b: { project: string; text?: string; url?: string; name?: string; writes?: boolean }) => request<{ collection: string; scenario: string; report: { included: Array<{ id: string; name: string; method: string }>; skipped: Array<{ name: string; method: string; why: string }> }; warnings: string[] }>('POST', '/api/load/from-openapi', b),
     loadPhases: (id: string, copilot = false) => request<{ phases: Array<{ from: number; to: number; label: string; users: number; p95: number; errorRate: number; throughput: number; why: string }>; story: string; by: 'copilot' | 'rules'; model?: string; note?: string }>('POST', `/api/load/runs/${encodeURIComponent(id)}/analysis`, { copilot }),
@@ -1028,7 +1035,8 @@ export const api = {
     agentSwitchAccount: (selectionId: string) => request<{ ok: boolean }>('POST', '/api/agents/accounts/switch', { selectionId }),
     agentContext: (context: Record<string, unknown>) => request<{ ok: boolean }>('POST', '/api/agents/context', { context }),
     agentSessions: () => request<{ sessions: AgentSessionInfo[] }>('GET', '/api/agents/sessions'),
-    agentCreate: (title?: string, workflow?: string, agent?: string) => request<{ id: string; title: string }>('POST', '/api/agents/sessions', { title, workflow, ...(agent ? { agent } : {}) }),
+    agentCreate: (title?: string, workflow?: string, agent?: string, model?: string) => request<{ id: string; title: string }>('POST', '/api/agents/sessions', { title, workflow, ...(agent ? { agent } : {}), ...(model ? { model } : {}) }),
+    agentSetModel: (id: string, model: string) => request<{ model: string }>('POST', `/api/agents/sessions/${encodeURIComponent(id)}/model`, { model }),
     agentBuilder: () => request<AgentBuilderDef>('GET', '/api/agent-builder'),
     inbox: () => request<{ items: InboxItemDef[] }>('GET', '/api/inbox'),
     inboxAct: (id: string, action: InboxItemDef['actions'][number], text?: string) => request<{ items: InboxItemDef[] }>('POST', '/api/inbox/act', { id, action, ...(text ? { text } : {}) }),
@@ -1243,6 +1251,25 @@ export const api = {
     runs: () => request<RunInfo[]>('GET', '/api/runs'),
     mergeTools: () => request<{ tools: Array<{ name: string; label: string; userDefined?: boolean }>; default?: string; runs: Record<string, { tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }> }>('GET', '/api/git/mergetools'),
     openMergeTool: (file: string, tool: string) => request<{ file: string; tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }>('POST', '/api/git/mergetool', { file, tool }),
+    releaseDashOptions: (o: { project?: string; adoProject?: string; refresh?: boolean }) => request<{ releases: string[]; areas: string[]; iterations: Array<{ path: string; start?: string; finish?: string }>; plans: Array<{ id: number; name: string }>; notes: string[]; adoProject: string }>('GET', '/api/ado/release-dashboard/options' + q(o)),
+    releaseDash: (o: { release: string; areas?: string; iterations?: string; plan?: number; person?: string; project?: string; adoProject?: string }, signal?: AbortSignal) => request<ReleaseDash & { adoProject: string; web: string }>('GET', '/api/ado/release-dashboard' + q(o), undefined, signal),
+    releaseDashSummary: (dashboard: ReleaseDash, model?: string) => request<{ by: 'copilot' | 'rules'; text: string; note?: string }>('POST', '/api/ado/release-dashboard/summary', { dashboard, model }),
+    releaseDashSettings: () => request<{ settings: ReleaseDashSettings; defaults: ReleaseDashSettings }>('GET', '/api/ado/release-dashboard/settings'),
+    saveReleaseDashSettings: (settings: ReleaseDashSettings) => request<{ settings: ReleaseDashSettings }>('PUT', '/api/ado/release-dashboard/settings', { settings }),
+    rules: () => request<RulesView>('GET', '/api/rules'),
+    saveRules: (rules: RuleDef[], version?: string, force?: boolean) => request<RulesView>('PUT', '/api/rules', { rules, version, ...(force ? { force } : {}) }),
+    checkRules: () => request<RulesView & { fired: number }>('POST', '/api/rules/check'),
+    previewRule: (rule: RuleDef) => request<{ matches: Array<{ title: string; url?: string; vars: Record<string, string> }>; total: number }>('POST', '/api/rules/preview', { rule }),
+    decideRuleEvent: (id: string, action: 'approve' | 'reject') => request<RulesView>('POST', `/api/rules/events/${encodeURIComponent(id)}`, { action }),
+    uiChanges: (project: string, id?: string) => request<UiChangesView>('GET', '/api/ui-changes' + q({ project, id })),
+    uiCheck: (o: { project: string; env: string; url?: string; maxPages?: number; extraUrls?: string[]; ignoreHttpsErrors?: boolean }) => request<UiCheckDef>('POST', '/api/ui-changes/check', o),
+    uiPreview: (project: string, id: string, picks: Array<{ className: string; prop: string }>) => request<{ files: Array<{ file: string; changes: Array<{ className: string; prop: string; line: number; before: string; after: string }> }> }>('POST', '/api/ui-changes/preview', { project, id, picks }),
+    uiApply: (o: { project: string; id: string; picks: Array<{ className: string; prop: string }>; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }) =>
+        request<{ mode: string; files: string[]; branch?: string; pr?: { id: number; url: string } }>('POST', '/api/ui-changes/apply', o),
+    library: (project: string) => request<LibraryView>('GET', '/api/library' + q({ project })),
+    libraryPreview: (project: string, ids: string[]) => request<{ files: Array<{ path: string; deleted: boolean; hunks: Array<{ start: number; lines: Array<{ kind: 'same' | 'add' | 'del'; text: string }> }> }>; problems: string[]; features: string[] }>('POST', '/api/library/preview', { project, ids }),
+    libraryApply: (o: { project: string; ids: string[]; mode: 'working-copy' | 'pull-request'; branch?: string; target?: string; repository?: string; title?: string; draft?: boolean; confirm?: boolean }) =>
+        request<{ mode: string; files: string[]; features: string[]; branch?: string; pr?: { id: number; url: string } }>('POST', '/api/library/apply', o),
     teamTrends: (o: { days: number; pipeline?: string; branch?: string; workflow?: 'Build' | 'Release'; project?: string; adoProject?: string }) => request<TeamTrends>('GET', '/api/ado/analytics/tests' + q(o)),
     bisectSuggest: (scenario: string) => request<{ bad: string; good?: string; goodRun?: { id: string; at: string }; warning?: string; commits: Array<{ commit: string; subject: string; author: string; date: string }> }>('GET', '/api/bisect/suggest' + q({ scenario })),
     bisectRange: (good: string, bad?: string) => request<{ good: string; bad: string; commits: number; estimate: number }>('GET', '/api/bisect/range' + q({ good, bad })),
@@ -1260,11 +1287,14 @@ export const api = {
     testPipeline: (b: Record<string, unknown>) => request<TestPipelinePreview>('POST', '/api/pipeline/tests', b),
     missions: () => request<MissionsDef>('GET', '/api/missions'),
     mission: (id: string) => request<MissionDef>('GET', `/api/missions/${encodeURIComponent(id)}`),
-    missionStart: (key: string, inputs: Record<string, string>, autonomy: 'supervised' | 'autonomous', budget: Partial<MissionBudgetDef>, queue = false) => request<MissionSummaryDef>('POST', '/api/missions', { key, inputs, autonomy, budget, queue }),
+    missionStart: (key: string, inputs: Record<string, string>, autonomy: 'supervised' | 'autonomous', budget: Partial<MissionBudgetDef>, queue = false, model?: string) => request<MissionSummaryDef>('POST', '/api/missions', { key, inputs, autonomy, budget, queue, ...(model && model !== 'auto' ? { model } : {}) }),
     missionBug: (id: string, index: number) => request<{ id: number; url: string }>('POST', withPrProject(`/api/missions/${encodeURIComponent(id)}/bugs/${index}`), { confirm: true }),
     missionStop: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/stop`, {}),
     missionAnswer: (id: string, checkpoint: string, answer: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/answer`, { checkpoint, answer }),
     missionApprove: (id: string, approval: string, decision: 'once' | 'session' | 'reject') => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/approve`, { approval, decision }),
+    missionTrust: (id: string) => request<{ trust: MissionTrustDef | null }>('GET', `/api/missions/${encodeURIComponent(id)}/trust`),
+    missionSignOff: (id: string, key: string, note?: string) => request<{ trust: MissionTrustDef | null }>('POST', `/api/missions/${encodeURIComponent(id)}/sign-off`, { key, ...(note ? { note } : {}), confirm: true }),
+    missionEvidence: (id: string) => request<string>('GET', `/api/missions/${encodeURIComponent(id)}/evidence`),
     missionDiff: (id: string) => request<string | undefined>('GET', `/api/missions/${encodeURIComponent(id)}/diff`),
     missionApply: (id: string) => request<{ files: string[] }>('POST', `/api/missions/${encodeURIComponent(id)}/apply`, { confirm: true }),
     missionDiscard: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/discard`, { confirm: true }),
@@ -1362,10 +1392,11 @@ export const api = {
     monitor: (id: string, days = 7) => request<MonitorViewDef & { checks: MonitorCheckDef[]; month: MonitorStatsDef }>('GET', `/api/monitors/${encodeURIComponent(id)}` + q({ days })),
     /** A failed check's screenshot as an object URL (the caller revokes it). */
     /** The project's logo.png (as the HTML report shows it), as an object URL; null when the project has none. */
-    brandLogo: async (): Promise<string | null> => {
-        const res = await fetch('/api/branding/logo', { headers: { Authorization: `Bearer ${token}` } });
+    /** The project's logo for a theme (logo-light.png in the light theme when there is one, else logo.png); variant: which file it is. */
+    brandLogo: async (theme: 'light' | 'dark' = 'dark'): Promise<{ url: string; variant: 'light' | 'dark' } | null> => {
+        const res = await fetch(`/api/branding/logo?theme=${theme}`, { headers: { Authorization: `Bearer ${token}` } });
         if (res.status !== 200) return null;
-        return URL.createObjectURL(await res.blob());
+        return { url: URL.createObjectURL(await res.blob()), variant: res.headers.get('X-Logo-Variant') === 'light' ? 'light' : 'dark' };
     },
     monitorShot: async (id: string, file: string) => {
         const res = await fetch(`/api/monitors/${encodeURIComponent(id)}/shot/${encodeURIComponent(file)}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -1457,4 +1488,76 @@ export interface SyncItemDef extends SyncRefDef {
     base?: { title: string; steps: SyncStepDef[]; at: string };
     changes?: Array<{ op: 'same' | 'changed' | 'added' | 'removed'; before?: SyncStepDef; after?: SyncStepDef }>;
     scenarioSteps: SyncStepDef[];
+}
+
+export type RdCategory = 'new' | 'active' | 'qa' | 'done' | 'removed';
+export interface ReleaseDash {
+    release: string;
+    window: { from: string; to: string };
+    scope: { features: number; stories: number; points: number; bugs: number; testingTasks: number; testCases: number; applications: number };
+    kpis: {
+        storiesDone: number; storiesQa: number; storiesDev: number; storiesTotal: number; pointsDone: number; pointsTotal: number;
+        pointsPassed: number; pointsFailed: number; pointsBlocked: number; pointsNotRun: number; pointsTotalPlan: number;
+        automated: number; testCases: number; smokePassed: number; smokeTotal: number; bugsOpen: number; bugsOpenByEnv: Record<string, number>;
+        storiesWithoutTests: number;
+    };
+    features: Array<{ id: number; title: string; url: string; done: number; qa: number; dev: number; points: number; testCases: number; passed: number; automated: number; openBugs: number }>;
+    burndown: { total: number; days: Array<{ date: string; remaining: number | null }>; ideal: Array<number> } | null;
+    workTable: Array<{ type: string; new: number; active: number; qa: number; blocked: number; done: number; total: number }>;
+    testingTasks: Array<{ kind: string; done: number; total: number }>;
+    suites: Array<{ id: number; name: string; passed: number; failed: number; blocked: number; notRun: number }>;
+    automation: { byField: number; byTagOnly: number; byScenarioOnly: number; manual: number; mismatched: Array<{ id: number; title: string; url: string }> };
+    execution: { days: Array<{ date: string; smoke: number; automated: number; manual: number }>; kinds: Array<{ kind: 'smoke' | 'automated' | 'manual'; runs: number; results: number; passed: number }> };
+    stories: Array<{ id: number; title: string; url: string; state: string; category: RdCategory; tests: number; result: 'passed' | 'failed' | 'notrun' | 'none'; failed: number }>;
+    deployments: {
+        environments: string[];
+        apps: Array<{ pipelineId: number; name: string; cells: Record<string, { build: string; runId: number; url: string; when: string; state: 'ok' | 'bad' | 'wait' | 'running' | 'deployed'; smoke: { passed: number; total: number } | null } | null> }>;
+        runs: Array<{ pipeline: string; build: string; runId: number; url: string; when: string; environments: string[]; stages: Array<{ name: string; state: 'ok' | 'bad' | 'wait' | 'skip' | 'running' }>; smoke: { passed: number; total: number; state: 'ok' | 'bad' } | null }>;
+    };
+    bugs: { field: string | null; byEnv: Array<{ env: string; open: number; resolved: number }>; openBySeverity: Record<'critical' | 'high' | 'medium' | 'low', number>; open: Array<{ id: number; title: string; url: string; env: string; severity: string; state: string }> };
+    prs: Array<{ id: number; title: string; repository: string; status: string; url: string; created?: string; votes: { approved: number; waiting: number; rejected: number } }>;
+    watch: Array<{ level: 'high' | 'medium' | 'low'; text: string }>;
+    notes: string[];
+}
+export interface ReleaseDashSettings { releaseTagPattern: string; automatedTags: string[]; manualTags: string[]; bugEnvironmentField: string; testingTaskPattern: string; smokePattern: string; deployPipelinePattern: string; environments: string[] }
+
+export type RuleEventDef =
+    | { on: 'work-item-state'; state: string; types?: string[]; tag?: string; areaPath?: string }
+    | { on: 'deployed'; pipeline: string; environment: string }
+    | { on: 'pull-request'; repository?: string; target?: string }
+    | { on: 'keeps-failing'; runs: number; project?: string };
+export type RuleActionDef =
+    | { do: 'run-tests'; project: string; env: string; tags?: string }
+    | { do: 'mission'; agent: string; inputs?: Record<string, string> }
+    | { do: 'comment'; text: string }
+    | { do: 'notify'; text?: string }
+    | { do: 'ui-check'; project: string; env: string };
+export interface RuleDef { id: string; name: string; enabled: boolean; when: RuleEventDef; then: RuleActionDef[]; approval: 'ask' | 'auto'; maxPerDay: number; project?: string; updatedAt?: string; updatedBy?: string }
+export interface RuleFiringDef { id: string; rule: string; ruleName: string; at: string; title: string; url?: string; vars: Record<string, string>; status: 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'skipped'; note?: string;
+    actions: Array<{ do: RuleActionDef['do']; status: 'done' | 'failed' | 'waiting'; detail: string; ref?: { kind: 'run' | 'mission' | 'ui-check'; id: string; project?: string } }>; decidedBy?: string; decidedAt?: string }
+export interface RulesView { rules: RuleDef[]; problems: string[]; version: string; firings: RuleFiringDef[]; agents: Array<{ key: string; title: string; inputs: Array<{ key: string; label: string; required: boolean }> }>; events: Record<RuleEventDef['on'], string[]>; file: string }
+
+export interface UiFingerprintDef { tag: string; role?: string; name?: string; text?: string; id?: string; testId?: string; nameAttr?: string; placeholder?: string; type?: string; href?: string }
+export interface UiElementDef { prop: string; description?: string; locator: string; status: 'ok' | 'changed' | 'several' | 'missing'; count: number; changes?: string[]; note?: string;
+    proposal?: { key: string; value: string; confidence: number; why: string; weak?: boolean; candidate: UiFingerprintDef } }
+export interface UiPageDef { className: string; id: string; file: string; url?: string; elements: UiElementDef[]; notFound?: boolean; frames?: boolean }
+export interface UiScreenChangeDef { pattern: string; url?: string; change: 'added' | 'removed' | 'changed'; fields: Array<{ form: string; field: string; change: 'added' | 'removed' | 'changed'; before?: string; after?: string }>;
+    buttonsAdded: string[]; buttonsRemoved: string[]; headingsBefore?: string[]; headingsAfter?: string[]; titleBefore?: string; titleAfter?: string }
+export interface UiCheckDef { id: string; project: string; env: string; url: string; at: string; ms: number; trigger: { kind: 'manual' | 'rule'; by: string; ref?: string };
+    screens: { checked: number; changes: UiScreenChangeDef[]; firstMap: boolean }; pages: UiPageDef[];
+    totals: { pages: number; elements: number; ok: number; changed: number; several: number; missing: number; proposals: number }; errors: Array<{ url: string; error: string }>; notes: string[] }
+export interface UiChangesView { checks: Array<{ id: string; env: string; at: string; trigger: UiCheckDef['trigger']; totals: UiCheckDef['totals']; screenChanges: number }>; check: UiCheckDef | null;
+    running: { project: string; env: string; at: string; step: string } | null; branch: string | null; pageObjects: number }
+
+export type LibraryKind = 'unused-step' | 'same-wording' | 'same-as-framework' | 'alike-steps' | 'unused-page' | 'unused-element' | 'same-locator' | 'same-page-id' | 'shared-locator';
+export interface LibraryFinding { id: string; kind: LibraryKind; title: string; detail: string; where: Array<{ file: string; line?: number; label: string }>; usages?: Array<{ path: string; line: number; text: string }>; fix?: { kind: 'remove-step' | 'merge-step' | 'remove-element' | 'merge-element' | 'remove-page' } }
+export interface LibraryView { project: string; ms: number; branch: string | null; findings: LibraryFinding[];
+    totals: { steps: number; pages: number; elements: number; unusedSteps: number; duplicateSteps: number; unusedPages: number; unusedElements: number; duplicateElements: number; fixable: number } }
+
+export interface MissionTrustDef {
+    verdict: 'verified' | 'needs-sign-off' | 'signed-off' | 'not-verified'; why: string; key: string;
+    assertions: Array<{ file: string; line?: number; where: string; kind: 'then-removed' | 'then-changed' | 'scenario-removed' | 'examples-removed' | 'assertion-removed' | 'assertion-changed'; before: string; after?: string }>;
+    reuse: Array<{ file: string; line: number; pattern: string; like: string; likeWhere: string; same: boolean }>;
+    bdd: { scenarios: Array<{ file: string; name: string; change: 'added' | 'changed' | 'removed'; steps: number; checks: number; before?: string[]; after?: string[] }>; steps: { used: number; newDefinitions: string[] }; elements: Array<{ page: string; prop: string; change: 'added' | 'removed' }> };
+    signOff?: { by: string; at: string; key: string; note?: string };
 }

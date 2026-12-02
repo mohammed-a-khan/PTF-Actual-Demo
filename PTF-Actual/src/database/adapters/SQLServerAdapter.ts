@@ -12,6 +12,8 @@ import {
 } from '../types/database.types';
 import { CSDatabaseAdapter } from './DatabaseAdapter';
 import { CSReporter } from '../../reporter/CSReporter';
+import { EntraSettings, explainSqlServerConnectionError } from '../auth/CSSqlServerAuth';
+import { CSEntraTokenProvider } from '../auth/CSEntraTokenProvider';
 // PERFORMANCE FIX: Removed top-level 'import * as mssql from 'mssql''
 // The mssql package is heavy and was causing 90+ second delays during import
 // Now using lazy loading via loadDriver() method only when needed
@@ -107,7 +109,12 @@ export class CSSQLServerAdapter extends CSDatabaseAdapter {
     await this.loadDriver();
     this.config = config;
 
+    const entra: EntraSettings | undefined = config.additionalOptions?.['entra'];
     try {
+      if (entra) {
+        return await this.connectWithEntra(config, entra);
+      }
+
       // Check if Windows Authentication (Trusted Connection) is enabled
       const useTrustedConnection = config.additionalOptions?.['trustedConnection'] === true;
 
@@ -324,8 +331,74 @@ export class CSSQLServerAdapter extends CSDatabaseAdapter {
 
       return this.wrapConnection(pool, config);
     } catch (error) {
-      throw this.parseConnectionError(error);
+      throw this.explainedConnectionError(error, config, entra);
     }
+  }
+
+  /**
+   * Azure SQL / SQL Server with Microsoft Entra sign-in. The token comes from CSEntraTokenProvider and is checked
+   * before every new physical connection the pool opens, so long runs keep working after the first token expires.
+   */
+  private async connectWithEntra(config: DatabaseConfig, entra: EntraSettings): Promise<DatabaseConnection> {
+    const alias = String(config.additionalOptions?.['alias'] || config.database || 'default');
+    const provider = CSEntraTokenProvider.forSettings(entra, alias, {
+      onToken: (t) => {
+        try { require('../../utils/CSSecretMasker').registerDecryptedSecret(t); } catch { /* best effort */ } // eslint-disable-line @typescript-eslint/no-var-requires
+      }
+    });
+    await provider.getToken();
+    CSReporter.info(`[SQLServer] Microsoft Entra sign-in: ${provider.describe()}`);
+
+    const extra = { ...(config.additionalOptions || {}) };
+    for (const k of ['entra', 'alias', 'trustedConnection', 'connectionString', 'poolSize', 'poolMin', 'poolIdleTimeout', 'odbcDriver']) delete extra[k];
+    const instanceName = extra['instanceName'];
+    // Azure SQL needs encryption and a certificate that matches its name: both stay on unless switched off on purpose.
+    const options: Record<string, any> = {
+      ...extra,
+      encrypt: extra['encrypt'] !== false,
+      trustServerCertificate: extra['trustServerCertificate'] === true,
+      connectTimeout: config.connectionTimeout || 30000,
+      requestTimeout: config.queryTimeout || 30000,
+    };
+    if (instanceName) options['instanceName'] = instanceName;
+
+    // tedious reads options.token when it creates each connection, so a getter hands every new connection the current token.
+    const tokenHolder = { get token(): string { return provider.current(); } };
+    const pool = new this.mssql.ConnectionPool({
+      server: config.host,
+      ...(instanceName ? {} : { port: config.port || 1433 }),
+      database: config.database,
+      options,
+      authentication: { type: 'azure-active-directory-access-token', options: tokenHolder },
+      pool: {
+        max: config.connectionPoolSize || config.poolMax || config.additionalOptions?.['poolSize'] || 10,
+        min: config.poolMin ?? config.additionalOptions?.['poolMin'] ?? 0,
+        idleTimeoutMillis: config.poolIdleTimeout || config.additionalOptions?.['poolIdleTimeout'] || 30000
+      }
+    });
+    const create = (pool as any)._poolCreate?.bind(pool);
+    if (typeof create === 'function') {
+      (pool as any)._poolCreate = async () => { await provider.ensureFresh(); return create(); };
+    }
+    await pool.connect();
+    const connection = this.wrapConnection(pool, config);
+    (connection as any)._entraProvider = provider;
+    return connection;
+  }
+
+  /** The driver's error with a plain-language explanation and next step in front of it. */
+  private explainedConnectionError(error: any, config: DatabaseConfig, entra?: EntraSettings): any {
+    const parsed = this.parseConnectionError(error);
+    const explained = explainSqlServerConnectionError(error, {
+      host: config.host, port: config.port || 1433, database: config.database, entra: !!entra,
+      authType: entra?.type || (config.additionalOptions?.['trustedConnection'] ? 'windows' : 'sql')
+    });
+    if (explained) {
+      const original = String((error && (error.message || error)) || '').trim();
+      parsed.message = original && !explained.message.includes(original) ? `${explained.message} (driver: ${original})` : explained.message;
+      (parsed as any).reason = explained.kind;
+    }
+    return parsed;
   }
 
   async disconnect(connection: DatabaseConnection): Promise<void> {

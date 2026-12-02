@@ -19,7 +19,7 @@ export interface InboxItem {
     title: string;
     detail?: string;
     /** Where it comes from (the screen that opens it). */
-    source: { type: 'mission' | 'conversation' | 'evaluation'; id: string; title: string };
+    source: { type: 'mission' | 'conversation' | 'evaluation' | 'rule'; id: string; title: string };
     at: string;
     /** Answer choices a question offers. */
     options?: string[];
@@ -35,6 +35,8 @@ export interface InboxSources {
     conversations: () => Array<{ id: string; title: string; pending: Array<{ id: string; title: string; detail: string; kind: string; at?: string }> }>;
     /** The last evaluation run of each agent. */
     evaluations: () => EvalRun[];
+    /** Rule events waiting for approval (rules/rules.ts). */
+    rules?: () => Array<{ id: string; rule: string; ruleName: string; title: string; at: string; actions: string[]; note?: string }>;
 }
 
 const cut = (s: string | undefined, n: number) => { const t = String(s ?? '').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -62,6 +64,9 @@ export function collectInbox(src: InboxSources): InboxItem[] {
             const names = r.cases.filter((c) => c.regression).map((c) => c.name);
             out.push({ id: `e:${r.agent}:${r.id}`, kind: 'regression', title: `${r.agentName}: ${r.compared.regressions} evaluation case(s) got worse`, detail: names.map((n) => `- ${n}`).join('\n'), source: { type: 'evaluation', id: r.agent, title: r.agentName }, at: r.endedAt ?? r.startedAt, actions: ['open'] });
         }
+    }
+    for (const f of src.rules?.() ?? []) {
+        out.push({ id: `r:${f.id}`, kind: 'approval', title: cut(`${f.ruleName}: ${f.title}`, 300), detail: cut([...(f.note ? [f.note] : []), 'Then:', ...f.actions.map((a) => `- ${a}`)].join('\n'), 6000), source: { type: 'rule', id: f.rule, title: f.ruleName }, at: f.at, actions: ['approve', 'reject', 'open'] });
     }
     return out.sort((a, b) => b.at.localeCompare(a.at));
 }

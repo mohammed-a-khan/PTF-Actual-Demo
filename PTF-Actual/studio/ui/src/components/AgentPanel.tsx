@@ -7,8 +7,9 @@
  * failed, new messages), and two can be shown side by side (split). Each keeps working while not shown.
  */
 import React from 'react';
-import { Alert, App, Button, Dropdown, Empty, Input, Spin, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
-import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled, HistoryOutlined, PlusOutlined, SendOutlined, SettingOutlined, SplitCellsOutlined, StopOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ModelPicker, nextModel, saveNextModel } from './ModelPicker';
+import { Alert, App, Button, Dropdown, Empty, Input, Mentions, Spin, Switch, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled, FileTextOutlined, PaperClipOutlined, RobotOutlined, HistoryOutlined, PlusOutlined, SendOutlined, SettingOutlined, SplitCellsOutlined, StopOutlined, ToolOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { AgentEventDef, AgentSessionInfo, AgentStatus, AgentUsage, api, TeamAgentDef } from '../api';
 import { AgentChanges } from './AgentChanges';
 import { Replay } from './Replay';
@@ -154,7 +155,7 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
     const create = React.useCallback((): Promise<string | null> => {
         if (creating.current) return creating.current;
         setMakingChat(true);
-        const p = api.agentCreate().then(async (s) => { setCurrent(s.id); await refresh(); return s.id; })
+        const p = api.agentCreate(undefined, undefined, undefined, nextModel() || undefined).then(async (s) => { setCurrent(s.id); await refresh(); return s.id; })
             .catch((e) => { message.error(errText(e)); return null; })
             .finally(() => { creating.current = null; setMakingChat(false); });
         creating.current = p;
@@ -244,7 +245,19 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
             agent={id ? byId.get(id)?.agent : undefined} title={id ? titleOf(id) : undefined}
             onFocus={() => { if (id && id !== current) { setSecond(current); setCurrentRaw(id); } }}
             onCreate={create} creating={makingChat} onSent={() => void refresh()} onMissing={(gone) => { message.warning(`Conversation "${gone.slice(0, 80)}" not found: it may have been deleted.`); removed(gone); }}
-            onSeen={markSeen} onChanges={focused ? (n) => { setChanges(n); setPaneSeq((x) => x + 1); } : undefined} />
+            onSeen={markSeen} onChanges={focused ? (n) => { setChanges(n); setPaneSeq((x) => x + 1); } : undefined}
+            agentStatus={status} model={id ? byId.get(id)?.model : undefined}
+            onDelegate={async (a, t) => {
+                const s = await api.agentCreate(a.name, undefined, a.id, nextModel() || undefined);
+                await refresh(); setCurrent(s.id);
+                await api.agentSend(s.id, t, agentContext());
+                message.success(`Sent to ${a.name} in its own conversation`);
+            }}
+            onModel={(m) => {
+                saveNextModel(m); // new conversations start with it too
+                if (!id) { setSessions((x) => [...x]); return; }
+                void api.agentSetModel(id, m).then(() => refresh(), (e) => message.error(errText(e)));
+            }} />
     );
 
     return (
@@ -269,8 +282,12 @@ export function AgentPanel({ open, initialSession, onClose, onWide }: { open: bo
 }
 
 /** One conversation: its messages, tools and approvals, live, and its message box. */
-function ChatPane({ session, open, ready, notReady, focused, compact, agent, title, onFocus, onCreate, creating, onSent, onMissing, onSeen, onChanges }: {
+function ChatPane({ session, open, ready, notReady, focused, compact, agent, title, onFocus, onCreate, creating, onSent, onMissing, onSeen, onChanges, agentStatus, model, onModel, onDelegate }: {
+    /** "@agent message": the message to that team agent, in its own conversation. */
+    onDelegate: (a: { id: string; name: string }, text: string) => Promise<void>;
     session: string | null; open: boolean; ready: boolean; notReady: string; focused: boolean; compact: boolean;
+    /** The agents' status (models offered) and this conversation's model; onModel: another one chosen. */
+    agentStatus: AgentStatus | null; model?: string; onModel: (m: string) => void;
     agent?: { id: string; name: string }; title?: string;
     onFocus: () => void; onCreate: () => Promise<string | null>; creating: boolean; onSent: () => void; onMissing: (id: string) => void;
     onSeen: (id: string, seq: number) => void; onChanges?: (n: number) => void;
@@ -330,9 +347,36 @@ function ChatPane({ session, open, ready, notReady, focused, compact, agent, tit
     // A message sent while the new conversation is starting (a slow tool server can take 15 s): kept and sent once it is ready.
     const [queuedSend, setQueuedSend] = React.useState(false);
     const sendTo = async (id: string, t: string) => { setText(''); setBusy(true); await api.agentSend(id, t, agentContext()); onSent(); };
+    // #file / @agent suggestions: the repository's files (loaded once), the team agents of Agent builder.
+    const [mention, setMention] = React.useState<{ q: string; prefix: '#' | '@' } | null>(null);
+    const [files, setFiles] = React.useState<string[] | null>(null);
+    const [teamAgents, setTeamAgents] = React.useState<Array<{ id: string; name: string; description?: string }> | null>(null);
+    React.useEffect(() => {
+        if (mention?.prefix === '#' && files === null) api.files().then(setFiles, () => setFiles([]));
+        if (mention?.prefix === '@' && teamAgents === null) api.agentBuilder().then((r) => setTeamAgents(r.agents.map((a) => ({ id: a.id, name: a.name, description: a.description }))), () => setTeamAgents([]));
+    }, [mention?.prefix]); // eslint-disable-line react-hooks/exhaustive-deps
+    const mentionOptions = React.useMemo(() => {
+        if (!mention) return [];
+        const q = mention.q.toLowerCase();
+        if (mention.prefix === '@') return (teamAgents ?? []).filter((a) => !q || a.id.toLowerCase().includes(q) || a.name.toLowerCase().includes(q)).slice(0, 20)
+            .map((a) => ({ value: a.id, key: a.id, label: <span><RobotOutlined /> <b>{a.name}</b>{a.description ? <Typography.Text type="secondary" style={{ fontSize: 12 }}> · {a.description.slice(0, 60)}</Typography.Text> : null}</span> }));
+        // Files: the name matching first, then the path; at most 30.
+        const all = files ?? [];
+        const hit = (f: string) => { const n = f.slice(f.lastIndexOf('/') + 1).toLowerCase(); return !q ? 2 : n.startsWith(q) ? 0 : n.includes(q) ? 1 : f.toLowerCase().includes(q) ? 2 : -1; };
+        return all.map((f) => [f, hit(f)] as const).filter(([, r]) => r >= 0).sort((a, b) => a[1] - b[1] || a[0].length - b[0].length).slice(0, 30)
+            .map(([f]) => ({ value: f, key: f, label: <span><FileTextOutlined /> {f.slice(f.lastIndexOf('/') + 1)} <Typography.Text type="secondary" style={{ fontSize: 11 }}>{f}</Typography.Text></span> }));
+    }, [mention, files, teamAgents]);
     const send = async () => {
         const t = text.trim();
         if (!t) return;
+        // "@agent …" first: the message goes to that team agent, in a conversation of its own.
+        const to = /^@([\w.-]+)\s+([\s\S]+)$/.exec(t);
+        if (to) {
+            const list = teamAgents ?? await api.agentBuilder().then((r) => r.agents.map((a) => ({ id: a.id, name: a.name, description: a.description })), () => []);
+            if (!teamAgents) setTeamAgents(list);
+            const a = list.find((x) => x.id === to[1]);
+            if (a) { try { await onDelegate(a, to[2].trim()); setText(''); } catch (e) { message.error(errText(e)); } return; }
+        }
         try {
             if (session) { await sendTo(session, t); return; }
             setQueuedSend(true);
@@ -372,7 +416,8 @@ function ChatPane({ session, open, ready, notReady, focused, compact, agent, tit
                         {(teamAgent.starters ?? []).map((st) => <Button key={st} size="small" style={{ textAlign: 'left', whiteSpace: 'normal', height: 'auto' }} onClick={() => setText(st)}>{st}</Button>)}
                     </div>
                 ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span>Ask about this screen, or give a task: <i>"Automate story 1234 end to end"</i>, <i>"Add a negative test for this request"</i>, <i>"Why did this run fail? Fix it."</i></span>} />)}
-                {items.map((it) => it.kind === 'user' ? <div key={it.seq} className="agent-msg agent-user">{it.text}</div>
+                {items.map((it) => it.kind === 'user' ? <div key={it.seq} className="agent-msg agent-user">{it.text}
+                    {!!it.attached?.length && <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>{it.attached.map((f) => <Tooltip key={f} title={`Attached: ${f} (open in the editor)`}><Tag bordered={false} icon={<PaperClipOutlined />} style={{ cursor: 'pointer', marginInlineEnd: 0 }} onClick={() => navigate(['code', ...f.replace(/\/$/, '').split('/')])}>{f.split('/').filter(Boolean).pop()}</Tag></Tooltip>)}</div>}</div>
                     : it.kind === 'assistant' ? <div key={it.seq} className="agent-msg agent-assistant"><Markdown text={it.text} />{it.streaming && <span className="agent-caret" />}</div>
                         : it.kind === 'tool' ? <details key={it.seq} className="agent-tool">
                             <summary><ToolOutlined /> <b>{it.server ? `${it.server} › ` : ''}{it.tool}</b> {!it.done ? <Spin size="small" /> : it.done.ok ? <Tag color="green" bordered={false}>done</Tag> : it.done.refused ? <Tag color="orange" bordered={false}>refused</Tag> : <Tag color="red" bordered={false}>failed</Tag>}</summary>
@@ -398,6 +443,9 @@ function ChatPane({ session, open, ready, notReady, focused, compact, agent, tit
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                 {usage && usage.calls > 0 && <Typography.Text type="secondary" style={{ fontSize: 11, flex: 1, minWidth: 0 }}>{usage.model ? `${usage.model} · ` : ''}{usage.calls} model call{usage.calls === 1 ? '' : 's'} · {tokens(usage.inputTokens + usage.outputTokens)}{usage.cost ? ` · ${Math.round(usage.cost * 100) / 100} premium requests` : ''}</Typography.Text>}
+                {!session?.startsWith('mcp-') && <ModelPicker status={agentStatus} width={compact ? 150 : 200} label="Model of this conversation"
+                    value={model ?? (nextModel() || (agentStatus?.effective ?? agentStatus?.settings)?.model || 'auto')}
+                    disabled={busy || !agentStatus?.sdk?.installed} onChange={onModel} />}
                 <Tooltip title={<span>Approve everything in this conversation: commands, file changes, Studio actions and tools go ahead without asking (as agent mode in VS Code). Still asked: test plans, what your team's agent policy keeps asking about, and anything after the agent may have read injected instructions. Off for new conversations.</span>}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, whiteSpace: 'nowrap', marginLeft: 'auto' }}><Switch size="small" checked={autoApprove} disabled={!session || session.startsWith('mcp-')} onChange={(v) => void switchAuto(v)} aria-label="Approve everything in this conversation" data-testid="auto-approve" />Approve all</span></Tooltip>
             </div>
@@ -405,8 +453,19 @@ function ChatPane({ session, open, ready, notReady, focused, compact, agent, tit
             {session && !compact && <WorkingSet session={session} />}
             {session?.startsWith('mcp-') ? <Typography.Text type="secondary" style={{ fontSize: 12, marginTop: 6 }}>An assistant outside the Studio (over MCP) works here: write to it in that app. Its tool calls show above; approve or reject its changes here.</Typography.Text>
                 : <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                    <Input.TextArea autoSize={{ minRows: compact ? 1 : 2, maxRows: 8 }} value={text} onChange={(e) => setText(e.target.value)} placeholder={ready ? 'Ask or give a task (Enter sends, Shift+Enter: new line)' : notReady} aria-label="Message to the agent" disabled={!ready}
-                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!busy && !queuedSend) void send(); } }} />
+                    {/* # attaches a file of the repository, @ hands the message to a team agent (Agent builder). */}
+                    <Mentions autoSize={{ minRows: compact ? 1 : 2, maxRows: 8 }} value={text} onChange={setText} prefix={['#', '@']} onSearch={(q, p) => setMention({ q, prefix: p as '#' | '@' })}
+                        options={mentionOptions} notFoundContent={mention?.prefix === '#' ? (files === null ? 'Loading files…' : 'No file matches') : 'No team agent matches (Agent builder)'} filterOption={false} split=" "
+                        placeholder={ready ? 'Ask or give a task · #file attaches a file · @agent asks a team agent (Enter sends, Shift+Enter: new line)' : notReady} aria-label="Message to the agent" disabled={!ready}
+                        style={{ flex: 1 }}
+                        onKeyDown={(e) => {
+                            if (e.key !== 'Enter' || e.shiftKey) return;
+                            // Picking a suggestion: Enter chooses it (the list handles it); otherwise Enter sends.
+                            const el = e.target as HTMLTextAreaElement;
+                            if (/(^|\s)[#@][^\s]*$/.test(el.value.slice(0, el.selectionStart ?? el.value.length)) && mentionOptions.length) return;
+                            // "@agent …" goes to another conversation: it does not wait for this one to finish.
+                            e.preventDefault(); if ((!busy || /^@[\w.-]+\s/.test(text.trim())) && !queuedSend) void send();
+                        }} />
                     {busy ? <Tooltip title="Stop"><Button danger icon={<StopOutlined />} aria-label="Stop the agent" onClick={() => session && void api.agentAbort(session)} /></Tooltip>
                         : <Tooltip title="Send"><Button type="primary" icon={<SendOutlined />} aria-label="Send" disabled={!ready || !text.trim() || queuedSend} onClick={() => void send()} /></Tooltip>}
                 </div>}
