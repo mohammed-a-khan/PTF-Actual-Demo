@@ -92,11 +92,14 @@ export class StudioRecorder {
     constructor(private readonly o: { repoRoot: string; file: string; testIdAttribute: string; /** Where uploaded files are kept until the test is saved. */ uploadDir?: string; proxy?: { server: string; bypass?: string }; ignoreHttpsErrors?: boolean; viewport?: { width: number; height: number };
         /** Record in a visible browser window on this computer (the person uses the window; see window.ts). */
         window?: boolean;
+        /** Keep every exchange of the recorded browser to this HAR file, so the recording can also become a protocol
+         * (API requests) load collection — no recording address in front of the application. */
+        recordHarPath?: string;
         /** The project's locator policy (see locatorPolicy): ids and classes never used to find an element. */
         policy?: { ignoreId?: string; ignoreClass?: string }; onClosed: () => void }) {
         this.browser = new StudioBrowser({
             repoRoot: o.repoRoot, viewport: o.viewport ?? { width: 1280, height: 800 }, ignoreHttpsErrors: o.ignoreHttpsErrors, proxy: o.proxy,
-            initScript: inpageWith(o.policy), testIdAttribute: o.testIdAttribute,
+            initScript: inpageWith(o.policy), testIdAttribute: o.testIdAttribute, ...(o.recordHarPath ? { recordHarPath: o.recordHarPath } : {}),
             ...(o.window ? { headless: false, extraInitScript: WINDOW_JS, binding: { name: WINDOW_BINDING, fn: (source: { page: PW; frame: PW }, m: unknown) => this.fromWindow(source, m as WindowMessage) } } : {}),
             // A new tab or window: the steps after it act in it (the test switches to it too).
             onNewPage: (url) => { if (!this.paused) this.add(`await cs.switchTab('new'); // ${url.replace(/\n/g, ' ').slice(0, 200)}`); this.notes.push(`A new tab or window opened (${url}): the next steps act in it.`); },

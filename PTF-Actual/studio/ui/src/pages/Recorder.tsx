@@ -7,7 +7,7 @@
 import React from 'react';
 import type { Breakpoint } from 'antd/es/_util/responsiveObserver';
 import { Alert, App, AutoComplete, Button, Checkbox, Col, Collapse, Empty, Form, Input, Modal, Popover, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
-import { BlockOutlined, CaretRightOutlined, DashboardOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, ScissorOutlined, StopOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { ApiOutlined, BlockOutlined, CaretRightOutlined, DashboardOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, ScissorOutlined, StopOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { api, baseHashesOf, RecDataChoice, RecDataFileInfo, RecLocator, RecordingInfo, RecPreview, RecRow, RecValueMode } from '../api';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { LiveRecorder } from '../components/LiveRecorder';
@@ -279,6 +279,23 @@ export function Recorder() {
             </Space> });
         } catch (e) { message.error(errText(e)); } finally { setBusy(false); }
     };
+
+    /** The recording's captured HTTP as a protocol (API requests) load collection — hundreds of lightweight users,
+     * no real browser per user (Performance → New scenario → API requests). */
+    const forApiLoad = async () => {
+        if (!cur || !project || cur.engine !== 'studio' || cur.id === 'pasted') return;
+        setBusy(true);
+        try {
+            const r = await api.loadCollectionFromRecording({ recording: cur.id, name: name.trim() || undefined });
+            const saved = await api.apiSaveCollection(project, r.collection);
+            modal.success({ title: `Saved the browser–server protocol capture: ${saved.file}`, width: 660, okText: 'Open Performance', onOk: () => navigate(['perf']), content: <Space direction="vertical" size={6}>
+                <span>{r.report.imported} request(s) captured; {r.report.correlations.length} value(s) correlated (each virtual user gets its own tokens and ids); the pauses are kept as recorded think times.</span>
+                <span>This is a <b>browser–server protocol</b> load test: every virtual user replays the HTTP your browser exchanged with the server, with no real browser per user, so one load generator drives hundreds or thousands of users.</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end: client‑side rendering, scripts and page timings are not exercised. For those, run the recording as <b>Browser load</b> instead. In Performance: New scenario → API requests → this collection.</Typography.Text>
+                {r.report.warnings.map((w, i) => <Typography.Text key={i} type="warning" style={{ fontSize: 12 }}>• {w}</Typography.Text>)}
+            </Space> });
+        } catch (e) { message.error(errText(e)); } finally { setBusy(false); }
+    };
     const remove = (r: RecordingInfo) => modal.confirm({ title: 'Delete this recording?', content: 'The recorded script is removed (tests saved from it stay).', okText: 'Delete', okButtonProps: { danger: true },
         onOk: (close) => { void (async () => { try { await api.recDelete(r.id); if (cur?.id === r.id) setCur(null); close(); await refresh(); } catch (e) { message.error(errText(e)); } })(); } });
 
@@ -395,7 +412,9 @@ export function Recorder() {
                             <Button size="small" loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim()} title={!name.trim() ? 'Name the recording first' : undefined} onClick={() => void save(false)}>Save</Button>
                             <Button size="small" type="primary" icon={<CaretRightOutlined />} loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim()} onClick={() => void save(true)}>Save and run</Button>
                             <Tooltip title="Use this journey for a UI load test: every virtual user is a real browser doing these steps (the sign-in steps once per user). Saved as a browser path under Performance.">
-                                <Button size="small" icon={<DashboardOutlined />} loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim() || !cur.script} onClick={() => void forLoad()}>Load test</Button></Tooltip>
+                                <Button size="small" icon={<DashboardOutlined />} loading={busy} disabled={!preview?.rows.length || cur.state === 'recording' || !name.trim() || !cur.script} onClick={() => void forLoad()}>Browser load</Button></Tooltip>
+                            {cur.engine === 'studio' && cur.apiCapture && cur.id !== 'pasted' && <Tooltip title="Browser–server protocol load test: replays the HTTP this recording captured between the browser and the server, with no real browser per user, so one load generator drives hundreds or thousands of users (values correlated per user, pauses kept as think times). It loads the server, not the front end — client rendering and scripts are not exercised (use Browser load for those). Saved as a collection and run under Performance → API requests.">
+                                <Button size="small" icon={<ApiOutlined />} loading={busy} disabled={cur.state === 'recording' || !name.trim()} onClick={() => void forApiLoad()}>Protocol load</Button></Tooltip>}
                             </div>
                         {cur.state === 'failed' && cur.error && <Alert type="error" showIcon message={<pre className="db-error" style={{ margin: 0 }}>{cur.error}</pre>} />}
                         {cur.saveProblem && <Alert type="warning" showIcon message={cur.saveProblem} description="The recording goes on, but its details may be missing after the Studio restarts." />}

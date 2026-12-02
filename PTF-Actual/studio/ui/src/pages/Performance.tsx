@@ -6,7 +6,7 @@
 import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
-import { RobotOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
+import { RobotOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
 import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo, CatalogFeature } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
@@ -1513,6 +1513,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
     const [recs, setRecs] = React.useState<RecordingInfo[] | null>(null);
     const [made, setMade] = React.useState<{ key: string; r?: BrowserPathMade; error?: string } | null>(null);
     const [creatingBusy, setCreatingBusy] = React.useState(false);
+    const [protoBusy, setProtoBusy] = React.useState(false);
     // Database users: the project's connections in the chosen environment (Database screen settings).
     const [dbConns, setDbConns] = React.useState<{ list: Array<{ alias: string; label: string; problem?: string }>; note?: string } | null>(null);
     React.useEffect(() => {
@@ -1541,7 +1542,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
         setForm((f) => ({ ...f, bddRun: { id: '', state: 'starting', startedAt } }));
         let r;
         try {
-            r = await api.startRun({ project, env: env ?? envs[0], features: [form.feature], scenarios: [form.scenario], headless: true, variables: { TRACE_CAPTURE_MODE: 'always' } });
+            r = await api.startRun({ project, env: env ?? envs[0], features: [form.feature], scenarios: [form.scenario], headless: true, variables: { TRACE_CAPTURE_MODE: 'always', HAR_CAPTURE_MODE: 'always' } });
         } catch (e) {
             const text = errText(e);
             if (/already in progress/i.test(text)) {
@@ -1592,6 +1593,24 @@ export function Performance({ mode }: { mode: PerfMode }) {
         if (form.bsrc === 'pages') return api.loadBrowserPathFromPages({ project, name, pages: form.pages.split('\n'), save });
         const rec = await api.recGet(form.rec!);
         return api.loadBrowserPathFromRecording({ project, name, script: rec.script ?? '', testIdAttribute: rec.testIdAttribute, signIn: form.signIn, save });
+    };
+    // The same BDD run, but as a browser–server protocol collection: the HTTP it captured becomes API requests (no real
+    // browser per user). Distinct from the browser (UI) test this dialog creates, and from a hand-built API test.
+    const bddProtocol = async () => {
+        if (!form.bddRun || form.bddRun.state !== 'passed') return;
+        setProtoBusy(true);
+        try {
+            const r = await api.loadCollectionFromRun({ project, run: form.bddRun.id, name: form.name.trim() || undefined });
+            const saved = await api.apiSaveCollection(project, r.collection);
+            await refresh();
+            setCreating(false);
+            modal.success({ title: `Saved the browser–server protocol capture: ${saved.file}`, width: 660, okText: 'Open Performance', onOk: () => navigate(['perf']), content: <Space direction="vertical" size={6}>
+                <span>{r.report.imported} request(s) captured from the run; {r.report.correlations.length} value(s) correlated (each virtual user gets its own tokens and ids); the pauses are kept as recorded think times.</span>
+                <span>This is a <b>browser–server protocol</b> load test: every virtual user replays the HTTP this scenario exchanged with the server, with no real browser per user, so one load generator drives hundreds or thousands of users.</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end. For real‑browser UI timings, create this scenario as <b>Browser users</b> instead. To run it: New scenario → API requests → this collection.</Typography.Text>
+                {r.report.warnings.map((w, i) => <Typography.Text key={i} type="warning" style={{ fontSize: 12 }}>• {w}</Typography.Text>)}
+            </Space> });
+        } catch (e) { message.error(errText(e)); } finally { setProtoBusy(false); }
     };
     // What the browser users will do, previewed while the dialog is filled in.
     const madeKey = newPath ? JSON.stringify([form.bsrc, form.bsrc === 'pages' ? form.pages : form.bsrc === 'bdd' ? `${form.bddRun?.id}:${form.bddRun?.state}` : form.rec, form.signIn]) : '';
@@ -1758,9 +1777,16 @@ export function Performance({ mode }: { mode: PerfMode }) {
                                 <Select showSearch optionFilterProp="label" style={{ flex: 1, minWidth: 0 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
                                     onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined, signIn: null })}
                                     options={(bddCat?.find((f) => f.path === form.feature)?.scenarios ?? []).map((x) => ({ value: x.name, label: x.outline ? `${x.name} (outline: the first example)` : x.name }))} />
-                                <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace): its browser actions become the users' steps, each Given / When / Then one transaction">
+                                <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace and HTTP capture): its browser actions become the users' steps, each Given / When / Then one transaction">
                                     <Button type="primary" ghost loading={tracing} disabled={!form.scenario || tracing} onClick={() => void traceScenario()}>{tracing ? 'Running…' : form.bddRun?.state === 'passed' ? 'Run it again' : 'Run it once'}</Button></Tooltip>
                             </Space.Compact>
+                            {form.bddRun?.state === 'passed' && <div className="ap-note" style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <div style={{ flex: 1, minWidth: 180 }}>
+                                    <Typography.Text style={{ fontSize: 12 }}>This run also captured the HTTP between the browser and the server. You can save it as a <b>browser–server protocol</b> load test — lightweight users (no real browser each), server‑side only, not a UI test.</Typography.Text>
+                                </div>
+                                <Tooltip title="Turn this run's captured HTTP into an API requests collection: every virtual user replays the requests directly, so one generator drives hundreds or thousands of users (values correlated per user, pauses kept as think times). It loads the server and APIs, not the front end — the Create button above makes the real-browser UI test instead.">
+                                    <Button size="small" icon={<ApiOutlined />} loading={protoBusy} onClick={() => void bddProtocol()}>Save as Protocol load</Button></Tooltip>
+                            </div>}
                             {tracing && <div className="ap-note" role="status" aria-live="polite" style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'flex-start' }}>
                                 <Spin size="small" style={{ marginTop: 2 }} />
                                 <div style={{ flex: 1, minWidth: 0 }}>

@@ -49,6 +49,9 @@ export interface Recording {
     /** The name it was saved under, and the feature written (opened again, it keeps them). */
     name?: string;
     savedAs?: string;
+    /** The in-Studio recorder kept the browser's exchanges (a HAR): the recording can also become a protocol
+     * (API requests) load collection. */
+    apiCapture?: boolean;
 }
 
 const ID = /^[a-z0-9]{8,32}$/;
@@ -86,6 +89,13 @@ export class RecorderSessions {
     constructor(private readonly o: { repoRoot: string; dir: string; env?: () => Record<string, string> }) {}
 
     private file(id: string) { return path.join(this.o.dir, `${id}.spec.ts`); }
+    /** The HAR of the recorded browser's exchanges (in-Studio recordings only; written when the browser closes). */
+    harFile(id: string) { return ID.test(id) ? path.join(this.o.dir, `${id}.har`) : ''; }
+    /** The captured HAR of a finished in-Studio recording, or null if none was kept. */
+    harText(id: string): string | null {
+        const f = this.harFile(id);
+        try { const t = fs.readFileSync(f, 'utf8'); return t.trim() ? t : null; } catch { return null; }
+    }
     /** Files the tester uploaded while recording (copied to the project's data folder when the test is saved). */
     uploadDir(id: string) { return ID.test(id) ? path.join(this.o.dir, `${id}-files`) : ''; }
     uploads(id: string): string[] { try { return fs.readdirSync(this.uploadDir(id)).filter((f) => fs.statSync(path.join(this.uploadDir(id), f)).isFile()).sort(); } catch { return []; } }
@@ -102,9 +112,10 @@ export class RecorderSessions {
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         const file = this.file(id);
         fs.writeFileSync(file, '');
-        const rec: Recording = { id, url: u.toString(), state: 'recording', startedAt: new Date().toISOString(), testIdAttribute: opts.testIdAttribute || 'data-testid', engine: 'studio', ...(opts.window ? { window: true } : {}) };
+        const rec: Recording = { id, url: u.toString(), state: 'recording', startedAt: new Date().toISOString(), testIdAttribute: opts.testIdAttribute || 'data-testid', engine: 'studio', apiCapture: true, ...(opts.window ? { window: true } : {}) };
+        try { fs.rmSync(this.harFile(id), { force: true }); } catch { /* none */ }
         const recorder = new StudioRecorder({
-            repoRoot: this.o.repoRoot, file, uploadDir: this.uploadDir(id), testIdAttribute: rec.testIdAttribute, proxy: opts.proxy, ignoreHttpsErrors: opts.ignoreHttpsErrors, viewport: opts.viewport, window: !!opts.window, policy: opts.policy,
+            repoRoot: this.o.repoRoot, file, uploadDir: this.uploadDir(id), testIdAttribute: rec.testIdAttribute, proxy: opts.proxy, ignoreHttpsErrors: opts.ignoreHttpsErrors, viewport: opts.viewport, window: !!opts.window, policy: opts.policy, recordHarPath: this.harFile(id),
             onClosed: () => { if (rec.state === 'recording') { rec.state = 'finished'; rec.endedAt = new Date().toISOString(); this.save(rec); } if (this.studio.get(id)?.rec === rec) this.studio.delete(id); },
         });
         this.studio.set(id, { rec, recorder });
@@ -133,9 +144,11 @@ export class RecorderSessions {
         if (!had.script.trim()) throw new Error('This recording has no steps.');
         for (const other of [...this.studio.keys()]) await this.stopStudio(other);
         const { script, ...meta } = had;
-        const rec: Recording = { ...meta, state: 'recording', endedAt: undefined, error: undefined };
+        const rec: Recording = { ...meta, state: 'recording', endedAt: undefined, error: undefined, apiCapture: true };
+        // The replay re-runs every step in the browser, so a fresh HAR captures the whole path again.
+        try { fs.rmSync(this.harFile(id), { force: true }); } catch { /* none */ }
         const recorder = new StudioRecorder({
-            repoRoot: this.o.repoRoot, file: this.file(id), uploadDir: this.uploadDir(id), testIdAttribute: rec.testIdAttribute, proxy: opts.proxy, ignoreHttpsErrors: opts.ignoreHttpsErrors, viewport: opts.viewport, window: !!rec.window, policy: opts.policy,
+            repoRoot: this.o.repoRoot, file: this.file(id), uploadDir: this.uploadDir(id), testIdAttribute: rec.testIdAttribute, proxy: opts.proxy, ignoreHttpsErrors: opts.ignoreHttpsErrors, viewport: opts.viewport, window: !!rec.window, policy: opts.policy, recordHarPath: this.harFile(id),
             onClosed: () => { if (rec.state === 'recording') { rec.state = 'finished'; rec.endedAt = new Date().toISOString(); this.save(rec); } if (this.studio.get(id)?.rec === rec) this.studio.delete(id); },
         });
         this.studio.set(id, { rec, recorder });
@@ -266,6 +279,7 @@ export class RecorderSessions {
         this.stop(id);
         let removed = false;
         for (const f of [this.file(id), this.meta(id)]) { try { fs.rmSync(f); removed = true; } catch { /* gone */ } }
+        try { fs.rmSync(this.harFile(id), { force: true }); } catch { /* gone */ }
         fs.rmSync(this.uploadDir(id), { recursive: true, force: true });
         return removed;
     }

@@ -114,6 +114,10 @@ export class StudioBrowser {
         binding?: { name: string; fn: (source: { page: PW; frame: PW }, ...args: unknown[]) => unknown };
         /** A second script run in every page and frame (after initScript). */
         extraInitScript?: string;
+        /** When set, every exchange of the browser is kept to this HAR file (written when the browser closes): the
+         * recording can become a protocol (API requests) load collection without the application being pointed at a
+         * recording address. */
+        recordHarPath?: string;
     }) {}
 
     /** The page shown now (null when the browser is not running). */
@@ -151,7 +155,7 @@ export class StudioBrowser {
             const m = (e as Error).message;
             throw new Error(/Executable doesn't exist/.test(m) ? 'The browser for this repository\'s Playwright is not installed: run npx playwright install chromium.' : m.split('\n')[0]);
         }
-        this.context = await this.browser.newContext({ viewport: this.o.headless === false ? null : this.o.viewport ?? { width: 1280, height: 800 }, ignoreHTTPSErrors: !!this.o.ignoreHttpsErrors });
+        this.context = await this.browser.newContext({ viewport: this.o.headless === false ? null : this.o.viewport ?? { width: 1280, height: 800 }, ignoreHTTPSErrors: !!this.o.ignoreHttpsErrors, ...(this.o.recordHarPath ? { recordHar: { path: this.o.recordHarPath, content: 'embed', mode: 'full' } } : {}) });
         if (this.o.binding) await this.context.exposeBinding(this.o.binding.name, this.o.binding.fn);
         if (this.o.initScript) await this.context.addInitScript({ content: this.o.initScript });
         if (this.o.extraInitScript) await this.context.addInitScript({ content: this.o.extraInitScript });
@@ -315,7 +319,10 @@ export class StudioBrowser {
 
     async close() {
         const b = this.browser;
+        const c = this.context;
         this.browser = null; this.context = null; this.page = null; this.cdp = null; this.frame = null;
+        // Close the context first so a recorded HAR is flushed to disk (browser.close() alone may not write it).
+        if (c) await c.close().catch(() => { /* gone */ });
         if (b) await b.close().catch(() => { /* gone */ });
     }
 }

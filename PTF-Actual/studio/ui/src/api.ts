@@ -489,7 +489,7 @@ export interface RecProposal { kind: RecCheckKind; code: string; expected: strin
 export interface RecWindowUi { seq: number; select?: { options: Array<{ value: string; label: string; selected: boolean }>; multiple: boolean; label: string }; file?: { label: string; multiple: boolean }; dialog?: RecDialog | null; note?: string }
 /** A browser path made from a recording or from pages (file: when saved). */
 export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; signInGuess?: number; file?: string }
-export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string }
+export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string; /** The recorder kept the browser's HTTP (a HAR): it can also become a protocol load collection. */ apiCapture?: boolean }
 export type RecValueMode = 'data' | 'fixed' | 'secret' | 'unique' | 'date';
 /** A check the recorder suggests from what the last action changed on the page. */
 export interface RecSuggestion { kind: RecCheckKind; code: string; expected: string; label: string; why: string }
@@ -1012,6 +1012,10 @@ export const api = {
     loadRecordStart: (target: string) => request<{ url: string; target: string }>('POST', '/api/load/record/start', { target }),
     loadRecordStatus: () => request<{ url: string | null; target?: string; count?: number }>('GET', '/api/load/record'),
     loadRecordStop: (b: { name?: string; mergeInto?: string }) => request<{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }>('POST', '/api/load/record/stop', b),
+    /** A finished in-Studio recording's captured HTTP as a protocol (API requests) load collection. */
+    loadCollectionFromRecording: (b: { recording: string; name?: string; mergeInto?: string }) => request<{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }>('POST', '/api/load/record/from-recording', b),
+    /** A BDD scenario run's captured HTTP (browser–server protocol) as an API requests load collection. */
+    loadCollectionFromRun: (b: { project: string; run: string; name?: string; mergeInto?: string }) => request<{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }>('POST', '/api/load/collection/from-run', b),
     loadStop: (id: string) => request<{ stopped: boolean }>('POST', `/api/load/runs/${encodeURIComponent(id)}/stop`, {}),
     /** The run's report (HTML or Excel) as a file to save. */
     loadReport: async (id: string, format: 'html' | 'xlsx' | 'pdf' | 'docx', compareWith: string[] = []) => {

@@ -5388,6 +5388,67 @@ export function createServer(opts: ServerOptions): StudioServer {
         return { collection: out.collection, report: out.report };
     });
     app.addHook('onClose', async () => { if (loadRecorder) await loadRecorder.rec.stop().catch(() => undefined); });
+    // An in-Studio browser recording (which drove a real browser and signed in through the gateway) as a protocol
+    // collection: its captured exchanges become API requests the same way the HAR import does (values correlated, the
+    // pauses kept as think times), new or updating an existing collection. No recording address in front of the service.
+    app.post('/api/load/record/from-recording', async (req) => {
+        const b = body(req);
+        const id = str(b.recording, 'recording', { max: 80 });
+        const rec = recorder.get(id);
+        if (!rec) throw new BadRequest('That recording is not there any more.');
+        if (rec.state === 'recording') throw new BadRequest('Stop the recording first.');
+        const har = recorder.harText(id);
+        if (!har) throw new BadRequest('That recording kept no HTTP traffic: record it in the Studio\'s browser (not a pasted or Playwright-window recording) so the exchanges are captured.');
+        const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 120) : (rec.name || 'Recorded session');
+        let out: ReturnType<typeof importHar>;
+        try { out = importHar(har, { pages: true, name }); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (typeof b.mergeInto === 'string' && b.mergeInto) {
+            let existing: ApiCollection;
+            try { existing = readCollection(opts.repoRoot, b.mergeInto); } catch (e) { throw new BadRequest((e as Error).message); }
+            const m = mergeRecording(existing, out.collection);
+            log('load.record.recording', `Updated the collection ${b.mergeInto} from the recording ${id}`, { imported: String(out.report.imported) });
+            return { collection: m.collection, merge: m.report, report: out.report, file: b.mergeInto };
+        }
+        if (!out.collection.items.length) throw new BadRequest('No API requests were captured in that recording (only static files or other hosts).');
+        log('load.record.recording', `Made an API load collection from the recording ${id}`, { imported: String(out.report.imported) });
+        return { collection: out.collection, report: out.report };
+    });
+    // A BDD UI scenario's "Run it once" (run with HAR_CAPTURE_MODE=always, so the HAR is kept even when it passes) as a
+    // browser–server protocol collection: the HTTP that run captured becomes API requests the HAR-import way (values
+    // correlated per user, pauses kept as think times). New or updating an existing collection. Not a browser test.
+    app.post('/api/load/collection/from-run', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const run = runner.get(str(b.run, 'run', { max: 80 }));
+        if (!run) throw new BadRequest('That run is no longer known: run the scenario again.');
+        if (run.request.project !== project) throw new BadRequest(`That run is of ${run.request.project}, not ${project}.`);
+        if (run.state === 'running') throw new BadRequest('The run has not finished yet.');
+        if (!run.summary?.reportDir) throw new BadRequest('The run wrote no report: was the scenario run?');
+        const ev = readEvidence(runner.base(run), run.summary.reportDir, { ran: run.request.features });
+        const harFiles = ev.run.filter((f) => f.kind === 'har');
+        if (!harFiles.length) throw new BadRequest('That run kept no HTTP capture. Run the scenario from here with "Run it once" (it records the network with HAR_CAPTURE_MODE=always), or set HAR_CAPTURE_MODE=always for the run.');
+        // Merge the entries of every context's HAR into one log (a scenario can open more than one browser context).
+        const entries: unknown[] = [];
+        for (const f of harFiles) {
+            const abs = path.join(runner.base(run), ev.resultsRoot, f.file);
+            try { const log0 = JSON.parse(fs.readFileSync(abs, 'utf8'))?.log; if (Array.isArray(log0?.entries)) entries.push(...log0.entries); } catch { /* skip an unreadable HAR */ }
+        }
+        if (!entries.length) throw new BadRequest('The run\'s HTTP capture is empty or unreadable.');
+        const har = JSON.stringify({ log: { version: '1.2', creator: { name: 'CS Test Studio', version: '1' }, entries } });
+        const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim().slice(0, 120) : `${run.request.scenarios?.[0] ?? 'Scenario'} (protocol)`;
+        let out: ReturnType<typeof importHar>;
+        try { out = importHar(har, { pages: true, name }); } catch (e) { throw new BadRequest((e as Error).message); }
+        if (typeof b.mergeInto === 'string' && b.mergeInto) {
+            let existing: ApiCollection;
+            try { existing = readCollection(opts.repoRoot, b.mergeInto); } catch (e) { throw new BadRequest((e as Error).message); }
+            const m = mergeRecording(existing, out.collection);
+            log('load.record.run', `Updated the collection ${b.mergeInto} from the run ${run.id}`, { imported: String(out.report.imported) });
+            return { collection: m.collection, merge: m.report, report: out.report, file: b.mergeInto };
+        }
+        if (!out.collection.items.length) throw new BadRequest('No API requests were captured in that run (only static files or other hosts).');
+        log('load.record.run', `Made a browser–server protocol collection from the run ${run.id}`, { imported: String(out.report.imported) });
+        return { collection: out.collection, report: out.report };
+    });
     app.post('/api/load/runs/:id/adjust', async (req) => {
         const f = Number(body(req).factor);
         if (!(f >= 0 && f <= 10)) throw new BadRequest('The load is 0 to 10 times the plan.');
