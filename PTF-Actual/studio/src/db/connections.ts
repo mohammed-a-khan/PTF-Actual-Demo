@@ -1,7 +1,9 @@
 /**
  * The project's database connections, read the way the framework reads them for its database steps
  * (CSDatabaseManager.getDefaultConfig): DB_<ALIAS>_TYPE, _HOST, _PORT, _DATABASE, _USERNAME, _PASSWORD,
- * _TRUSTED_CONNECTION, _ENCRYPT, _TRUST_SERVER_CERTIFICATE, _CONNECTION_TIMEOUT, _REQUEST_TIMEOUT.
+ * _TRUSTED_CONNECTION, _ENCRYPT, _TRUST_SERVER_CERTIFICATE, _CONNECTION_TIMEOUT, _REQUEST_TIMEOUT, and for SQL Server
+ * _AUTH_TYPE (sql, windows, entra-interactive, entra-device-code, entra-cli, entra-default, entra-service-principal,
+ * entra-managed-identity, entra-azure-pipelines, entra-access-token) and _CONNECTION_STRING (JDBC, ADO.NET or ODBC).
  * Aliases are the keys DB_<ALIAS>_TYPE, plus the names listed in DATABASE_CONNECTIONS.
  * Passwords are never returned: only whether one is set.
  */
@@ -27,6 +29,45 @@ export interface DbConnectionInfo {
     /** Changes are never allowed from the Studio for this connection (DB_<ALIAS>_STUDIO_READONLY=true). */
     readOnlyByConfig: boolean;
     queryTimeoutMs: number;
+    /** How it signs in, in words: "SQL login", "Windows login", "Microsoft Entra (browser sign-in)", ... */
+    signIn: string;
+}
+
+const ENTRA_LABEL: Record<string, string> = {
+    'entra-interactive': 'browser sign-in', 'entra-device-code': 'device code', 'entra-cli': 'Azure CLI account',
+    'entra-default': 'default Azure credential', 'entra-service-principal': 'service principal', 'entra-managed-identity': 'managed identity',
+    'entra-azure-pipelines': 'pipeline service connection', 'entra-access-token': 'access token',
+};
+const AUTH_ALIASES: Record<string, string> = {
+    sql: 'sql', sqlpassword: 'sql', password: 'sql', default: 'sql', windows: 'windows', integrated: 'windows', trusted: 'windows', ntlm: 'windows',
+    entrainteractive: 'entra-interactive', entradevicecode: 'entra-device-code', entracli: 'entra-cli', entradefault: 'entra-default',
+    entraserviceprincipal: 'entra-service-principal', entramanagedidentity: 'entra-managed-identity', entraazurepipelines: 'entra-azure-pipelines',
+    entraaccesstoken: 'entra-access-token',
+    activedirectoryinteractive: 'entra-interactive', activedirectorydevicecodeflow: 'entra-device-code', activedirectoryazcli: 'entra-cli',
+    activedirectorydefault: 'entra-default', activedirectoryserviceprincipal: 'entra-service-principal', activedirectorymanagedidentity: 'entra-managed-identity',
+    activedirectorymsi: 'entra-managed-identity', activedirectoryaccesstoken: 'entra-access-token',
+    interactive: 'entra-interactive', mfa: 'entra-interactive', devicecode: 'entra-device-code', azcli: 'entra-cli', managedidentity: 'entra-managed-identity',
+    serviceprincipal: 'entra-service-principal', accesstoken: 'entra-access-token',
+};
+
+/** The sign-in type the framework will use (same names and aliases as the framework's CSSqlServerAuth); '' when not set. */
+export function sqlServerAuthOf(authType: string, connectionString: string): string {
+    const norm = (v: string) => { const key = v.toLowerCase().replace(/[\s_-]/g, ''); return AUTH_ALIASES[key] ?? key; };
+    if (authType.trim()) return norm(authType);
+    const m = /(?:^|;)\s*authentication\s*=\s*\{?([^;}]+)/i.exec(connectionString);
+    return m ? norm(m[1]) : '';
+}
+
+/** Host, port and database from a SQL Server connection string (JDBC, ADO.NET or ODBC); the framework reads it the same way. */
+export function connectionStringParts(s: string): { host: string; port: number; database: string } {
+    const out = { host: '', port: 0, database: '' };
+    const jdbc = /^jdbc:sqlserver:\/\/([^;:\\]+)(?:\\[^;:]*)?(?::(\d+))?/i.exec(s.trim());
+    if (jdbc) { out.host = jdbc[1]; out.port = Number(jdbc[2] || 0); }
+    const server = /(?:^|;)\s*(?:server|data source|address)\s*=\s*(?:tcp:)?([^;,\\]+)(?:\\[^;,]*)?(?:,(\d+))?/i.exec(s);
+    if (server && !out.host) { out.host = server[1].trim(); out.port = Number(server[2] || 0); }
+    const db = /(?:^|;)\s*(?:databasename|database|initial catalog)\s*=\s*\{?([^;}]+)/i.exec(s);
+    if (db) out.database = db[1].trim();
+    return out;
 }
 
 export function listConnections(values: Record<string, string>): DbConnectionInfo[] {
@@ -41,19 +82,29 @@ export function listConnections(values: Record<string, string>): DbConnectionInf
         const problems: string[] = [];
         const type = (k('TYPE') || 'sqlserver').toLowerCase();
         if (!DB_TYPES.includes(type as DbType)) problems.push(`DB_${U}_TYPE is "${type}"; the framework knows ${DB_TYPES.join(', ')}.`);
-        const trusted = String(k('TRUSTED_CONNECTION')) === 'true';
-        if (!k('HOST')) problems.push(`DB_${U}_HOST is missing.`);
+        const sqlServer = type === 'sqlserver';
+        const auth = sqlServer ? sqlServerAuthOf(k('AUTH_TYPE') || k('AUTHENTICATION'), k('CONNECTION_STRING')) : '';
+        const entra = auth.startsWith('entra-');
+        const fromString = sqlServer && k('CONNECTION_STRING') ? connectionStringParts(k('CONNECTION_STRING')) : { host: '', port: 0, database: '' };
+        const trusted = String(k('TRUSTED_CONNECTION')) === 'true' || auth === 'windows';
+        const host = k('HOST') || fromString.host;
+        const database = k('DATABASE') || fromString.database;
+        if (sqlServer && auth && auth !== 'sql' && auth !== 'windows' && !ENTRA_LABEL[auth]) problems.push(`DB_${U}_AUTH_TYPE "${k('AUTH_TYPE') || auth}" is not a sign-in type the framework knows (sql, windows, ${Object.keys(ENTRA_LABEL).join(', ')}).`);
+        if (!host) problems.push(`DB_${U}_HOST is missing.`);
         // Redis: a database number and credentials are optional (many servers have none); MongoDB: a database, and
-        // credentials when the server asks for them.
+        // credentials when the server asks for them. Microsoft Entra sign-in has no user name or password.
         const noSql = type === 'redis' || type === 'mongodb';
-        if (!k('DATABASE') && type !== 'redis') problems.push(`DB_${U}_DATABASE is missing.`);
-        if (!trusted && !noSql && !k('USERNAME')) problems.push(`DB_${U}_USERNAME is missing.`);
-        if (!trusted && !noSql && !k('PASSWORD')) problems.push(`DB_${U}_PASSWORD is missing (or DB_${U}_TRUSTED_CONNECTION=true for Windows authentication).`);
-        const port = parseInt(k('PORT'), 10);
+        if (!database && type !== 'redis') problems.push(`DB_${U}_DATABASE is missing.`);
+        if (!trusted && !noSql && !entra && !k('USERNAME') && !/(?:^|;)\s*(?:user|user ?id|uid)\s*=/i.test(k('CONNECTION_STRING'))) problems.push(`DB_${U}_USERNAME is missing${sqlServer ? ` (for Azure SQL with Microsoft Entra, set DB_${U}_AUTH_TYPE=entra-interactive instead)` : ''}.`);
+        if (!trusted && !noSql && !entra && !k('PASSWORD') && !/(?:^|;)\s*(?:password|pwd)\s*=/i.test(k('CONNECTION_STRING'))) problems.push(`DB_${U}_PASSWORD is missing (or DB_${U}_TRUSTED_CONNECTION=true for Windows authentication).`);
+        if (auth === 'entra-access-token' && !k('ACCESS_TOKEN')) problems.push(`DB_${U}_ACCESS_TOKEN is missing (the token from "az account get-access-token --resource https://database.windows.net/").`);
+        if (auth === 'entra-service-principal' && !(k('TENANT_ID') && k('CLIENT_ID') && (k('CLIENT_SECRET') || k('CLIENT_CERTIFICATE_PATH')))) problems.push(`A service principal needs DB_${U}_TENANT_ID, DB_${U}_CLIENT_ID and DB_${U}_CLIENT_SECRET (or _CLIENT_CERTIFICATE_PATH).`);
+        const port = parseInt(k('PORT'), 10) || fromString.port;
         const timeout = parseInt(k('REQUEST_TIMEOUT'), 10);
         return {
-            alias: U, type, host: k('HOST'), port: Number.isFinite(port) && port > 0 ? port : DEFAULT_PORT[type as DbType] ?? 0,
-            database: k('DATABASE'), username: k('USERNAME'), passwordSet: !!k('PASSWORD'), trusted, problems,
+            alias: U, type, host, port: Number.isFinite(port) && port > 0 ? port : DEFAULT_PORT[type as DbType] ?? 0,
+            database, username: entra ? '' : k('USERNAME'), passwordSet: !!k('PASSWORD'), trusted, problems,
+            signIn: entra ? `Microsoft Entra (${ENTRA_LABEL[auth]})` : trusted ? 'Windows login' : noSql ? (k('USERNAME') ? 'user name and password' : 'no sign-in') : 'SQL login',
             readOnlyByConfig: /^(true|1|yes)$/i.test(k('STUDIO_READONLY')),
             queryTimeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 15000,
         };

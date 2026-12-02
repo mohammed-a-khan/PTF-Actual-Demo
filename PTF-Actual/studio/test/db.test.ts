@@ -55,7 +55,7 @@ test('connections: aliases from DB_<ALIAS>_TYPE and DATABASE_CONNECTIONS, defaul
     assert.deepEqual([o.type, o.port, o.passwordSet, o.readOnlyByConfig, o.problems], ['postgresql', 5432, true, true, []]);
     const l = list.find((c) => c.alias === 'LEGACY')!;
     assert.deepEqual([l.port, l.trusted, l.problems, l.queryTimeoutMs], [1433, true, [], 45000]);
-    assert.deepEqual(list.find((c) => c.alias === 'BROKEN')!.problems, ['DB_BROKEN_HOST is missing.', 'DB_BROKEN_DATABASE is missing.', 'DB_BROKEN_USERNAME is missing.', 'DB_BROKEN_PASSWORD is missing (or DB_BROKEN_TRUSTED_CONNECTION=true for Windows authentication).']);
+    assert.deepEqual(list.find((c) => c.alias === 'BROKEN')!.problems, ['DB_BROKEN_HOST is missing.', 'DB_BROKEN_DATABASE is missing.', 'DB_BROKEN_USERNAME is missing (for Azure SQL with Microsoft Entra, set DB_BROKEN_AUTH_TYPE=entra-interactive instead).', 'DB_BROKEN_PASSWORD is missing (or DB_BROKEN_TRUSTED_CONNECTION=true for Windows authentication).']);
     assert.match(list.find((c) => c.alias === 'ODD')!.problems[0], /DB_ODD_TYPE is "db2"/);
     assert.ok(!JSON.stringify(list).includes('"p"'), 'no password value');
     for (const e of ['prod', 'PROD', 'production', 'prd', 'live', 'uk-prod', 'prod2', 'prod_eu']) assert.ok(protectedEnvironment(e, {}), e);
@@ -154,4 +154,26 @@ test('sessions: one process per project/environment, answers, deadline stops it,
         await assert.rejects(slow, /Stopped/);
         await assert.rejects(s.request('p', 'big', { op: 'oom' }, 30000), /too large for the Studio/);
     } finally { s.stopAll(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('SQL Server with Microsoft Entra sign-in: no user name or password needed; host from a JDBC connection string', () => {
+    const list = listConnections({
+        DB_AZ_TYPE: 'sqlserver', DB_AZ_HOST: 'shop-sql.database.windows.net', DB_AZ_DATABASE: 'orders', DB_AZ_AUTH_TYPE: 'entra-interactive',
+        DB_JD_TYPE: 'sqlserver', DB_JD_CONNECTION_STRING: 'jdbc:sqlserver://shop-sql.database.windows.net:1433;databaseName=orders;authentication=ActiveDirectoryManagedIdentity;msiClientId=x',
+        DB_TK_TYPE: 'sqlserver', DB_TK_HOST: 'h', DB_TK_DATABASE: 'd', DB_TK_AUTH_TYPE: 'ActiveDirectoryAccessToken',
+        DB_BAD_TYPE: 'sqlserver', DB_BAD_HOST: 'h', DB_BAD_DATABASE: 'd', DB_BAD_AUTH_TYPE: 'kerberos-magic',
+        DB_OLD_TYPE: 'sqlserver', DB_OLD_HOST: 'h', DB_OLD_DATABASE: 'd',
+    });
+    const by = Object.fromEntries(list.map((c) => [c.alias, c]));
+    assert.deepEqual(by.AZ.problems, []);
+    assert.equal(by.AZ.signIn, 'Microsoft Entra (browser sign-in)');
+    assert.deepEqual(by.JD.problems, []);
+    assert.equal(by.JD.host, 'shop-sql.database.windows.net');
+    assert.equal(by.JD.port, 1433);
+    assert.equal(by.JD.database, 'orders');
+    assert.equal(by.JD.signIn, 'Microsoft Entra (managed identity)');
+    assert.match(by.TK.problems.join(' '), /DB_TK_ACCESS_TOKEN is missing/);
+    assert.match(by.BAD.problems.join(' '), /not a sign-in type the framework knows/);
+    assert.match(by.OLD.problems.join(' '), /DB_OLD_USERNAME is missing \(for Azure SQL with Microsoft Entra, set DB_OLD_AUTH_TYPE=entra-interactive instead\)/);
+    assert.equal(by.OLD.signIn, 'SQL login');
 });

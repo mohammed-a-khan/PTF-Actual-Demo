@@ -862,7 +862,7 @@ export function Database() {
                             <div className="item-title"><DatabaseOutlined /><span className="t">{c.alias}</span><Tag bordered={false} style={{ marginInlineEnd: 0 }}>{c.type}</Tag>
                                 {c.problems.length > 0 && <Tooltip title={c.problems.join(' ')}><WarningFilled style={{ color: '#bf8700' }} /></Tooltip>}
                                 {c.readOnlyByConfig && <Tooltip title={`DB_${c.alias}_STUDIO_READONLY=true`}><LockOutlined /></Tooltip>}</div>
-                            <div className="item-meta">{c.host}{c.port ? `:${c.port}` : ''} / {c.database}{c.username ? ` · ${c.username}` : c.trusted ? ' · Windows login' : ''}</div>
+                            <div className="item-meta">{c.host}{c.port ? `:${c.port}` : ''} / {c.database}{c.username ? ` · ${c.username}` : c.signIn?.startsWith('Microsoft Entra') ? ` · ${c.signIn}` : c.trusted ? ' · Windows login' : ''}</div>
                             <ConnStatus h={connHealth(c)} onCheck={c.problems.length || !c.driverInstalled ? undefined : () => checkConn(c.alias)} />
                         </div>))}
                         </div>,

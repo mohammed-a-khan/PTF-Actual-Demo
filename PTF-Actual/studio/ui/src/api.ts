@@ -417,7 +417,7 @@ export interface LoadSlaProfileInfo { file: string; name: string; description?: 
 export interface LoadPhases { blocked: number; dns: number; connect: number; tls: number; send: number; wait: number; download: number }
 export type DbCell = null | number | boolean | string | { $t: 'date' | 'big' | 'json'; v: string } | { $t: 'bin' | 'text'; v: string; n: number };
 export interface DbColumn { name: string; type: string }
-export interface DbConnection { alias: string; type: string; host: string; port: number; database: string; username: string; passwordSet: boolean; trusted: boolean; problems: string[]; readOnlyByConfig: boolean; queryTimeoutMs: number; driver: string | null; driverInstalled: boolean }
+export interface DbConnection { alias: string; type: string; host: string; port: number; database: string; username: string; passwordSet: boolean; trusted: boolean; problems: string[]; readOnlyByConfig: boolean; queryTimeoutMs: number; driver: string | null; driverInstalled: boolean; signIn?: string }
 export interface DbConnections { projects: string[]; environments: Record<string, string[]>; project?: string; environment?: string; frameworkInstalled?: boolean; protected?: string | null; connections: DbConnection[]; running?: boolean }
 export interface DbObject { schema: string; name: string; kind: 'table' | 'view' | 'procedure' | 'function'; rows?: number }
 export interface DbColumnInfo { name: string; type: string; nullable: boolean; key: boolean; default?: string }
