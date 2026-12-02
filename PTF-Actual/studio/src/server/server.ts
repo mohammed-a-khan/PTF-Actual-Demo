@@ -39,6 +39,7 @@ import { changeCount } from '../agents/hunks';
 import { adoContent, baselineOf as syncBaselineOf, checkPulled, contentDiffers, classify as syncClassify, PULL_INSTRUCTIONS, pullPrompt, replaceBlock, scenarioBlock, scenarioFingerprint, stepChanges, SyncBaseline } from '../ado/syncReview';
 import { applyWording, automationIdOf, copilotPrompt, draftHash, FactsDeps, gatherFacts, isBookkeepingTag, parseScenario, ruleDraft, WRITER_INSTRUCTIONS } from '../ado/testCaseWriter';
 import { askOnce, jsonIn } from '../agents/oneShot';
+import { assertionChanges, assertionKey, bddSummary, reuseWarnings, verdictOf, type ChangedFile, type TrustReview } from '../agents/trust';
 import { RulesEngine, ProtectedEnvironment, validRule as validEventRule, writeRules, describeAction, EVENT_VARS, RULES_FILE, type Rule } from '../rules/rules';
 import { collectDashboard, dashboardOptions, readSettings as readDashSettings, writeSettings as writeDashSettings, validSettings as validDashSettings, DEFAULT_SETTINGS as DASH_DEFAULTS, summaryFacts, rulesSummary, SUMMARY_INSTRUCTIONS, type DashSettings, type Dashboard } from '../ado/releaseDashboard';
 import { applyBugWording, BUG_INSTRUCTIONS, BugDraft, BugFacts, bugHtml, bugPrompt, ruleBugDraft, seenAgainHtml, systemInfoHtml } from '../quality/bugWriter';
@@ -8157,7 +8158,89 @@ export function createServer(opts: ServerOptions): StudioServer {
     triggerTimer.unref?.();
     app.addHook('onClose', async () => { clearInterval(triggerTimer); for (const m of missions.running()) await missions.stop(m.id, 'the Studio closing').catch(() => undefined); });
     const missionId = (req: FastifyRequest) => { const id = str((req.params as { id: string }).id, 'id', { max: 40 }); if (!missions.get(id)) throw new NotFound('Mission not found: it may have been deleted.'); return id; };
-    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind, ...(m.model ? { model: m.model } : {}) });
+    // ---- Trust in a mission's work (agents/trust.ts): what the tests check now, reuse, the change in BDD terms,
+    // the verdict and the evidence pack. Worked out from the mission's base and commit; kept per commit.
+    const trustCache = new Map<string, TrustReview>();
+    const missionTrust = async (m: MissionRun): Promise<TrustReview | null> => {
+        if (!m.copy || !m.commit) return null;
+        const k = `${m.id}:${m.commit}`;
+        let t = trustCache.get(k);
+        if (!t) {
+            const ts = require('typescript') as typeof import('typescript');
+            const names = (await runGit(['diff', '--name-status', '--no-renames', m.copy.base, m.commit], { cwd: opts.repoRoot, allowFailure: true })).stdout.split('\n').filter(Boolean)
+                .map((l) => l.split('\t')).filter((x) => x.length >= 2 && /\.(feature|ts)$/i.test(x[1]) && !x[1].startsWith('node_modules/')).slice(0, 200);
+            const show = async (rev: string, f: string) => { const r = await runGit(['show', `${rev}:${f}`], { cwd: opts.repoRoot, allowFailure: true }); return r.code === 0 ? r.stdout : null; };
+            const files: ChangedFile[] = [];
+            for (const [st, f] of names) files.push({ path: f, status: (st[0] === 'A' ? 'A' : st[0] === 'D' ? 'D' : 'M'), before: st[0] === 'A' ? null : await show(m.copy.base, f), after: st[0] === 'D' ? null : await show(m.commit, f) });
+            const project = m.inputs.project || undefined;
+            const existing = stepDefs(project ? `test/${project}/features/x.feature` : undefined).filter((d) => !d.builtIn).map((d) => ({ pattern: d.pattern, file: d.file, line: d.line }));
+            const assertions = assertionChanges(ts, files);
+            t = { verdict: 'not-verified', why: '', assertions, reuse: reuseWarnings(ts, files, existing), bdd: bddSummary(ts, files), key: assertionKey(assertions) };
+            trustCache.set(k, t);
+        }
+        const v = m.verifications.at(-1);
+        const { verdict, why } = verdictOf({ ranTests: !!v && !v.reportOnly && v.runs.length > 0, passed: !!v?.passed, unchecked: v?.unchecked, assertions: t.assertions, signOff: m.signOff });
+        return { ...t, verdict, why, ...(m.signOff ? { signOff: m.signOff } : {}) };
+    };
+    /** Refuses taking the work while the tests check less and no one signed off. */
+    const trustGate = async (m: MissionRun) => {
+        const t = await missionTrust(m);
+        if (t?.verdict === 'needs-sign-off') throw new BadRequest(`The mission's tests check less or differently in ${t.assertions.length} place(s) (Review tab): sign off on them first.`);
+    };
+    const VERDICT_TEXT: Record<TrustReview['verdict'], string> = { verified: '✅ Verified by CS Test Studio', 'signed-off': '✅ Verified by CS Test Studio, with a sign-off', 'needs-sign-off': '⚠️ Needs a sign-off', 'not-verified': '❌ Not verified' };
+    /** The evidence pack: what was asked, what was done, how it was proven, what changed in what the tests check. */
+    const missionEvidence = (m: MissionRun, t: TrustReview | null) => {
+        const v = m.verifications.at(-1);
+        const lines = [`# ${m.title}`, '', `**${t ? VERDICT_TEXT[t.verdict] : missionLabel(m.state)}**${t ? ` — ${t.why}` : ''}`, '',
+            `Mission ${m.id} · ${m.key} · started ${new Date(m.createdAt).toLocaleString()} by ${m.trigger.kind === 'manual' ? m.trigger.by : m.trigger.kind}${m.model ? ` · model ${m.model}` : ''}`,
+            `Work: ${Math.round(m.used.activeMs / 60000)} min, ${m.used.modelCalls} model calls, ${m.used.attempts} verification attempt(s)${m.used.cost ? `, cost ${m.used.cost.toFixed(2)}` : ''}`, ''];
+        if (m.report?.summary) lines.push('## What the agent reports', '', m.report.summary, '');
+        if (t) {
+            const bd = t.bdd;
+            lines.push('## The change in BDD terms', '');
+            if (bd.scenarios.length) for (const s of bd.scenarios) lines.push(`- ${s.change === 'added' ? '➕' : s.change === 'removed' ? '➖' : '✏️'} ${s.change} — **${s.name}** (${s.file}): ${s.steps} step${s.steps === 1 ? '' : 's'}, ${s.checks} check${s.checks === 1 ? '' : 's'}`);
+            else lines.push('- No scenario added, changed or removed.');
+            lines.push(`- Steps: ${bd.steps.used} in the added or changed scenarios; ${bd.steps.newDefinitions.length} new step definition(s)${bd.steps.newDefinitions.length ? `: ${bd.steps.newDefinitions.map((x) => `"${x}"`).join(', ')}` : ''}`);
+            if (bd.elements.length) lines.push(`- Page-object elements: ${bd.elements.map((e) => `${e.change === 'added' ? '+' : '−'}${e.page}.${e.prop}`).join(', ')}`);
+            lines.push('', '## What the tests check', '');
+            if (!t.assertions.length) lines.push('No existing check was removed or changed.');
+            else { for (const a of t.assertions) lines.push(`- ${a.where} (${a.file}${a.line ? `:${a.line}` : ''}): ${a.kind.replace('-', ' ')} — \`${a.before}\`${a.after ? ` → \`${a.after}\`` : ''}`); if (t.signOff) lines.push('', `Signed off by ${t.signOff.by} on ${new Date(t.signOff.at).toLocaleString()}${t.signOff.note ? `: ${t.signOff.note}` : ''}.`); }
+            if (t.reuse.length) lines.push('', '## Reuse', '', ...t.reuse.map((r) => `- New step "${r.pattern}" (${r.file}:${r.line}) is ${r.same ? 'the same wording as' : 'worded like'} "${r.like}" (${r.likeWhere}).`));
+        }
+        if (v) {
+            lines.push('', '## How it was proven', '', `${v.passed ? 'Passed' : 'Failed'}: ${v.why}`);
+            for (const r of v.runs) lines.push(`- ${r.regression ? `Reached by the changes: ${r.feature ?? r.id}` : `Run ${r.id}`}: ${r.state}, ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`);
+            if (v.unchecked) lines.push(`- Not checked: ${v.unchecked}`);
+            for (const n of v.notes ?? []) lines.push(`- Note: ${n}`);
+            if (v.standards?.length) lines.push('', 'Standards notes (not blocking):', ...v.standards.slice(0, 15).map((f) => `- ${f.file ?? ''}${f.line ? `:${f.line}` : ''} ${f.rule}: ${f.message}`));
+        }
+        if (m.changes.length) lines.push('', '## Files', '', ...m.changes.map((c) => `- ${c.status === 'A' ? 'new' : c.status === 'D' ? 'deleted' : 'changed'}: ${c.path}`));
+        if (m.report?.bugs?.length) lines.push('', '## Application bugs found', '', ...m.report.bugs.map((b) => `- **${b.title}**: ${b.detail.split('\n')[0]}`));
+        return maskAll(lines.join('\n'));
+    };
+    // The verdict of finished missions, worked out in the background (the list shows it).
+    missions.onChange((m) => { if (MISSION_FINISHED.includes(m.state) && m.commit && !trustCache.has(`${m.id}:${m.commit}`)) void missionTrust(m).catch(() => undefined); });
+    app.get('/api/missions/:id/trust', async (req) => {
+        const m = missions.get(missionId(req))!;
+        try { return { trust: await missionTrust(m) }; } catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    app.post('/api/missions/:id/sign-off', async (req) => {
+        const b = body(req);
+        confirmed(b, 'signing off on the changes to what the tests check');
+        const m = missions.get(missionId(req))!;
+        const t = await missionTrust(m);
+        if (!t || !t.assertions.length) throw new BadRequest('Nothing to sign off: no test checks less than before.');
+        if (b.key !== t.key) throw new BadRequest('The changes to what the tests check are not the ones shown: look at them again.');
+        try { missions.signOff(m.id, opts.userName ?? 'you', t.key, typeof b.note === 'string' ? b.note : undefined); } catch (e) { throw new BadRequest((e as Error).message); }
+        log('mission.sign-off', `Signed off on ${t.assertions.length} change(s) to what the tests check in the mission ${m.title}`, { id: m.id });
+        return { trust: await missionTrust(missions.get(m.id)!) };
+    });
+    app.get('/api/missions/:id/evidence', async (req, reply) => {
+        const m = missions.get(missionId(req))!;
+        const t = await missionTrust(m).catch(() => null);
+        return reply.type('text/markdown; charset=utf-8').header('Content-Disposition', `attachment; filename="mission-${m.id}-evidence.md"`).send(missionEvidence(m, t));
+    });
+    const missionSummary = (m: MissionRun) => ({ id: m.id, key: m.key, title: m.title, state: m.state, reason: m.reason, trigger: m.trigger, createdAt: m.createdAt, endedAt: m.endedAt, used: m.used, budget: m.budget, changes: m.changes.length, verified: !!m.verifications.at(-1)?.passed && !m.verifications.at(-1)?.reportOnly, ...(m.commit && trustCache.has(`${m.id}:${m.commit}`) ? { verdict: verdictOf({ ranTests: !!m.verifications.at(-1)?.runs.length && !m.verifications.at(-1)?.reportOnly, passed: !!m.verifications.at(-1)?.passed, assertions: trustCache.get(`${m.id}:${m.commit}`)!.assertions, signOff: m.signOff }).verdict } : {}), waiting: m.checkpoints.some((c) => c.answer === undefined) && m.state === 'waiting', result: m.result?.kind, ...(m.model ? { model: m.model } : {}) });
     app.get('/api/missions', async () => {
         const f = readMissionsFile(opts.repoRoot);
         return {
@@ -8167,7 +8250,8 @@ export function createServer(opts: ServerOptions): StudioServer {
             agentTriggers: listAgents(opts.repoRoot).agents.filter((a) => a.mode === 'mission').flatMap((a) => (a.triggers ?? []).map((t) => ({ agent: a.id, name: a.name, ...t }))),
         };
     });
-    app.get('/api/missions/:id', async (req) => missions.get(missionId(req)));
+    // With the trust verdict, so the header says the same as the Review tab (a sign-off pending is not "verified").
+    app.get('/api/missions/:id', async (req) => { const m = missions.get(missionId(req))!; const t = MISSION_FINISHED.includes(m.state) ? await missionTrust(m).catch(() => null) : null; return { ...m, ...(t ? { verdict: t.verdict } : {}) }; });
     app.get('/api/missions/:id/shots/:file', async (req, reply) => {
         const f = missions.shot(missionId(req), str((req.params as { file: string }).file, 'file', { max: 40 }));
         if (!f) throw new BadRequest('No such screenshot.');
@@ -8241,6 +8325,7 @@ export function createServer(opts: ServerOptions): StudioServer {
     app.get('/api/missions/:id/diff', async (req, reply) => reply.type('text/plain; charset=utf-8').send(maskAll(await missions.diff(missionId(req)))));
     app.post('/api/missions/:id/apply', async (req) => {
         confirmed(body(req), 'bringing the mission\'s changes into your working copy');
+        await trustGate(missions.get(missionId(req))!);
         try { const r = await missions.apply(missionId(req), opts.userName ?? 'you'); log('mission.apply', `Brought a mission's changes into the working copy (${r.files.length} files)`); return r; } catch (e) { throw new BadRequest((e as Error).message); }
     });
     app.post('/api/missions/:id/discard', async (req) => {
@@ -8255,17 +8340,15 @@ export function createServer(opts: ServerOptions): StudioServer {
         const m = missions.get(missionId(req))!;
         if (!MISSION_FINISHED.includes(m.state) || !m.commit || !m.copy) throw new BadRequest('Only a finished mission with changes can be published.');
         if (m.result) throw new BadRequest(`Already ${m.result.kind}.`);
+        await trustGate(m);
         const { pr } = await prsFor(b as Record<string, string>);
         const remote = (await runGit(['remote'], { cwd: opts.repoRoot })).stdout.split('\n').map((x) => x.trim()).filter(Boolean);
         const name = remote.includes('origin') ? 'origin' : remote[0];
         if (!name) throw new BadRequest('This repository has no remote to push to.');
         const push = await runGit(['push', name, `${m.copy.branch}:refs/heads/${m.copy.branch}`], { cwd: opts.repoRoot, allowFailure: true });
         if (push.code !== 0) throw new BadRequest(`Could not push ${m.copy.branch}: ${push.stderr.trim().split('\n').pop()}`);
-        const v = m.verifications.at(-1);
-        const description = [`**${missionLabel(m.state)}**${v?.passed ? ' — verified by CS Test Studio' : ''}`, '', m.report?.summary ?? '', '',
-            ...(m.report?.findings?.length ? ['### Findings', ...m.report.findings.map((f) => `- ${f.scenario ? `**${f.scenario}** ` : ''}${f.cause ? `(${f.cause}) ` : ''}${f.detail}${f.fixed ? ' — fixed' : ''}`), ''] : []),
-            ...(m.report?.bugs?.length ? ['### Application bugs found', ...m.report.bugs.map((x) => `- **${x.title}**: ${x.detail}`), ''] : []),
-            ...(v ? ['### Verification', `${v.why} ${v.passed ? 'Passed' : 'Failed'}${v.runs.length ? ` (${v.runs.map((r) => `run ${r.id}: ${r.passed ?? 0} passed, ${r.failed ?? 0} failed`).join('; ')})` : ''}.`] : [])].join('\n');
+        // The evidence pack is the description (the verdict first, what changed in what the tests check, how it was proven).
+        const description = missionEvidence(m, await missionTrust(m).catch(() => null)).replace(/^# .*\n\n/, '');
         try {
             const r = await pr.create(str(b.repository, 'repository', { max: 200 }), { source: m.copy.branch, target: str(b.target, 'target', { max: 200 }), title: str(b.title, 'title', { optional: true, max: 400 }) || m.title, description: maskAll(description).slice(0, 4000), draft: b.draft !== false });
             missions.published(m.id, r, opts.userName ?? 'you');

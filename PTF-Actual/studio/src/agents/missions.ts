@@ -90,7 +90,9 @@ const PROTOCOL = `How a mission works:
 - When you are done, call mission_report once: outcome (done / partial / blocked), a short summary, your findings, and what proves the work (verify: the feature files, scenario names or tags to run). The Studio then runs that proof itself in your copy; if it fails, you get the failures and continue.
 - Run tests with tests_run (in your copy) as often as you need while working.
 - Something the team should know next time (an application quirk, a sign-in detail, a convention)? Propose it with memory_propose.
-- Never change production data, never weaken a check to make a test pass, never hard-code passwords or environment addresses.`;
+- Never change production data, never weaken a check to make a test pass, never hard-code passwords or environment addresses.
+- The Studio compares what the tests check before and after your work: a Then step, scenario, example row or assertion you removed or changed needs a person's sign-off before your work is taken. Change one only when the application really changed, and say which and why in mission_report.
+- Reuse the project's steps: a new step worded like an existing one is flagged to the reviewer.`;
 
 export const TEMPLATES: MissionTemplate[] = [
     {
@@ -409,6 +411,8 @@ export interface MissionRun {
     verifications: Verification[];
     memory: Array<{ id: string; note: string; state: 'proposed' | 'accepted' | 'dismissed' }>;
     result?: { kind: 'applied' | 'pr' | 'discarded' | 'pushed'; at: string; detail?: string };
+    /** A person's sign-off on the places where the tests check less or differently (trust.ts), for those changes. */
+    signOff?: { by: string; at: string; key: string; note?: string };
 }
 
 export type ExploreKind = 'covered' | 'bug' | 'risk' | 'question' | 'idea';
@@ -1311,6 +1315,16 @@ export class MissionEngine {
         await this.stopMembers(m);
         if (m.session) await this.d.agent.abort(m.session).catch(() => undefined);
         await this.finish(m, 'stopped', `Stopped by ${by}.`);
+    }
+
+    /** A person signs off on where the mission's tests check less or differently (the changes with this key). */
+    signOff(id: string, by: string, key: string, note?: string) {
+        const m = this.get(id);
+        if (!m || !FINISHED.includes(m.state) || !m.commit) throw new Error('Only a finished mission with changes can be signed off.');
+        if (m.result) throw new Error(`Already ${m.result.kind}.`);
+        m.signOff = { by, at: now(), key, ...(note ? { note: note.slice(0, 1000) } : {}) };
+        this.note(m, `${by} signed off on the changes to what the tests check${note ? `: ${note.slice(0, 300)}` : '.'}`, 'phase');
+        this.changed(m);
     }
 
     /** The mission's changes as a patch (for review). */

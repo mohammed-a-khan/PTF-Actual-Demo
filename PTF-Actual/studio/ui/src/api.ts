@@ -127,14 +127,14 @@ export interface MissionBudgetDef { minutes: number; modelCalls: number; attempt
 export interface MissionTemplateDef { key: string; title: string; about: string; inputs: MissionInputDef[]; oneOf?: string[]; writes: boolean; budget: MissionBudgetDef; team?: Array<{ id: string; name: string }> }
 export type MissionStateDef = 'queued' | 'preparing' | 'working' | 'waiting' | 'verifying' | 'succeeded' | 'partial' | 'failed' | 'blocked' | 'over-budget' | 'stopped';
 export interface MissionUsedDef { activeMs: number; modelCalls: number; inputTokens: number; outputTokens: number; cost: number; attempts: number }
-export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; waiting: boolean; result?: string; /** The model chosen for it (none: the Studio's setting). */ model?: string }
+export interface MissionSummaryDef { id: string; key: string; title: string; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; createdAt: string; endedAt?: string; used: MissionUsedDef; budget: MissionBudgetDef; changes: number; verified: boolean; verdict?: MissionTrustDef['verdict']; waiting: boolean; result?: string; /** The model chosen for it (none: the Studio's setting). */ model?: string }
 export interface MissionTriggerDef { mission: string; on: 'run-failed' | 'schedule'; cron?: string; projects?: string[]; envs?: string[]; inputs?: Record<string, string>; enabled?: boolean; maxPerDay?: number }
 export interface MissionsDef { templates: MissionTemplateDef[]; runs: MissionSummaryDef[]; triggers: MissionTriggerDef[]; problems: string[]; file: string }
 export interface ExploreNoteDef { id: string; kind: 'covered' | 'bug' | 'risk' | 'question' | 'idea'; title: string; detail?: string; screen?: string; severity?: 'high' | 'medium' | 'low'; steps?: string[]; shot?: string; by?: string; at: string }
 export interface MissionDef {
     id: string; key: string; title: string; inputs: Record<string, string>; state: MissionStateDef; reason?: string; trigger: { kind: string; by: string; ref?: string }; autonomy: 'supervised' | 'autonomous';
     createdAt: string; endedAt?: string; budget: MissionBudgetDef; used: MissionUsedDef; session?: string;
-    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } }; commit?: string; changes: Array<{ path: string; status: string }>;
+    copy?: { rel: string; branch: string; base: string; dirtyAtStart?: boolean; pr?: { repository: string; id: number; sourceBranch: string; remote: string; pushed?: { at: string; by: string; commit: string } } }; commit?: string; signOff?: { by: string; at: string; key: string; note?: string }; verdict?: MissionTrustDef['verdict']; changes: Array<{ path: string; status: string }>;
     timeline: Array<{ at: string; text: string; kind: string }>;
     approvals?: Array<{ id: string; title: string; detail: string; kind: string; who?: string }>;
     exploration?: { notes: ExploreNoteDef[] };
@@ -1292,6 +1292,9 @@ export const api = {
     missionStop: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/stop`, {}),
     missionAnswer: (id: string, checkpoint: string, answer: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/answer`, { checkpoint, answer }),
     missionApprove: (id: string, approval: string, decision: 'once' | 'session' | 'reject') => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/approve`, { approval, decision }),
+    missionTrust: (id: string) => request<{ trust: MissionTrustDef | null }>('GET', `/api/missions/${encodeURIComponent(id)}/trust`),
+    missionSignOff: (id: string, key: string, note?: string) => request<{ trust: MissionTrustDef | null }>('POST', `/api/missions/${encodeURIComponent(id)}/sign-off`, { key, ...(note ? { note } : {}), confirm: true }),
+    missionEvidence: (id: string) => request<string>('GET', `/api/missions/${encodeURIComponent(id)}/evidence`),
     missionDiff: (id: string) => request<string | undefined>('GET', `/api/missions/${encodeURIComponent(id)}/diff`),
     missionApply: (id: string) => request<{ files: string[] }>('POST', `/api/missions/${encodeURIComponent(id)}/apply`, { confirm: true }),
     missionDiscard: (id: string) => request<{ ok: boolean }>('POST', `/api/missions/${encodeURIComponent(id)}/discard`, { confirm: true }),
@@ -1550,3 +1553,11 @@ export type LibraryKind = 'unused-step' | 'same-wording' | 'same-as-framework' |
 export interface LibraryFinding { id: string; kind: LibraryKind; title: string; detail: string; where: Array<{ file: string; line?: number; label: string }>; usages?: Array<{ path: string; line: number; text: string }>; fix?: { kind: 'remove-step' | 'merge-step' | 'remove-element' | 'merge-element' | 'remove-page' } }
 export interface LibraryView { project: string; ms: number; branch: string | null; findings: LibraryFinding[];
     totals: { steps: number; pages: number; elements: number; unusedSteps: number; duplicateSteps: number; unusedPages: number; unusedElements: number; duplicateElements: number; fixable: number } }
+
+export interface MissionTrustDef {
+    verdict: 'verified' | 'needs-sign-off' | 'signed-off' | 'not-verified'; why: string; key: string;
+    assertions: Array<{ file: string; line?: number; where: string; kind: 'then-removed' | 'then-changed' | 'scenario-removed' | 'examples-removed' | 'assertion-removed' | 'assertion-changed'; before: string; after?: string }>;
+    reuse: Array<{ file: string; line: number; pattern: string; like: string; likeWhere: string; same: boolean }>;
+    bdd: { scenarios: Array<{ file: string; name: string; change: 'added' | 'changed' | 'removed'; steps: number; checks: number; before?: string[]; after?: string[] }>; steps: { used: number; newDefinitions: string[] }; elements: Array<{ page: string; prop: string; change: 'added' | 'removed' }> };
+    signOff?: { by: string; at: string; key: string; note?: string };
+}
