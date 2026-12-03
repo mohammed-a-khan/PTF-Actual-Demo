@@ -476,7 +476,7 @@ function ImportModal({ open, kind, onClose, onCollection, onCurl, onOpenApi, onW
             title={kind === 'collection' ? 'Import a collection file' : kind === 'openapi' ? 'Import an OpenAPI / Swagger file' : kind === 'wsdl' ? 'Import a SOAP service (WSDL)' : kind === 'other' ? 'Import from another tool' : 'Import a cURL command'}>
             <Space direction="vertical" style={{ width: '100%' }}>
                 {kind === 'collection' ? <>
-                    <Tooltip title="Tests like pm.response.to.have.status(200) become checks; values set with pm.environment.set become saved values."><Typography.Text type="secondary">A "Collection v2.1" JSON export from your API client.</Typography.Text></Tooltip>
+                    <Tooltip title="Tests like pm.response.to.have.status(200) become checks; values set with pm.environment.set become saved values."><Typography.Text type="secondary">A "Collection v2.1" JSON export from your API client, or a CS Test Studio collection file (.collection.json, e.g. from another project).</Typography.Text></Tooltip>
                     <Space wrap>
                         <Upload accept=".json" showUploadList={false} beforeUpload={(f) => readFile(f, setText)}><Button icon={<ImportOutlined />}>Choose the collection file</Button></Upload>
                         <Upload accept=".json" showUploadList={false} beforeUpload={(f) => { setEnvName(f.name); return readFile(f, setEnvText); }}><Button>Add an environment file (optional)</Button></Upload>

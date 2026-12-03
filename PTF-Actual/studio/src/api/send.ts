@@ -586,3 +586,19 @@ async function sendHttp2(p: PreparedRequest, conn: Connection | undefined, timeo
             timings: round({ blocked: 0, dns: 0, connect: 0, tls: 0, send: 0, wait: res.tFirst - t0, download: end - res.tFirst }), httpVersion: '2' } as ApiResponse;
     }
 }
+
+/**
+ * A gateway that only takes requests from the company's private network (Azure API Management, Front Door, App Gateway
+ * and similar with public access off, or an IP allow list) answers 403 naming the caller's public address. The Studio's
+ * request then went out by another route than the user's other tools (Postman with the system proxy / PAC file): said
+ * plainly, with the route the Studio took and where to change it. Null for any other response.
+ */
+export function networkRouteNote(status: number, body: string, proxy: string | null): string | null {
+    if (status !== 403) return null;
+    const t = body.slice(0, 4000);
+    if (!/public network access[^.]*(is )?disabled|originated from (the )?client public IP|client IP address .{0,60}(is )?not (allowed|permitted)|IP address .{0,40}(is )?(blocked|denied|forbidden)|ip.?filter|ip.?restriction/i.test(t)) return null;
+    const how = proxy ? `through the proxy ${proxy}` : 'directly, without a proxy';
+    return `The server refused the request because of the network it came from, not because of the request itself: it only accepts calls from the company's private network, and this one reached it ${how}. `
+        + 'If Postman or your browser reach this server, use the same route here: Settings → Network → Proxy — usually "System" (the Windows settings and their PAC file), or the proxy/PAC address your other tools use; '
+        + 'add the host to the bypass list if it must be reached directly. The response\'s Connection tab shows the address the Studio actually connected to.';
+}

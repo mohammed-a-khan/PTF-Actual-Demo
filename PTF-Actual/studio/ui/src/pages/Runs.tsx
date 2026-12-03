@@ -112,6 +112,15 @@ export function Runs() {
     const [posting, setPosting] = React.useState<string | null>(null);
     const [fw, setFw] = React.useState<{ installed: boolean; version?: string; message?: string; severalScenarios?: boolean } | null>(null);
     const [runs, setRuns] = React.useState<RunInfo[]>([]);
+    const [delResults, setDelResults] = React.useState(false);
+    const deleteRun = async (id: string) => {
+        try {
+            const out = await api.deleteRun(id, delResults);
+            setRuns((rs) => rs.filter((x) => x.id !== id));
+            if (sel === id) { setSel(null); setLog([]); navigate(['runs'], true); }
+            message.success(out.resultsRemoved ? `Run deleted, with its results (${out.resultsRemoved})` : 'Run deleted');
+        } catch (e) { message.error(errText(e)); }
+    };
     const [sel, setSel] = React.useState<string | null>(null);
     const [bisect, setBisect] = React.useState<BisectInfo | null>(null);
     const [bisectOpen, setBisectOpen] = React.useState(false);
@@ -574,8 +583,14 @@ export function Runs() {
                     <List size="small" dataSource={runs} locale={{ emptyText: 'No runs yet.' }} renderItem={(r) => (
                         <List.Item onClick={() => navigate(runsAddr(r.id))} style={{ cursor: 'pointer', paddingInline: 12, background: r.id === sel ? 'rgba(147,24,108,.08)' : undefined }}>
                             <Space direction="vertical" size={0} style={{ width: '100%', minWidth: 0 }}>
-                                <Space><Tag color={STATE_TAG[r.state].color} icon={r.state === 'running' ? <LoadingOutlined /> : undefined}>{STATE_TAG[r.state].label}</Tag><Typography.Text>{r.request.project} / {r.request.env}</Typography.Text>{r.bisect && <Tag color="geekblue">search {r.bisect.commit.slice(0, 7)}</Tag>}
-                                    {r.summary && <Typography.Text type="secondary">{r.summary.passed}✓ {r.summary.failed}✗{r.summary.flaky ? <Tooltip title="Passed only after a retry"> <Typography.Text type="warning">{r.summary.flaky}↻</Typography.Text></Tooltip> : null}</Typography.Text>}</Space>
+                                <Space style={{ width: '100%' }}><Tag color={STATE_TAG[r.state].color} icon={r.state === 'running' ? <LoadingOutlined /> : undefined}>{STATE_TAG[r.state].label}</Tag><Typography.Text>{r.request.project} / {r.request.env}</Typography.Text>{r.bisect && <Tag color="geekblue">search {r.bisect.commit.slice(0, 7)}</Tag>}
+                                    {r.summary && <Typography.Text type="secondary">{r.summary.passed}✓ {r.summary.failed}✗{r.summary.flaky ? <Tooltip title="Passed only after a retry"> <Typography.Text type="warning">{r.summary.flaky}↻</Typography.Text></Tooltip> : null}</Typography.Text>}
+                                    {r.state !== 'running' && <span style={{ marginInlineStart: 'auto' }} onClick={(e) => e.stopPropagation()}>
+                                        <Popconfirm title="Delete this run?" okText="Delete" okButtonProps={{ danger: true }} onOpenChange={(o) => { if (o) setDelResults(false); }}
+                                            description={<Checkbox checked={delResults} onChange={(e) => setDelResults(e.target.checked)}>Also delete its results folder<br /><Typography.Text type="secondary" style={{ fontSize: 12 }}>report, screenshots, traces, videos, HAR</Typography.Text></Checkbox>}
+                                            onConfirm={() => void deleteRun(r.id)}>
+                                            <Tooltip title="Delete this run"><Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`Delete the run of ${new Date(r.startedAt).toLocaleString()}`} /></Tooltip>
+                                        </Popconfirm></span>}</Space>
                                 <Typography.Text type="secondary" title={r.command.slice(3).join(' ')} style={{ fontSize: 12, maxWidth: '100%', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{new Date(r.startedAt).toLocaleString()} · {r.command.slice(3).join(' ') || 'everything'}</Typography.Text>
                             </Space>
                         </List.Item>

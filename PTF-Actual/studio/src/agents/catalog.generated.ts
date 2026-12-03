@@ -1541,6 +1541,24 @@ export const CALLS: CatalogCall[] = [
   "result": "{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }"
  },
  {
+  "name": "loadCollectionFromRecording",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/record/from-recording",
+  "args": "b: { recording: string; name?: string; mergeInto?: string }",
+  "body": "b",
+  "result": "{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }"
+ },
+ {
+  "name": "loadCollectionFromRun",
+  "area": "load",
+  "method": "POST",
+  "path": "/api/load/collection/from-run",
+  "args": "b: { project: string; run: string; name?: string; mergeInto?: string }",
+  "body": "b",
+  "result": "{ collection: ApiCollectionDef; report: { correlations: unknown[]; warnings: string[]; imported: number }; merge?: { kept: string[]; updated: string[]; added: string[]; missing: string[] }; file?: string }"
+ },
+ {
   "name": "loadStop",
   "area": "load",
   "method": "POST",
@@ -2867,6 +2885,15 @@ export const CALLS: CatalogCall[] = [
   "path": "/api/runs",
   "args": "",
   "result": "RunInfo[]"
+ },
+ {
+  "name": "deleteRun",
+  "area": "runs",
+  "method": "DELETE",
+  "path": "/api/runs/:id",
+  "args": "id: string, results: boolean",
+  "query": "results",
+  "result": "{ removed: boolean; resultsRemoved?: string }"
  },
  {
   "name": "mergeTools",
@@ -4368,7 +4395,7 @@ export const TYPES: Record<string, string> = {
  "RecProposal": "export interface RecProposal { kind: RecCheckKind; code: string; expected: string; label: string; password?: boolean; attribute?: string; attributes?: Array<{ name: string; value: string }>; /** compare: names remembered so far. */ remembered?: string[]; op?: string; name?: string; plus?: number; /** column: its values now and its header. */ values?: string[]; column?: string; reload?: boolean; seconds?: number }",
  "RecWindowUi": "export interface RecWindowUi { seq: number; select?: { options: Array<{ value: string; label: string; selected: boolean }>; multiple: boolean; label: string }; file?: { label: string; multiple: boolean }; dialog?: RecDialog | null; note?: string }",
  "BrowserPathMade": "export interface BrowserPathMade { path: BrowserPathDef; skipped: string[]; steps: Array<{ index: number; text: string; skipped?: boolean }>; signInGuess?: number; file?: string }",
- "RecordingInfo": "export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string }",
+ "RecordingInfo": "export interface RecordingInfo { id: string; url: string; state: 'recording' | 'finished' | 'failed'; startedAt: string; endedAt?: string; error?: string; testIdAttribute: string; script?: string; warnings?: string[]; engine?: 'studio' | 'playwright'; /** Recorded in a browser window on this computer. */ window?: boolean; /** Its details could not be saved. */ saveProblem?: string; /** The name it was saved under, and the feature written. */ name?: string; savedAs?: string; /** The recorder kept the browser's HTTP (a HAR): it can also become a protocol load collection. */ apiCapture?: boolean }",
  "RecValueMode": "export type RecValueMode = 'data' | 'fixed' | 'secret' | 'unique' | 'date';",
  "RecSuggestion": "export interface RecSuggestion { kind: RecCheckKind; code: string; expected: string; label: string; why: string }",
  "RecReplay": "export interface RecReplay { done: number; total: number; after: number; error?: string; finished: boolean }",

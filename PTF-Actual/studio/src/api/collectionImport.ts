@@ -22,7 +22,7 @@
  *  - Secrets: environment values of type "secret" are not written to the collection; they become
  *    {env:NAME} references and are returned separately so the Studio can offer to store them.
  */
-import { ApiAuth, ApiBody, ApiCheck, ApiCollection, ApiExtract, ApiFolder, ApiItem, ApiRequest, httpMethod, KV, MultipartPart, newCollection, randomId } from './model';
+import { ApiAuth, ApiBody, ApiCheck, ApiCollection, ApiExtract, ApiFolder, ApiItem, ApiRequest, httpMethod, KV, MultipartPart, newCollection, randomId, validCollection, allRequests } from './model';
 
 type CfKV = { key?: string; value?: unknown; disabled?: boolean; type?: string; description?: unknown; enabled?: boolean };
 interface CfUrl { raw?: string; protocol?: string; host?: string | string[]; path?: string | string[]; query?: CfKV[]; variable?: CfKV[] }
@@ -59,7 +59,16 @@ export function isCollectionFile(x: unknown): x is CfCollection {
 }
 
 export function importCollection(json: unknown, env?: unknown): { collection: ApiCollection; report: ImportReport } {
-    if (!isCollectionFile(json)) throw new Error('This is not a collection file in the v2.0 / v2.1 format. Export the collection as "Collection v2.1".');
+    // A collection file of the Studio itself (test/<project>/api/….collection.json, e.g. a browser–server protocol capture
+    // saved in another project): taken as it is.
+    if ((json as { format?: unknown })?.format === 'cs-studio-api/1') {
+        let c: ApiCollection;
+        try { c = validCollection(json); } catch (e) { throw new Error(`This CS Test Studio collection file is damaged: ${(e as Error).message}`); }
+        const countFolders = (items: ApiItem[]): number => items.reduce((n, it) => n + (it.kind === 'folder' ? 1 + countFolders(it.items) : 0), 0);
+        return { collection: c, report: { requests: allRequests(c.items).length, folders: countFolders(c.items), converted: 0, notConverted: 0,
+            warnings: env !== undefined ? ['A CS Test Studio collection: the environment file was not applied (use the Studio\'s environments).'] : [], secrets: {} } };
+    }
+    if (!isCollectionFile(json)) throw new Error('This is not a collection file: choose a Collection v2.0 / v2.1 export from your API client, or a CS Test Studio collection (.collection.json).');
     const report: ImportReport = { requests: 0, folders: 0, converted: 0, notConverted: 0, warnings: [], secrets: {} };
     const c = newCollection(json.info?.name?.trim() || 'Imported collection');
     const desc = text(json.info?.description);

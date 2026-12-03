@@ -1253,6 +1253,7 @@ export const api = {
         request<{ status: string; autoComplete: boolean }>('POST', withPrProject(`/api/ado/prs/${encodeURIComponent(repo)}/${id}/finish`), { ...b, confirm: true }),
     prVote: (repo: string, id: number, vote: number) => request<{ ok: true }>('POST', withPrProject(`/api/ado/prs/${encodeURIComponent(repo)}/${id}/vote`), { vote, confirm: true }),
     runs: () => request<RunInfo[]>('GET', '/api/runs'),
+    deleteRun: (id: string, results: boolean) => request<{ removed: boolean; resultsRemoved?: string }>('DELETE', `/api/runs/${encodeURIComponent(id)}?results=${results}`),
     mergeTools: () => request<{ tools: Array<{ name: string; label: string; userDefined?: boolean }>; default?: string; runs: Record<string, { tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }> }>('GET', '/api/git/mergetools'),
     openMergeTool: (file: string, tool: string) => request<{ file: string; tool: string; startedAt: string; done?: { resolved: boolean; message: string; at: string } }>('POST', '/api/git/mergetool', { file, tool }),
     releaseDashOptions: (o: { project?: string; adoProject?: string; refresh?: boolean }) => request<{ releases: string[]; areas: string[]; iterations: Array<{ path: string; start?: string; finish?: string }>; plans: Array<{ id: number; name: string }>; notes: string[]; adoProject: string }>('GET', '/api/ado/release-dashboard/options' + q(o)),

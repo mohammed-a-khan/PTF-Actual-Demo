@@ -55,7 +55,7 @@ import { buildCoverage, CoverageReader, LocalScenario } from '../ado/coverage';
 import { OpenBug, releaseReadiness, signalChecks } from '../quality/release';
 import { ApiAuth, ApiCollection, ApiRequest, newCollection, slug, validCollection } from '../api/model';
 import { CookieJar } from '../api/cookies';
-import { ApiResponse, authorize, CheckResult, evaluateAll, extract, fill, prepare, send, TokenCache, Values, sendWith } from '../api/send';
+import { ApiResponse, authorize, CheckResult, evaluateAll, extract, fill, prepare, send, TokenCache, Values, sendWith, networkRouteNote } from '../api/send';
 import { OAuthFlows } from '../api/oauth2';
 import { variableScopes } from '../api/scopes';
 import { grpcReflect, grpcServicesOf, loadProto, PROTOCOL_LABEL, redactUrl, runExchange, sampleMessage } from '../api/messaging';
@@ -2708,6 +2708,15 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (!r) throw new BadRequest('Unknown run.');
         return { ...r, reportKey: runner.reportKey(id), reportIndex: reportIndexOf(r), log: runner.log(id, Number((req.query as Record<string, string>).from) || 0) };
     });
+    // Delete a finished test run from the Recent runs; ?results=true also deletes its results folder (report and evidence).
+    app.delete('/api/runs/:id', async (req) => {
+        const id = str((req.params as { id: string }).id, 'id', { max: 80 });
+        const results = (req.query as Record<string, string>).results === 'true';
+        const out = runner.remove(id, { results });
+        if (!out.removed) throw new BadRequest('Unknown run.');
+        log('run.delete', `Deleted the run ${id}${out.resultsRemoved ? ` and its results ${out.resultsRemoved}` : ''}`);
+        return out;
+    });
 
     // ---- A finished run's results published to Azure DevOps Test Plans. Only this run's results are sent.
     // Two ways to choose where: the scenarios' tags (@TestCaseId and @TestPlanId / @TestSuiteId, else the
@@ -4747,7 +4756,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             checks: checks.map((x) => ({ ...x, actual: x.actual === undefined ? undefined : mask(x.actual), message: mask(x.message) })),
             extracted: extracted.map((x) => ({ ...x })),
             cookies: r.ws ? [] : cookieView(apiJar(project, env, c.name), mask),
-            ...(preparedNotes.length ? { notes: preparedNotes.map(mask) } : {}),
+            ...(() => { const route = r.ws ? null : networkRouteNote(res.status, res.body, netConnection().proxyLabel(prepared.url)); const all = [...preparedNotes, ...(route ? [route] : [])]; return all.length ? { notes: all.map(mask) } : {}; })(),
             ...(scriptLogs.length ? { logs: scriptLogs.map((l) => ({ ...l, text: mask(l.text) })) } : {}),
             ...(visualizer ? { visualizer } : {}),
             ...(Object.keys(scriptVars).length ? { scriptVars } : {}),

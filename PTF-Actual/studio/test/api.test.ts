@@ -233,3 +233,17 @@ test('Postman: tests written on one line become checks and saved values', async 
     assert.deepEqual(c.extract, [{ from: 'json', path: '$.method', variable: 'mid' }]);
     assert.deepEqual(c.notes, []);
 });
+
+test('a CS Test Studio collection file (e.g. a protocol capture saved in another project) imports as it is', () => {
+    const studio = { format: 'cs-studio-api/1', name: 'Protocol capture', baseUrl: 'https://shop.example.com', variables: [], auth: { type: 'none' },
+        items: [{ kind: 'folder', id: 'f1', name: 'Pages', items: [{ kind: 'request', id: 'r1', name: 'GET /', method: 'GET', url: '/', headers: [], query: [], body: { type: 'none' }, checks: [], extract: [], recordedThinkMs: 1200 }] },
+            { kind: 'request', id: 'r2', name: 'POST /api/login', method: 'POST', url: '/api/login', headers: [], query: [], body: { type: 'none' }, checks: [], extract: [] }] };
+    const { collection, report } = importCollection(studio);
+    assert.equal(collection.name, 'Protocol capture');
+    assert.equal(report.requests, 2);
+    assert.equal(report.folders, 1);
+    const first = (collection.items[0] as { items: Array<{ recordedThinkMs?: number }> }).items[0];
+    assert.equal(first.recordedThinkMs, 1200, 'recorded think times are kept');
+    assert.throws(() => importCollection({ format: 'cs-studio-api/1', name: '' }), /damaged/);
+    assert.throws(() => importCollection({ hello: 1 }), /not a collection file/);
+});

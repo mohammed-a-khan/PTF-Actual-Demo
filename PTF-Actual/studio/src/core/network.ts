@@ -24,7 +24,7 @@ import { UserError } from './errors';
 export type ProxyMode = 'off' | 'environment' | 'manual' | 'system' | 'pac';
 
 export interface NetworkSettings {
-    /** off (default): connect directly · environment: HTTPS_PROXY / NO_PROXY · manual: the URL below. */
+    /** system (default: the Windows / macOS settings and their PAC file, as Postman and the browser use) · off: connect directly · environment: HTTPS_PROXY / NO_PROXY · manual: the URL below · pac: a PAC file. */
     proxyMode: ProxyMode;
     /** http://host:port (manual mode). No credentials here: the password is a Studio secret. */
     proxyUrl: string;
@@ -49,7 +49,7 @@ export interface NetworkSettings {
     clientCerts?: Array<{ host: string; pfxFile?: string; certFile?: string; keyFile?: string; passphraseSecret?: string }>;
 }
 
-export const DEFAULT_NETWORK: NetworkSettings = { proxyMode: 'off', proxyUrl: '', proxyUser: '', bypass: ['localhost', '127.0.0.1'], useSystemCerts: false, caFile: '', certsForTestRuns: true };
+export const DEFAULT_NETWORK: NetworkSettings = { proxyMode: 'system', proxyUrl: '', proxyUser: '', bypass: ['localhost', '127.0.0.1'], useSystemCerts: false, caFile: '', certsForTestRuns: true };
 
 /** Name of the Studio secret holding the proxy password. */
 export const PROXY_PASSWORD_SECRET = 'NETWORK_PROXY_PASSWORD';

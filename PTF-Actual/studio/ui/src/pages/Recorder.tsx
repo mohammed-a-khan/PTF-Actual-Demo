@@ -8,6 +8,7 @@ import React from 'react';
 import type { Breakpoint } from 'antd/es/_util/responsiveObserver';
 import { Alert, App, AutoComplete, Button, Checkbox, Col, Collapse, Empty, Form, Input, Modal, Popover, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography, Popconfirm } from 'antd';
 import { ApiOutlined, BlockOutlined, CaretRightOutlined, DashboardOutlined, DeleteOutlined, FileTextOutlined, PlusOutlined, ScissorOutlined, StopOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { saveProtocolScenario } from '../protocolScenario';
 import { api, baseHashesOf, RecDataChoice, RecDataFileInfo, RecLocator, RecordingInfo, RecPreview, RecRow, RecValueMode } from '../api';
 import { findingsSummary, PlanReview } from '../components/PlanReview';
 import { LiveRecorder } from '../components/LiveRecorder';
@@ -288,10 +289,12 @@ export function Recorder() {
         try {
             const r = await api.loadCollectionFromRecording({ recording: cur.id, name: name.trim() || undefined });
             const saved = await api.apiSaveCollection(project, r.collection);
-            modal.success({ title: `Saved the browser–server protocol capture: ${saved.file}`, width: 660, okText: 'Open Performance', onOk: () => navigate(['perf']), content: <Space direction="vertical" size={6}>
-                <span>{r.report.imported} request(s) captured; {r.report.correlations.length} value(s) correlated (each virtual user gets its own tokens and ids); the pauses are kept as recorded think times.</span>
+            // A ready-to-run load scenario on that collection (recorded pauses as think times), shown in Performance → Load scenarios.
+            const made = await saveProtocolScenario(project, name.trim() || r.collection.name, saved.file, r.collection);
+            modal.success({ title: `Created the protocol load scenario "${made.name}"`, width: 660, okText: 'Open it in Performance', onOk: () => navigate(['perf', ...made.file.split('/')]), content: <Space direction="vertical" size={6}>
+                <span>{r.report.imported} request(s) captured (saved as {saved.file}); {r.report.correlations.length ? `${r.report.correlations.length} value(s) correlated, so each virtual user gets its own tokens and ids` : 'no changing values (tokens, ids) found to correlate'}{made.recordedThinks ? `; ${made.recordedThinks} recorded pause(s) used as think times (±20%, in the scenario's Logic)` : ''}.</span>
                 <span>This is a <b>browser–server protocol</b> load test: every virtual user replays the HTTP your browser exchanged with the server, with no real browser per user, so one load generator drives hundreds or thousands of users.</span>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end: client‑side rendering, scripts and page timings are not exercised. For those, run the recording as <b>Browser load</b> instead. In Performance: New scenario → API requests → this collection.</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end: client‑side rendering, scripts and page timings are not exercised. For those, run the recording as <b>Browser load</b> instead.</Typography.Text>
                 {r.report.warnings.map((w, i) => <Typography.Text key={i} type="warning" style={{ fontSize: 12 }}>• {w}</Typography.Text>)}
             </Space> });
         } catch (e) { message.error(errText(e)); } finally { setBusy(false); }

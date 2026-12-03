@@ -1,5 +1,5 @@
 /**
- * Network settings (company proxy and certificates), off by default:
+ * Network settings (company proxy and certificates); the proxy follows the system settings by default:
  *  - for the Studio's own connections to Azure DevOps (personal settings, this computer only);
  *  - for Git (the user's global Git configuration), changed one shown command at a time.
  */
@@ -133,7 +133,7 @@ export function StudioNetworkCard({ s, onChange }: { s: StudioSettings; onChange
     useUnsaved('settings-network', dirty, 'the network settings', { lostOnLeave: true, save: () => save(), discard: () => setN(s.network), keeps: settingsKeeps });
     return (
         <Card size="small" title={<span>Studio connections <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 12 }}>Azure DevOps, API requests, load tests</Typography.Text>{' '}
-            <Tooltip title="Off by default. Set this on a company network (VDI). Git and the framework's own test runs have their own settings (the Git view, and ADO_PROXY_* in the project's config)."><InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary, #999)' }} /></Tooltip></span>}>
+            <Tooltip title="System by default: the Windows proxy settings and their PAC file, as Postman and the browser use. Git and the framework's own test runs have their own settings (the Git view, and ADO_PROXY_* in the project's config)."><InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary, #999)' }} /></Tooltip></span>}>
             <Form layout="vertical">
                 <Form.Item label="Proxy">
                     <Radio.Group value={n.proxyMode} onChange={(e) => setN({ ...n, proxyMode: e.target.value })}>

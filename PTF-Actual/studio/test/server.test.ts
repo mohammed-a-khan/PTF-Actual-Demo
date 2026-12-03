@@ -383,14 +383,14 @@ test('run evidence over the API, report files served from the results folder, tr
     fs.rmSync(path.join(dir, 'node_modules'), { recursive: true, force: true });
 });
 
-test('network settings over the API: off by default, empty fields allowed, password write-only', async () => {
+test('network settings over the API: system proxy by default, empty fields allowed, password write-only', async () => {
     const { createServer } = await import('../src/server/server');
     const home = path.join(tmp, 'net-home');
     const s3 = createServer({ repoRoot: dir, store, userName: 'T', token: 'tok4', home });
     const auth = { authorization: 'Bearer tok4' };
     const get = async () => (await s3.app.inject({ method: 'GET', url: '/api/settings', headers: auth })).json();
     const first = await get();
-    assert.equal(first.network.proxyMode, 'off');
+    assert.equal(first.network.proxyMode, 'system');
     const r = await s3.app.inject({ method: 'PUT', url: '/api/settings/network', headers: auth, payload: { proxyMode: 'environment', proxyUrl: '', proxyUser: '', caFile: '' } });
     assert.equal(r.statusCode, 200, r.body);
     assert.equal(r.json().network.proxyMode, 'environment');

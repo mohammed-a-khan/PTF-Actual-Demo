@@ -28,8 +28,8 @@ function makeCerts(dir: string) {
 
 const listen = (s: net.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as net.AddressInfo).port)));
 
-test('settings: off by default, validated, bypass rules', () => {
-    assert.equal(DEFAULT_NETWORK.proxyMode, 'off');
+test('settings: system proxy by default, validated, bypass rules', () => {
+    assert.equal(DEFAULT_NETWORK.proxyMode, 'system');
     assert.equal(DEFAULT_NETWORK.useSystemCerts, false);
     assert.equal(DEFAULT_NETWORK.caFile, '');
     assert.throws(() => validateNetwork(net0({ proxyMode: 'manual', proxyUrl: 'proxy:8080' })), /http:\/\//);

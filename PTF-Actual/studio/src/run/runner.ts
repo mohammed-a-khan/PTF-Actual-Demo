@@ -21,6 +21,7 @@ import { UserError } from '../core/errors';
 import { frameworkPackages } from '../lang/steps';
 import { systemTool } from '../secrets/protector';
 import { fromReport } from './reportCache';
+import { resultsRootOf } from './evidence';
 
 export interface RunRequest {
     /** A rerun of another run's failed scenarios: that run (so "Run again" can offer what it ran). */
@@ -635,6 +636,35 @@ export class TestRunner extends EventEmitter {
     /** Per-run key for opening its HTML report in a browser tab (which cannot send the API token). */
     /** Stop every run (Studio shutting down): runs live in their own process group and would keep going. */
     stopAll(): void { for (const r of this.runs) if (r.state === 'running') this.stop(r.id); }
+
+    /**
+     * Delete a finished run from the history (and its kept output). With `results`, its results folder goes too
+     * (report, screenshots, traces, videos, HAR): only a folder inside the run's repository, never the repository
+     * itself, and not one another kept run still shows.
+     */
+    remove(id: string, o: { results?: boolean } = {}): { removed: boolean; resultsRemoved?: string } {
+        const run = this.get(id);
+        if (!run) return { removed: false };
+        if (run.state === 'running') throw new UserError('The run is still in progress: stop it first.');
+        let resultsRemoved: string | undefined;
+        if (o.results && run.summary?.reportDir) {
+            const base = this.base(run);
+            const dir = path.resolve(resultsRootOf(run.summary.reportDir));
+            const rel = path.relative(base, dir);
+            const shared = this.runs.some((r) => r.id !== id && r.summary?.reportDir && path.resolve(resultsRootOf(r.summary.reportDir)) === dir);
+            if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !shared && fs.existsSync(dir)) {
+                fs.rmSync(dir, { recursive: true, force: true });
+                resultsRemoved = path.relative(this.root, dir).split(path.sep).join('/');
+            }
+        }
+        this.runs = this.runs.filter((r) => r.id !== id);
+        this.logs.delete(id);
+        this.counters.delete(id);
+        this.reportKeys.delete(id);
+        fs.rmSync(this.logFile(id), { force: true });
+        this.save();
+        return { removed: true, ...(resultsRemoved ? { resultsRemoved } : {}) };
+    }
 
     reportKey(id: string): string | undefined {
         if (!this.get(id)?.summary?.hasHtml) return undefined;

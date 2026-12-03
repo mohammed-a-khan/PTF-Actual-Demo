@@ -14,7 +14,7 @@ function readNetwork(v: unknown): NetworkSettings {
     const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
     const str = (x: unknown, d: string) => (typeof x === 'string' ? x : d);
     return {
-        proxyMode: o.proxyMode === 'environment' || o.proxyMode === 'manual' || o.proxyMode === 'system' || o.proxyMode === 'pac' ? o.proxyMode : 'off',
+        proxyMode: o.proxyMode === 'environment' || o.proxyMode === 'manual' || o.proxyMode === 'system' || o.proxyMode === 'pac' || o.proxyMode === 'off' ? o.proxyMode : DEFAULT_NETWORK.proxyMode,
         proxyUrl: str(o.proxyUrl, ''),
         proxyUser: str(o.proxyUser, ''),
         bypass: Array.isArray(o.bypass) ? o.bypass.filter((x): x is string => typeof x === 'string') : [...DEFAULT_NETWORK.bypass],

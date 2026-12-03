@@ -7,6 +7,7 @@ import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
 import { RobotOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
+import { saveProtocolScenario } from '../protocolScenario';
 import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo, CatalogFeature } from '../api';
 import { useUnsaved } from '../unsaved';
 import { errText } from '../state';
@@ -1602,12 +1603,16 @@ export function Performance({ mode }: { mode: PerfMode }) {
         try {
             const r = await api.loadCollectionFromRun({ project, run: form.bddRun.id, name: form.name.trim() || undefined });
             const saved = await api.apiSaveCollection(project, r.collection);
+            // A ready-to-run load scenario on that collection (recorded pauses as think times), shown in Load scenarios.
+            const made = await saveProtocolScenario(project, form.name.trim() || r.collection.name, saved.file, r.collection);
             await refresh();
             setCreating(false);
-            modal.success({ title: `Saved the browser–server protocol capture: ${saved.file}`, width: 660, okText: 'Open Performance', onOk: () => navigate(['perf']), content: <Space direction="vertical" size={6}>
-                <span>{r.report.imported} request(s) captured from the run; {r.report.correlations.length} value(s) correlated (each virtual user gets its own tokens and ids); the pauses are kept as recorded think times.</span>
+            leave(() => { setOpen(null); navigate(['perf', ...made.file.split('/')]); });
+            modal.success({ title: `Created the protocol load scenario "${made.name}"`, width: 660, okText: 'OK', content: <Space direction="vertical" size={6}>
+                <span>It is open now and listed under Load scenarios: set the users, duration and service levels, then Run.</span>
+                <span>{r.report.imported} request(s) captured from the run (saved as {saved.file}); {r.report.correlations.length ? `${r.report.correlations.length} value(s) correlated, so each virtual user gets its own tokens and ids` : 'no changing values (tokens, ids) found to correlate'}{made.recordedThinks ? `; ${made.recordedThinks} recorded pause(s) used as think times (±20%, in the scenario's Logic)` : ''}.</span>
                 <span>This is a <b>browser–server protocol</b> load test: every virtual user replays the HTTP this scenario exchanged with the server, with no real browser per user, so one load generator drives hundreds or thousands of users.</span>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end. For real‑browser UI timings, create this scenario as <b>Browser users</b> instead. To run it: New scenario → API requests → this collection.</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>It measures server and API capacity, not the front end. For real‑browser UI timings, create this scenario as <b>Browser users</b> instead.</Typography.Text>
                 {r.report.warnings.map((w, i) => <Typography.Text key={i} type="warning" style={{ fontSize: 12 }}>• {w}</Typography.Text>)}
             </Space> });
         } catch (e) { message.error(errText(e)); } finally { setProtoBusy(false); }
@@ -1773,13 +1778,13 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             <Select showSearch optionFilterProp="label" style={{ width: '100%' }} loading={bddCat === null} value={form.feature} aria-label="Feature" placeholder={bddCat?.length === 0 ? `No features in ${project}` : 'Feature'}
                                 onChange={(v) => setForm({ ...form, feature: v, scenario: bddCat?.find((f) => f.path === v)?.scenarios[0]?.name, bddRun: undefined, signIn: null })}
                                 options={(bddCat ?? []).map((f) => ({ value: f.path, label: `${f.name} · ${f.path}` }))} />
-                            <Space.Compact style={{ width: '100%' }}>
-                                <Select showSearch optionFilterProp="label" style={{ flex: 1, minWidth: 0 }} value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
+                            <div className="ap-pick-row">
+                                <Select showSearch optionFilterProp="label" value={form.scenario} disabled={!form.feature} aria-label="Scenario" placeholder="Scenario"
                                     onChange={(v) => setForm({ ...form, scenario: v, bddRun: undefined, signIn: null })}
                                     options={(bddCat?.find((f) => f.path === form.feature)?.scenarios ?? []).map((x) => ({ value: x.name, label: x.outline ? `${x.name} (outline: the first example)` : x.name }))} />
                                 <Tooltip title="Runs the scenario once with your framework (headless, with a browser trace and HTTP capture): its browser actions become the users' steps, each Given / When / Then one transaction">
                                     <Button type="primary" ghost loading={tracing} disabled={!form.scenario || tracing} onClick={() => void traceScenario()}>{tracing ? 'Running…' : form.bddRun?.state === 'passed' ? 'Run it again' : 'Run it once'}</Button></Tooltip>
-                            </Space.Compact>
+                            </div>
                             {form.bddRun?.state === 'passed' && <div className="ap-note" style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                                 <div style={{ flex: 1, minWidth: 180 }}>
                                     <Typography.Text style={{ fontSize: 12 }}>This run also captured the HTTP between the browser and the server. You can save it as a <b>browser–server protocol</b> load test — lightweight users (no real browser each), server‑side only, not a UI test.</Typography.Text>
@@ -1806,12 +1811,12 @@ export function Performance({ mode }: { mode: PerfMode }) {
                                     <Button size="small" danger icon={<StopOutlined />} onClick={() => { const b = form.bddRun!.busy!.id; void stopTrace(b).then(() => setForm((f) => ({ ...f, bddRun: undefined }))); }}>Stop it</Button>
                                 </Space> : undefined} />}
                         </>}
-                        {form.bsrc === 'recording' && <Space.Compact style={{ width: '100%' }}>
-                            <Select showSearch optionFilterProp="label" style={{ flex: 1, minWidth: 0 }} loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
+                        {form.bsrc === 'recording' && <div className="ap-pick-row">
+                            <Select showSearch optionFilterProp="label" loading={recs === null} value={form.rec} onChange={(v) => setForm({ ...form, rec: v, signIn: null })} aria-label="Recording"
                                 placeholder={recs?.length === 0 ? 'No recordings yet: record one in Tests → Recorder' : 'A recording made in the Recorder'}
                                 options={(recs ?? []).map((r) => ({ value: r.id, label: `${r.name || r.url} · ${ago(r.endedAt ?? r.startedAt)}` }))} />
                             <Tooltip title="Record a journey in a browser (Tests → Recorder); then come back here"><Button onClick={() => { setCreating(false); navigate(['recorder']); }}>Record…</Button></Tooltip>
-                        </Space.Compact>}
+                        </div>}
                         {form.bsrc === 'recording' && made?.r && <Select size="small" style={{ width: '100%' }} aria-label="Sign-in steps" value={form.signIn ?? -1} onChange={(v: number) => setForm({ ...form, signIn: v < 0 ? null : v })}
                             options={[{ value: -1, label: 'No sign-in: every step on every iteration' }, ...made.r.steps.filter((x) => x.index > 0 && !x.skipped).map((x) => ({ value: x.index, label: `Steps 1–${x.index + 1} sign in, once per user (up to: ${x.text})` }))]} />}
                         {form.bsrc === 'bdd' && made?.r && <>

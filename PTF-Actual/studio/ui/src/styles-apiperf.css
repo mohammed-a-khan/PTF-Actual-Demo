@@ -32,3 +32,8 @@
 
 /* Number fields with their message under them: the fields of a row stay lined up at the top. */
 .field-row.ap-field-top { align-items: flex-start; }
+
+/* A picker and its button on one row (BDD scenario + Run it once, recording + Record…): the picker's column can always
+   shrink (minmax(0, 1fr)), so a long scenario name is cut with an ellipsis and never pushes the button out of the dialog. */
+.ap-pick-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; }
+.ap-pick-row > .ant-select { width: 100%; min-width: 0; }
