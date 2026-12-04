@@ -388,8 +388,8 @@ export interface ApiFeaturePreview { file: string; exists: boolean; text: string
 // ---- Performance (same shapes as src/load/*)
 export interface HarReportDef { entries: number; imported: number; skipped: { static: number; preflight: number; otherHosts: number; other: number }; hosts: Array<{ host: string; requests: number }>; correlations: Array<{ variable: string; from: number; fromName: string; kind: 'json' | 'header' | 'regex'; path: string; preview: string; usedBy: string[]; rule?: string }>; medianPause?: number; warnings: string[]; secrets: Record<string, string> }
 export interface LoadPolicyDef { type: 'constant' | 'ramp' | 'steps' | 'peaks' | 'wave' | 'arrival' | 'custom'; points?: Array<{ t: number; users: number }>; duration: number; users: number; /** arrival: iterations per second, from startRate. */ rate?: number; startRate?: number; rampUp?: number; rampDown?: number; startUsers?: number; stepUsers?: number; stepEvery?: number; peakUsers?: number; peakEvery?: number; peakLength?: number; amplitude?: number; period?: number }
-export interface LoadSlaLevels { avg?: number; p90?: number; p95?: number; p99?: number; errorRate?: number; /** Requests per second, at least. */ throughput?: number }
-export interface LoadSla extends LoadSlaLevels { target: string; /** Arrival rate: percent of the due iterations dropped, at most. */ dropped?: number; warn?: LoadSlaLevels; per?: 'run' | 'interval' }
+export interface LoadSlaLevels { avg?: number; p75?: number; p90?: number; p95?: number; p99?: number; errorRate?: number; /** Requests per second, at least. */ throughput?: number }
+export interface LoadSla extends LoadSlaLevels { target: string; /** Arrival rate: percent of the due iterations dropped, at most. */ dropped?: number; warn?: LoadSlaLevels; per?: 'run' | 'interval'; /** Where the levels come from (an industry baseline). */ basis?: string }
 export interface LoadRangeTx { id: string; name: string; count: number; errors: number; errorRate: number; avg: number; p50: number; p90: number; p95: number; p99: number; max: number; throughput: number }
 export interface LoadRegressionDef { pass: boolean; details: string[]; rows: Array<{ id: string; name: string; base: LoadRangeTx; now: LoadRangeTx; problems: string[] }> }
 export interface LoadAnalysisDef {
@@ -446,6 +446,18 @@ export interface DbCompareResponse {
     vitals: { passed: boolean; differences: Array<{ check: string; column?: string; source: unknown; target: unknown }>; source: { count: number }; target: { count: number } };
     summary: string; source: DbCompareSide; target: DbCompareSide; stepAvailable: boolean;
 }
+/** Check user path: one user runs the path once (see src/load/check.ts). */
+export interface LoadCheckStepDef {
+    kind: 'request' | 'transaction' | 'step'; id: string; name: string; ms: number; ok: boolean; error?: string;
+    request?: { method: string; url: string; headers: Record<string, string>; body?: string };
+    response?: { status: number; statusText: string; timeMs: number; headers: Record<string, string>; body: string; size: number };
+    checks?: Array<{ pass: boolean; message: string; actual?: string }>;
+    extracted?: Array<{ variable: string; found: boolean; value?: string }>;
+    used?: Array<{ name: string; value: string; from: 'saved' | 'data' | 'configuration' | 'missing' }>;
+    missing?: string[];
+    vitals?: Array<{ metric: 'lcp' | 'fcp' | 'ttfb' | 'inp' | 'cls'; value: number }>;
+}
+export interface LoadCheckDef { ok: boolean; path: string; durationMs: number; steps: LoadCheckStepDef[]; row: Record<string, string> | null; rows: number; notes: string[]; environment: string }
 /** Correlation by replay (see src/load/correlate.ts). */
 export interface CorrelationStep { id: string; name: string; status: number; ok: boolean; error?: string; timeMs: number }
 export interface CorrelationCandidateDef { from: string; fromName: string; source: 'json' | 'header' | 'cookie'; path: string; variable: string; samples: [string, string]; to: Array<{ request: string; requestName: string; where: 'query' | 'header' | 'json' | 'form' | 'path'; field: string; current: string }> }
@@ -478,7 +490,7 @@ export interface LoadWanDef { latencyMs?: number; bandwidthKbps?: number; lossPe
 export interface LoadPopulationDef { name: string; collection?: string; browserPath?: string; requests: string[]; share: number; policy?: LoadPolicyDef; startDelay?: number; stopAfter?: number; wan?: LoadWanDef; logic?: import('./components/LogicEditor').Logic }
 /** On-demand load generators (Docker or Kubernetes), made for a run and removed after it. */
 export interface LoadProvisionDef { provider: 'docker' | 'kubernetes'; count: number; image: string; zone?: string; host?: string; tlsCa?: string; tlsCert?: string; tlsKey?: string; publicHost?: string; apiServer?: string; token?: string; namespace?: string; caFile?: string; serviceType?: 'NodePort' | 'LoadBalancer'; cpu?: string; memory?: string }
-export interface LoadScenarioDef { format: 'cs-studio-load/1'; name: string; description?: string; collection: string; browserPath?: string; showBrowsers?: boolean; requests: string[]; mainName?: string; populations?: LoadPopulationDef[]; generators?: LoadGeneratorDef[]; slaProfile?: string; slaInterval?: number; regression?: { p95Percent?: number; avgPercent?: number; errorRatePoints?: number; throughputPercent?: number; steadyOnly?: boolean }; monitors?: LoadMonitorDef[]; monitorEvery?: number; alerting?: { webhook?: string; stopOnCritical?: boolean }; apm?: LoadApmDef; data?: { file?: string; source?: DataSourceDef; mode: 'sequential' | 'random' | 'perUser' | 'unique' }; thinkTime: { min: number; max: number }; pacing: number; policy: LoadPolicyDef; slas: LoadSla[]; stopOnErrorRate?: number; timeout: number; logic?: import('./components/LogicEditor').Logic; iterationsPerUser?: number; /** Worker threads on this computer (users split between them), or 'auto'. */ workers?: number | 'auto'; /** Load generators made for each run and removed after it. */ provision?: LoadProvisionDef; wan?: LoadWanDef }
+export interface LoadScenarioDef { format: 'cs-studio-load/1'; name: string; description?: string; collection: string; browserPath?: string; showBrowsers?: boolean; requests: string[]; mainName?: string; populations?: LoadPopulationDef[]; generators?: LoadGeneratorDef[]; slaProfile?: string; slaInterval?: number; regression?: { p95Percent?: number; avgPercent?: number; errorRatePoints?: number; throughputPercent?: number; steadyOnly?: boolean }; monitors?: LoadMonitorDef[]; monitorEvery?: number; alerting?: { webhook?: string; stopOnCritical?: boolean }; apm?: LoadApmDef; data?: { file?: string; source?: DataSourceDef; mode: 'sequential' | 'random' | 'perUser' | 'unique' }; thinkTime: { min: number; max: number }; pacing: number; policy: LoadPolicyDef; slas: LoadSla[]; stopOnErrorRate?: number; timeout: number; logic?: import('./components/LogicEditor').Logic; iterationsPerUser?: number; /** Worker threads on this computer (users split between them), or 'auto'. */ workers?: number | 'auto'; /** Load generators made for each run and removed after it. */ provision?: LoadProvisionDef; wan?: LoadWanDef; /** Started from an industry-standard baseline (src/load/baselines.ts). */ baseline?: { kind: 'api' | 'browser' | 'db'; version: string } }
 export interface DataSourceDef { kind: 'file' | 'query' | 'procedure' | 'api' | 'generate'; file?: string; sheet?: string; path?: string; xpath?: string; delimiter?: string; connection?: string; sql?: string; procedure?: string; params?: string[]; collection?: string; request?: string; generate?: string; filter?: string; limit?: number; randomize?: boolean }
 export interface DataPreview { columns: string[]; rows: Array<Record<string, string>>; total: number; readOnly?: string }
 export type RecCheckKind = 'visible' | 'text' | 'contains' | 'value' | 'checked' | 'url' | 'title' | 'hidden' | 'enabled' | 'disabled' | 'attribute' | 'count' | 'cell' | 'compare' | 'column' | 'wait';
@@ -505,8 +517,33 @@ export interface RecPreview { rows: RecRow[]; files: RecFile[]; pages: Array<{ n
 export interface RecDataChoice { format?: 'json' | 'csv' | 'excel'; file?: string; sheet?: string; path?: string; filter?: string }
 export interface RecDataFileInfo { columns: string[]; rows: number; sheets: string[]; format: 'json' | 'csv' | 'excel' | 'xml'; readOnly: boolean }
 export interface RecGenerateRequest { project: string; env?: string; name: string; script: string; breaks: Record<number, string>; labels: Record<string, string>; /** The locator chosen for an element (element key → one of its locators). */ locators?: Record<string, { key: RecLocator['key']; value: string }>; values: Record<number, { mode?: RecValueMode; column?: string; when?: string; format?: string }>; secretMode: 'encrypted' | 'studio'; testIdAttribute?: string; data?: RecDataChoice; /** The steps up to this check (action index) sign in. */ signIn?: { marker: number }; /** Steps done only when their element is shown (action indexes). */ optional?: number[]; /** Reusable steps: the steps of actions from..to as one step (its text: {string} per value). */ blocks?: Array<{ from: number; to: number; name: string; text?: string }>; baseHashes?: Record<string, string | null>; force?: boolean; /** The in-Studio recording whose uploaded files are copied to the data folder on save. */ recording?: string }
-export interface AgentSettingsDef { provider: 'copilot' | 'custom'; model: string; reasoningEffort?: 'low' | 'medium' | 'high'; custom?: { type: 'openai' | 'azure' | 'anthropic'; baseUrl: string; wireApi?: 'completions' | 'responses'; azureApiVersion?: string }; approvals: { files: 'ask' | 'auto' | 'deny'; shell: 'ask' | 'auto' | 'deny'; mcp: 'ask' | 'auto' | 'deny'; studio: 'ask' | 'auto' | 'deny'; urls: 'ask' | 'auto' | 'deny' } }
-export interface AgentPolicyDef { file: string; enabled?: boolean; providers?: string[]; models?: string[]; customEndpoints?: string[]; approvals?: Partial<Record<keyof AgentSettingsDef['approvals'], 'ask' | 'deny'>>; blockedTools?: string[]; blockedAreas?: string[]; allowedHosts?: string[]; note?: string }
+export interface AgentSettingsDef { provider: 'copilot' | 'custom'; model: string; reasoningEffort?: 'low' | 'medium' | 'high'; custom?: { type: 'openai' | 'azure' | 'anthropic'; baseUrl: string; wireApi?: 'completions' | 'responses'; azureApiVersion?: string }; approvals: { files: 'ask' | 'auto' | 'deny'; shell: 'ask' | 'auto' | 'deny'; mcp: 'ask' | 'auto' | 'deny'; studio: 'ask' | 'auto' | 'deny'; urls: 'ask' | 'auto' | 'deny' }; dataProtection?: DataProtectionDef; recorder?: RecorderDef }
+export type DlpClassDef = 'secret' | 'financial' | 'personal' | 'network' | 'custom';
+/** Data protection (DLP) for what agents send to the model: an extra feature, off by default. */
+export interface DataProtectionDef { enabled: boolean; mode: 'redact' | 'block' | 'warn'; classes: Record<DlpClassDef, boolean>; customTerms: string[]; internalDomains: string[]; protectedPaths: string[]; purgeRuntimeCopy: boolean; egress: { control: boolean; allowHosts: string[] }; canaries: boolean; piiService: string; pinToolServers: boolean }
+/** Full activity recording of agent conversations: an extra feature, off by default. */
+export interface RecorderDef { enabled: boolean; streaming: boolean; retentionDays: number; otel: { enabled: boolean; endpoint: string; captureContent: boolean }; forward: { enabled: boolean; url: string; header: string; secret: string } }
+export interface DlpDictionaryDef { name: string; count: number; maxWords: number; created: string }
+export interface ForwardStatusDef { pending: number; last: { at: string; sent: number; left: number; status?: number; error?: string; dropped?: number } | null }
+export interface DlpLogEventDef { at: string; session: string; path: 'prompt' | 'tool-output' | 'tool-input' | 'recording' | 'runtime'; tool?: string; action: 'redacted' | 'blocked' | 'warned' | 'denied' | 'asked' | 'allowed' | 'purged'; findings: Array<{ cls: DlpClassDef; kind: string; count: number }>; fingerprints: string[]; detail?: string }
+/** The Protection & activity screen: what is on, what it did over a period, alerts, every decision, recordings. */
+export interface ProtectionOverviewDef {
+    period: { days: number; from: string };
+    features: {
+        dataProtection: DataProtectionDef & { required: boolean; dictionaries: number; canaryValues: number; piiServiceState: { ok: boolean; at: string; error?: string } | null };
+        recorder: { enabled: boolean; required: boolean; retentionDays: number; streaming: boolean; otel: { enabled: boolean; endpoint: string; captureContent: boolean }; forward: { enabled: boolean; url: string } };
+    };
+    checked: { messages: number; toolResults: number; commands: number };
+    highlights: { messagesRedacted: number; messagesBlocked: number; messagesWarned: number; toolResultsMasked: number; toolResultsWithheld: number; valuesProtected: number; filesRefused: number; outboundAsked: number; outboundApproved: number; outboundRefused: number; canaryAlerts: number; serversLeftOut: number; runtimeCopiesRemoved: number };
+    byAction: Record<string, number>; byClass: Record<string, number>; byKind: Record<string, number>;
+    alerts: Array<{ level: 'error' | 'warning'; text: string; at?: string; session?: string }>;
+    events: Array<DlpLogEventDef & { title: string | null }>;
+    recordings: Array<AgentRecordingDef & { intact?: boolean }>;
+    forwarding: ForwardStatusDef;
+    toolServers: Array<{ name: string; pinnedAt: string | null; changed: boolean }>;
+}
+export interface AgentRecordingDef { session: string; title: string | null; bytes: number; lines: number; updated: string }
+export interface AgentPolicyDef { file: string; dataProtection?: { required?: boolean; mode?: 'redact' | 'block' | 'warn' }; recorder?: { required?: boolean }; enabled?: boolean; providers?: string[]; models?: string[]; customEndpoints?: string[]; approvals?: Partial<Record<keyof AgentSettingsDef['approvals'], 'ask' | 'deny'>>; blockedTools?: string[]; blockedAreas?: string[]; allowedHosts?: string[]; note?: string }
 export interface AgentRuntimeDef { installed: boolean; problem?: string; version: string | null; source: 'repository' | 'studio' | 'package' | null; studioVersion: string | null; folder: string; tested: string; pinned: string | null; install: { running: boolean; target?: string; startedAt?: number; finishedAt?: number; ok?: boolean; error?: string; log: string[] } }
 export type SignInStep =
     | { kind: 'open-url'; url: string } | { kind: 'device-code'; userCode: string; verificationUri: string; expiresAt: number }
@@ -1002,6 +1039,7 @@ export const api = {
     loadPhases: (id: string, copilot = false) => request<{ phases: Array<{ from: number; to: number; label: string; users: number; p95: number; errorRate: number; throughput: number; why: string }>; story: string; by: 'copilot' | 'rules'; model?: string; note?: string }>('POST', `/api/load/runs/${encodeURIComponent(id)}/analysis`, { copilot }),
     loadScenario: (file: string) => request<{ file: string; scenario: LoadScenarioDef }>('GET', '/api/load/scenario' + q({ file })),
     loadSaveScenario: (project: string, scenario: LoadScenarioDef, file?: string) => request<{ file: string }>('PUT', '/api/load/scenario', { project, scenario, file }),
+    loadCheck: (b: { project: string; env?: string; file?: string; scenario: LoadScenarioDef; population?: string }) => request<LoadCheckDef>('POST', '/api/load/check', b),
     loadDeleteScenario: (file: string) => request<{ ok: true }>('DELETE', '/api/load/scenario' + q({ file, confirm: 'true' })),
     loadSlaProfiles: (project: string) => request<{ profiles: LoadSlaProfileInfo[] }>('GET', '/api/load/sla-profiles' + q({ project })),
     loadSaveSlaProfile: (project: string, profile: { name: string; description?: string; slas: LoadSla[]; interval?: number }, overwrite = false) => request<{ file: string }>('PUT', '/api/load/sla-profile', { project, profile, overwrite }),

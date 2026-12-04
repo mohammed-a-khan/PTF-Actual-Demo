@@ -12,6 +12,7 @@ import { GeneratorDef, validGenerator } from './generators';
 import { DataSource, validSource } from '../data/source';
 import { labelOf, sameNameLabels } from './labels';
 import type { PathLogic } from './logic';
+import { baselineSettings } from './baselines';
 
 export interface DataFile {
     /** CSV in the project (first line: column names, used as {{column}}). */
@@ -27,15 +28,17 @@ export interface DataFile {
 
 /** Levels of a service level (ms, percent, requests per second). */
 export interface SlaLevels {
-    avg?: number; p90?: number; p95?: number; p99?: number;
+    avg?: number; p75?: number; p90?: number; p95?: number; p99?: number;
     /** Percent. */
     errorRate?: number;
     /** At least this many requests per second. */
     throughput?: number;
 }
 export interface Sla extends SlaLevels {
-    /** Applies to: '*' (every request together) or a request id. */
+    /** Applies to: '*' (every request together), a request id, or a group of them ending with :* (cwv:lcp:* — LCP on every page). */
     target: string;
+    /** Where the level comes from (e.g. "Industry baseline: Google Web Vitals"), shown with it. */
+    basis?: string;
     /** Arrival-rate runs, every request together ('*'): at most this percent of the iterations that came due may be dropped (every user busy). */
     dropped?: number;
     /** Over these: a warning, the run still passes. */
@@ -43,7 +46,7 @@ export interface Sla extends SlaLevels {
     /** Checked over the whole run (default), or over every interval of the run (each one must meet it). */
     per?: 'run' | 'interval';
 }
-export const SLA_KEYS = ['avg', 'p90', 'p95', 'p99', 'errorRate', 'throughput'] as const;
+export const SLA_KEYS = ['avg', 'p75', 'p90', 'p95', 'p99', 'errorRate', 'throughput'] as const;
 
 /** Reusable service levels (load/sla/<name>.sla.json), used by scenarios with slaProfile. */
 export interface SlaProfile { format: 'cs-studio-sla/1'; name: string; description?: string; slas: Sla[]; interval?: number }
@@ -154,15 +157,13 @@ export interface LoadScenario {
     provision?: import('./provision').ProvisionDef;
     /** Network of the scenario's own users (WAN emulation). */
     wan?: WanProfile;
+    /** Started from the industry-standard baseline of this kind of users (baselines.ts): shown, and put back with one click. */
+    baseline?: { kind: 'api' | 'browser' | 'db'; version: string };
 }
 
+/** A new scenario: the industry-standard baseline of API users applied (baselines.ts). */
 export function newScenario(name: string, collection: string): LoadScenario {
-    return {
-        format: 'cs-studio-load/1', name, collection, requests: [],
-        thinkTime: { min: 1000, max: 3000 }, pacing: 0,
-        policy: { type: 'ramp', users: 10, duration: 300, rampUp: 60, rampDown: 30 },
-        slas: [{ target: '*', p95: 1000, errorRate: 1 }], timeout: 30_000,
-    };
+    return { format: 'cs-studio-load/1', name, collection, requests: [], ...baselineSettings('api') };
 }
 
 export function validScenario(x: unknown): LoadScenario {
@@ -181,7 +182,8 @@ export function validScenario(x: unknown): LoadScenario {
     const p = validPolicy(s.policy ?? ({} as LoadPolicy));
     if (p) fail(p);
     if (!Array.isArray(s.slas)) fail('slas');
-    for (const x of s.slas) { const e = validSla(x); if (e) fail(e); }
+    for (const x of s.slas) { const e = validSla(x); if (e) fail(e); if (x.basis !== undefined && (typeof x.basis !== 'string' || x.basis.length > 300)) fail('where a service level comes from (basis)'); }
+    if (s.baseline !== undefined && (typeof s.baseline !== 'object' || !s.baseline || !['api', 'browser', 'db'].includes(s.baseline.kind))) fail('the baseline');
     if (s.slaProfile !== undefined && (typeof s.slaProfile !== 'string' || !/^[\w./ -]+\.sla\.json$/.test(s.slaProfile) || s.slaProfile.includes('..'))) fail('the service-level profile (a .sla.json file of the project)');
     if (s.slaInterval !== undefined && !(Number.isInteger(s.slaInterval) && s.slaInterval >= 1 && s.slaInterval <= 3600)) fail('service-level interval (1–3600 s)');
     if (s.iterationsPerUser !== undefined && !(Number.isInteger(s.iterationsPerUser) && s.iterationsPerUser >= 1 && s.iterationsPerUser <= 1_000_000)) fail('iterations per user (1–1000000)');
@@ -272,8 +274,8 @@ export function splitUsers(total: number, shares: number[]): number[] {
 
 export interface SlaResult { sla: Sla; name: string; pass: boolean; details: string[]; /** pass, warning (over a warning level), fail. */ level?: 'pass' | 'warning' | 'fail'; /** Per interval: the intervals over the levels. */ intervals?: Array<{ t0: number; t1: number; level: 'warning' | 'fail'; details: string[] }> }
 
-type Measured = { count?: number; errorRate: number; avg: number; p95: number; p90?: number; p99?: number; throughput?: number };
-const LABEL: Record<(typeof SLA_KEYS)[number], string> = { avg: 'average', p90: 'p90', p95: 'p95', p99: 'p99', errorRate: 'errors', throughput: 'throughput' };
+type Measured = { count?: number; errorRate: number; avg: number; p95: number; p75?: number; p90?: number; p99?: number; throughput?: number };
+const LABEL: Record<(typeof SLA_KEYS)[number], string> = { avg: 'average', p75: 'p75', p90: 'p90', p95: 'p95', p99: 'p99', errorRate: 'errors', throughput: 'throughput' };
 const unit = (k: (typeof SLA_KEYS)[number]) => (k === 'errorRate' ? '%' : k === 'throughput' ? '/s' : ' ms');
 const shownV = (k: (typeof SLA_KEYS)[number], v: number) => (k === 'errorRate' ? v.toFixed(2) : k === 'throughput' ? v.toFixed(1) : String(v));
 
@@ -288,11 +290,29 @@ function judge(s: Sla, m: Measured): { level: 'pass' | 'warning' | 'fail'; detai
         if (v === undefined) { level = 'fail'; details.push(`${LABEL[k]}: not measured`); continue; }
         const over = (limit: number) => (k === 'throughput' ? v < limit : v > limit);
         const ge = k === 'throughput' ? '≥' : '≤', lt = k === 'throughput' ? '<' : '>';
-        if (fail !== undefined && over(fail)) { level = 'fail'; details.push(`${LABEL[k]} ${shownV(k, v)}${unit(k)} ${lt} ${fail}${unit(k)}`); }
-        else if (warn !== undefined && over(warn)) { if (level === 'pass') level = 'warning'; details.push(`${LABEL[k]} ${shownV(k, v)}${unit(k)} ${lt} ${warn}${unit(k)} (warning)`); }
-        else details.push(`${LABEL[k]} ${shownV(k, v)}${unit(k)} ${ge} ${fail ?? warn}${unit(k)}`);
+        // CLS is a score with no unit (measured ×1000): shown as Google writes it (0.08 ≤ 0.25).
+        const cls = s.target.startsWith('cwv:cls:') && k !== 'errorRate' && k !== 'throughput';
+        const val = (x: number) => (cls ? String(Math.round(x) / 1000) : `${shownV(k, x)}${unit(k)}`);
+        const lim = (x: number) => (cls ? String(x / 1000) : `${x}${unit(k)}`);
+        if (fail !== undefined && over(fail)) { level = 'fail'; details.push(`${LABEL[k]} ${val(v)} ${lt} ${lim(fail)}`); }
+        else if (warn !== undefined && over(warn)) { if (level === 'pass') level = 'warning'; details.push(`${LABEL[k]} ${val(v)} ${lt} ${lim(warn)} (warning)`); }
+        else details.push(`${LABEL[k]} ${val(v)} ${ge} ${lim(fail ?? warn!)}`);
     }
     return { level, details };
+}
+
+/**
+ * A group of transactions as one (cwv:lcp:* — LCP of every page): counts and averages weighted by count; a percentile
+ * is the worst of the group's (a page over the level fails it), the throughput summed. Undefined when none ran.
+ */
+function groupMeasure(list: Measured[], target: string): (Measured & { name: string }) | undefined {
+    const ran = list.filter((m) => (m.count ?? 0) > 0);
+    if (!ran.length) return undefined;
+    const n = ran.reduce((a, m) => a + (m.count ?? 0), 0);
+    const w = (k: 'avg' | 'errorRate') => ran.reduce((a, m) => a + m[k] * (m.count ?? 0), 0) / (n || 1);
+    const worst = (k: 'p75' | 'p90' | 'p95' | 'p99') => { const v = ran.map((m) => m[k]).filter((x): x is number => typeof x === 'number'); return v.length ? Math.max(...v) : undefined; };
+    const VITAL: Record<string, string> = { 'cwv:lcp:*': 'LCP on every page', 'cwv:inp:*': 'INP on every page', 'cwv:cls:*': 'CLS on every page', 'cwv:fcp:*': 'FCP on every page', 'cwv:ttfb:*': 'TTFB on every page' };
+    return { name: VITAL[target] ?? `All of ${target.slice(0, -2)}`, count: n, errorRate: w('errorRate'), avg: Math.round(w('avg') * 10) / 10, p75: worst('p75'), p90: worst('p90'), p95: worst('p95') ?? 0, p99: worst('p99'), throughput: ran.reduce((a, m) => a + (m.throughput ?? 0), 0) };
 }
 
 /** Check the service levels against the results (whole run; per interval when asked, with the intervals). */
@@ -300,14 +320,17 @@ export function checkSlas(slas: Sla[], tx: Array<{ id: string; name: string } & 
     // A target named like another request: numbered as everywhere else ("New request (2)").
     const labels = sameNameLabels(tx);
     return slas.map((s) => {
-        const found = s.target === '*' ? undefined : tx.find((x) => x.id === s.target);
-        const t = s.target === '*' ? { name: 'All requests', ...total } : found && { ...found, name: labelOf(labels, found) };
+        const found = s.target === '*' || s.target.endsWith(':*') ? undefined : tx.find((x) => x.id === s.target);
+        const group = s.target.endsWith(':*') && s.target !== '*' ? groupMeasure(tx.filter((x) => x.id.startsWith(s.target.slice(0, -1))), s.target) : undefined;
+        const t = s.target === '*' ? { name: 'All requests', ...total } : group ?? (found && { ...found, name: labelOf(labels, found) });
+        // A Web Vital no page measured (INP needs a click or a key press; CLS a layout) is not a failure: said, not judged.
+        if (!t && s.target.startsWith('cwv:')) return { sla: s, name: s.target, pass: true, level: 'pass' as const, details: ['Not measured in this run (no page gave this value).'] };
         if (!t) return { sla: s, name: s.target, pass: false, level: 'fail' as const, details: ['No requests of this kind ran.'] };
         let level: 'pass' | 'warning' | 'fail';
         let details: string[];
         let intervals: SlaResult['intervals'];
         if (s.per === 'interval') {
-            const list = (run.intervals ?? []).map((i) => ({ i, m: s.target === '*' ? i.total : i.tx[s.target] })).filter((x) => x.m && (x.m.count ?? 1) > 0);
+            const list = (run.intervals ?? []).map((i) => ({ i, m: s.target === '*' ? i.total : s.target.endsWith(':*') ? groupMeasure(Object.entries(i.tx).filter(([id]) => id.startsWith(s.target.slice(0, -1))).map(([, v]) => v), s.target) : i.tx[s.target] })).filter((x) => x.m && (x.m.count ?? 1) > 0);
             intervals = [];
             for (const { i, m } of list) { const j = judge(s, m!); if (j.level !== 'pass') intervals.push({ t0: i.t0, t1: i.t1, level: j.level, details: j.details.filter((d) => /[<>]/.test(d)) }); }
             const fails = intervals.filter((x) => x.level === 'fail').length, warns = intervals.length - fails;
@@ -333,7 +356,7 @@ export function intervalBreaches(slas: Sla[], i: { t0: number; t1: number; total
     const out: Array<{ sla: Sla; level: 'warning' | 'fail'; message: string }> = [];
     for (const s of slas) {
         if (s.per !== 'interval') continue;
-        const m = s.target === '*' ? i.total : i.tx[s.target];
+        const m = s.target === '*' ? i.total : s.target.endsWith(':*') ? groupMeasure(Object.entries(i.tx).filter(([id]) => id.startsWith(s.target.slice(0, -1))).map(([, v]) => v), s.target) : i.tx[s.target];
         if (!m || !(m.count ?? 1)) continue;
         const j = judge(s, m);
         if (j.level !== 'pass') out.push({ sla: s, level: j.level, message: `${s.target === '*' ? 'All requests' : names(s.target)} at ${i.t0}–${i.t1} s: ${j.details.filter((d) => /[<>]/.test(d)).join(', ')}` });

@@ -93,14 +93,16 @@ export function applySlaProfile(repoRoot: string, sc: LoadScenario): LoadScenari
 }
 
 export async function prepareLoad(repoRoot: string, file: string, env: string | undefined, secretEnvFor: (env: string) => Record<string, string>,
-    rowsFor?: (project: string, environment: string, source: DataSource, secretEnv: Record<string, string>) => Promise<Array<Record<string, string>>>):
+    rowsFor?: (project: string, environment: string, source: DataSource, secretEnv: Record<string, string>) => Promise<Array<Record<string, string>>>,
+    /** The scenario as the editor has it (not saved yet), instead of the file's: "Check user path" before saving. */
+    override?: unknown):
     Promise<{ project: string; environment: string; scenario: LoadScenario; input: Omit<EngineInput, 'connection'> }> {
     if (!scenarioFileOk(file)) throw new Error('Not a load scenario file (test/<project>/load/<name>.load.json).');
     const project = file.split('/')[1];
     const environment = env || ((discover(repoRoot).environments[project] ?? [])[0] ?? 'dev');
     let sc: LoadScenario;
-    try { sc = validScenario(JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8'))); }
-    catch (e) { throw new Error(fs.existsSync(path.join(repoRoot, file)) ? (e as Error).message : `${file} does not exist.`); }
+    try { sc = validScenario(override !== undefined ? JSON.parse(JSON.stringify(override)) : JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8'))); }
+    catch (e) { throw new Error(override !== undefined || fs.existsSync(path.join(repoRoot, file)) ? (e as Error).message : `${file} does not exist.`); }
     sc = applySlaProfile(repoRoot, sc);
     const secretEnv = secretEnvFor(environment);
     const main = loadPath(repoRoot, project, environment, { collection: sc.collection, browserPath: sc.browserPath, requests: sc.requests, showBrowsers: sc.showBrowsers, label: sc.mainName?.trim() || 'The scenario', logic: sc.logic }, secretEnv);

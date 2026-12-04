@@ -49,7 +49,7 @@ export interface HistogramDump { b: Array<[number, number]>; count: number; sum:
 export interface TransactionStats {
     id: string; name: string;
     count: number; errors: number; errorRate: number;
-    avg: number; min: number; max: number; p50: number; p90: number; p95: number; p99: number;
+    avg: number; min: number; max: number; p50: number; p75?: number; p90: number; p95: number; p99: number;
     /** Requests per second over the run. */
     throughput: number;
     /** Average time per phase of the HTTP exchanges (DNS, connect, TLS, send, wait for the first byte, download), and how many exchanges it is over. */
@@ -76,12 +76,12 @@ export interface TxSecond { t: number; n: number; e: number; avg: number; p95: n
 export interface Second { t: number; users: number; requests: number; errors: number; avg: number; p95: number }
 
 /** Response times over a stretch of the run (an interval of the service levels). */
-export interface IntervalStats { count: number; errors: number; errorRate: number; avg: number; p90: number; p95: number; p99: number; throughput: number }
+export interface IntervalStats { count: number; errors: number; errorRate: number; avg: number; p75?: number; p90: number; p95: number; p99: number; throughput: number }
 /** One interval: from t0 to t1 (seconds), all requests and each transaction. */
 export interface Interval { t0: number; t1: number; total: IntervalStats; tx: Record<string, IntervalStats>; /** The interval's response-time histograms (exact statistics over any range of intervals, and across load generators). */ h?: { total: HistogramDump; tx: Record<string, HistogramDump> } }
 
 export function statsOf(h: Histogram, errors: number, seconds: number): IntervalStats {
-    return { count: h.count, errors, errorRate: h.count ? (100 * errors) / h.count : 0, avg: r1(h.avg), p90: r1(h.percentile(90)), p95: r1(h.percentile(95)), p99: r1(h.percentile(99)), throughput: seconds > 0 ? h.count / seconds : 0 };
+    return { count: h.count, errors, errorRate: h.count ? (100 * errors) / h.count : 0, avg: r1(h.avg), p75: r1(h.percentile(75)), p90: r1(h.percentile(90)), p95: r1(h.percentile(95)), p99: r1(h.percentile(99)), throughput: seconds > 0 ? h.count / seconds : 0 };
 }
 
 /** A measurement a browser user reports about its page (Web Vitals: cwv:<metric>:<page>), not a request. */
@@ -168,7 +168,7 @@ export class RunMetrics {
         return [...this.tx.entries()].map(([id, x]) => ({
             id, name: x.name, count: x.h.count, errors: x.errors, errorRate: x.h.count ? (100 * x.errors) / x.h.count : 0,
             avg: r1(x.h.avg), min: r1(x.h.count ? x.h.min : 0), max: r1(x.h.max),
-            p50: r1(x.h.percentile(50)), p90: r1(x.h.percentile(90)), p95: r1(x.h.percentile(95)), p99: r1(x.h.percentile(99)),
+            p50: r1(x.h.percentile(50)), p75: r1(x.h.percentile(75)), p90: r1(x.h.percentile(90)), p95: r1(x.h.percentile(95)), p99: r1(x.h.percentile(99)),
             throughput: seconds > 0 ? x.h.count / seconds : 0,
             ...(x.phases?.n ? { phases: averageTimings(x.phases.sum, x.phases.n), phaseCount: x.phases.n } : {}),
             topErrors: [...x.messages.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([message, count]) => ({ message, count, samples: x.samples.get(message) ?? [] })),

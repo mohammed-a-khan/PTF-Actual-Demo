@@ -2,7 +2,7 @@
  * The few calls of the Agents group's screens that api.ts does not have (yet): the same request, with the tab's
  * Studio key, and the same errors (ApiError with the server's message).
  */
-import { AgentBuilderDef, AgentSettingsDef, AgentStatus, AgentTriggerDef, ApiError, EvalCaseDef, EvalRunDef, EvalRunSummaryDef, EvalsDef, KnowledgeSourceDef, KnowledgeStatusDef, MissionsDef, TeamAgentDef, ToolServerDef, ToolServerRow, ToolServersView } from './api';
+import { AgentBuilderDef, AgentRecordingDef, AgentSettingsDef, DlpDictionaryDef, DlpLogEventDef, ForwardStatusDef, ProtectionOverviewDef, AgentStatus, AgentTriggerDef, ApiError, EvalCaseDef, EvalRunDef, EvalRunSummaryDef, EvalsDef, KnowledgeSourceDef, KnowledgeStatusDef, MissionsDef, TeamAgentDef, ToolServerDef, ToolServerRow, ToolServersView } from './api';
 
 /** The Studio key as api.ts keeps it: this browser's localStorage, else this tab's sessionStorage. */
 const token = () => {
@@ -40,6 +40,26 @@ export type EvalsView = Omit<EvalsDef, 'runs'> & { runs: EvalRunSummaryView[]; v
 const v = (version: string | undefined, force?: boolean) => ({ ...(version !== undefined ? { version } : {}), ...(force ? { force: true } : {}) });
 
 export const agentsApi = {
+    dataProtectionLog: () => call<{ events: DlpLogEventDef[] }>('GET', '/api/agents/data-protection/log'),
+    protection: (days: number) => call<ProtectionOverviewDef>('GET', `/api/agents/protection?days=${days}`),
+    canaries: () => call<{ canaries: Array<{ kind: string; value: string }> }>('GET', '/api/agents/data-protection/canaries'),
+    dictionaries: () => call<{ dictionaries: DlpDictionaryDef[] }>('GET', '/api/agents/data-protection/dictionaries'),
+    importDictionary: (b: { name: string; text: string; column?: string }) => call<DlpDictionaryDef>('POST', '/api/agents/data-protection/dictionaries', b),
+    removeDictionary: (name: string) => call<{ removed: boolean }>('DELETE', `/api/agents/data-protection/dictionaries/${encodeURIComponent(name)}`),
+    toolServerPins: () => call<{ servers: Array<{ name: string; pinnedAt: string | null; changed: boolean }> }>('GET', '/api/agents/data-protection/tool-servers'),
+    approveToolServer: (name: string) => call<{ servers: Array<{ name: string; pinnedAt: string | null; changed: boolean }> }>('POST', `/api/agents/data-protection/tool-servers/${encodeURIComponent(name)}/approve`, {}),
+    forwardStatus: () => call<ForwardStatusDef>('GET', '/api/agents/recordings/forwarding'),
+    forwardFlush: () => call<ForwardStatusDef & { result: ForwardStatusDef['last'] }>('POST', '/api/agents/recordings/forwarding/flush', {}),
+    recordings: () => call<{ recordings: AgentRecordingDef[] }>('GET', '/api/agents/recordings'),
+    verifyRecording: (id: string) => call<{ ok: boolean; lines: number; brokenAt?: number; reason?: string; last?: string }>('GET', `/api/agents/recordings/${encodeURIComponent(id)}/verify`),
+    /** The recording as a file (JSON lines) saved by the browser. */
+    downloadRecording: async (id: string) => {
+        const res = await fetch(`/api/agents/recordings/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token()}` } });
+        if (!res.ok) throw new ApiError(`Download failed (${res.status})`, res.status);
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement('a'); a.href = url; a.download = `agent-recording-${id}.jsonl`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
     saveTeamAgent: (agent: TeamAgentDef, isNew: boolean, version?: string, force = false) =>
         call<AgentBuilderView & { agent: TeamAgentDef }>('PUT', `/api/agent-builder/${encodeURIComponent(agent.id)}`, { agent, isNew, ...v(isNew ? undefined : version, force) }),
     saveKnowledgeSources: (sources: KnowledgeSourceDef[], version?: string, force = false) =>

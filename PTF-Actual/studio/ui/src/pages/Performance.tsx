@@ -6,7 +6,7 @@
 import React from 'react';
 import { DataSourceEditor } from '../components/DataSourceEditor';
 import { Alert, App, Button, Checkbox, Col, Collapse, Dropdown, Empty, Form, Input, InputNumber, Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
-import { RobotOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
+import { RobotOutlined, SafetyCertificateOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CaretRightOutlined, CheckCircleFilled, CloseCircleFilled, DashboardOutlined, DeleteOutlined, EditOutlined, ExperimentOutlined, DownloadOutlined, ImportOutlined, PlusOutlined, QuestionCircleOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
 import { saveProtocolScenario } from '../protocolScenario';
 import { api, ApiCollectionDef, ApiCollectionInfo, BrowserActionDef, BrowserPathDef, BrowserPathInfo, LoadErrorSample, LoadMonitorDef, LoadPolicyDef, LoadProvisionDef, LoadPopulationDef, LoadRunDetailDef, LoadRunInfoDef, LoadPhases, LoadScenarioDef, LoadSla, LoadSlaLevels, LoadSlaProfileInfo, LoadTx, LoadWanDef, LoadAnalysisDef, LoadRangeTx, LoadTeamRunDef, LoadGeneratorDef, LoadGeneratorHealth, LoadScheduleDef, LoadInsightsDef, LoadExplainDef, LoadCompareDef, BrowserPathMade, RecordingInfo, CatalogFeature } from '../api';
 import { useUnsaved } from '../unsaved';
@@ -22,6 +22,9 @@ import { curveFromCsv, curveProblems, policyCurve, validPolicy } from '../../../
 import { changeVerdict, labelOf, sameNameLabels, type ChangeKind } from '../../../src/load/labels';
 import { ago } from '../format';
 import { LogicEditor } from '../components/LogicEditor';
+import { BaselineNote, CheckUserPath, RequestEditor } from '../components/UserPathTools';
+import { BASELINES, baselineSettings, type BaselineKind } from '../../../src/load/baselines';
+import { slug } from '../../../src/api/model';
 import { RecordPathModal } from '../components/RecordPathModal';
 import { DbStatement, dbUsersCollection } from '../loadDb';
 import { askChangedElsewhere, askUnsaved, FieldProblems, isChangedElsewhere, nameProblem, NumField, SectionTitle, splitTab, useEscapeCloses, useFieldProblems, useInFlight, useNestedFieldProblems, useRouteTab, verdictWords, versionOf, withBase } from '../apiperf-ui';
@@ -32,9 +35,12 @@ const ms = (v: number) => (v >= 10_000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms
 const loadPref = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) as T : d; } catch { return d; } };
 const savePref = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
-function newScenario(name: string, collection: string): LoadScenarioDef {
-    return { format: 'cs-studio-load/1', name, collection, requests: [], thinkTime: { min: 1000, max: 3000 }, pacing: 0, timeout: 30_000, policy: { type: 'ramp', users: 10, duration: 300, rampUp: 60, rampDown: 30 }, slas: [{ target: '*', p95: 1000, errorRate: 1 }] };
+/** A new scenario: the industry-standard baseline of its kind of users applied (src/load/baselines.ts). */
+function newScenario(name: string, collection: string, kind: BaselineKind = 'api'): LoadScenarioDef {
+    return { format: 'cs-studio-load/1', name, collection, requests: [], ...baselineSettings(kind) } as LoadScenarioDef;
 }
+/** Which kind of users a scenario is (for its baseline). */
+const kindOf = (sc: LoadScenarioDef): BaselineKind => sc.baseline?.kind ?? (sc.browserPath ? 'browser' : 'api');
 type Req = { id: string; name: string; method: string; recordedThinkMs?: number };
 /** A recorded browser step in words. */
 const VERB: Record<string, string> = { click: 'Click', fill: 'Fill', type: 'Fill', select: 'Select', navigate: 'Open', check: 'Check', uncheck: 'Uncheck', hover: 'Hover', press: 'Press', assertion: 'Check', validation: 'Check', verify: 'Check', wait: 'Wait', conditional: 'If', dialog_accept: 'Accept the next dialog', dialog_dismiss: 'Dismiss the next dialog' };
@@ -58,6 +64,15 @@ const flatRequests = (c: ApiCollectionDef): Req[] => {
 };
 
 // ---------------------------------------------------------------- editors
+
+/** Web Vitals of every page together (worst page decides; CLS is measured ×1000). */
+const CWV_TARGETS = [
+    { value: 'cwv:lcp:*', label: 'Every page: Largest Contentful Paint (LCP)' }, { value: 'cwv:inp:*', label: 'Every page: Interaction to Next Paint (INP)' },
+    { value: 'cwv:cls:*', label: 'Every page: Cumulative Layout Shift (CLS ×1000)' }, { value: 'cwv:fcp:*', label: 'Every page: First Contentful Paint (FCP)' },
+    { value: 'cwv:ttfb:*', label: 'Every page: Time to First Byte (TTFB)' },
+];
+/** Where the scenario is stored (or will be when saved). */
+const storedIn = (file: string | null, sc: LoadScenarioDef) => (file ? `Stored in ${file}` : `Not saved yet — Save writes test/${(sc.browserPath ?? sc.collection).split('/')[1] ?? '…'}/load/${slug(sc.name || 'scenario')}.load.json`);
 
 /** Another user path of the scenario: what it runs and its share of the users. */
 function PopulationRow({ p, index, onChange, onRemove, collections, browserPaths, onReqs }: { p: LoadPopulationDef; index: number; onChange: (p: LoadPopulationDef) => void; onRemove: () => void; collections: ApiCollectionInfo[]; browserPaths: BrowserPathInfo[]; onReqs: (i: number, r: Req[]) => void }) {
@@ -173,7 +188,7 @@ function PolicyEditor({ p, onChange }: { p: LoadPolicyDef; onChange: (p: LoadPol
 
 const dataLabel = (d: NonNullable<LoadScenarioDef['data']>) => d.source ? (d.source.kind === 'file' ? d.source.file : d.source.kind === 'query' ? `${d.source.connection} query` : d.source.kind === 'procedure' ? `${d.source.connection} ${d.source.procedure}` : d.source.kind === 'api' ? 'API response' : 'generated') : d.file;
 
-function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browserPaths, bpath, project, env, routeBase }: { /** #/perf/<file>: its tab is added (null: not saved yet). */ routeBase: string[] | null; project: string; env?: string; sc: LoadScenarioDef; onChange: (s: LoadScenarioDef) => void; reqs: Req[] | null; collections: ApiCollectionInfo[]; onCollection: (file: string) => void; browserPaths: BrowserPathInfo[]; bpath: BrowserPathDef | null }) {
+function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browserPaths, bpath, project, env, routeBase, onEditRequest, onCheck }: { onEditRequest?: (id: string) => void; onCheck?: () => void; /** #/perf/<file>: its tab is added (null: not saved yet). */ routeBase: string[] | null; project: string; env?: string; sc: LoadScenarioDef; onChange: (s: LoadScenarioDef) => void; reqs: Req[] | null; collections: ApiCollectionInfo[]; onCollection: (file: string) => void; browserPaths: BrowserPathInfo[]; bpath: BrowserPathDef | null }) {
     const set = (patch: Partial<LoadScenarioDef>) => onChange({ ...sc, ...patch });
     const pops = sc.populations ?? [];
     const [popReqs, setPopReqs] = React.useState<Record<number, Req[]>>({});
@@ -186,14 +201,18 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
     const reqLabels = sameNameLabels(reqs ?? []);
     const slaTargets = [{ value: '*', label: 'All requests together' },
         ...(reqs ?? []).map((r) => ({ value: r.id, label: pops.length ? `${mainName} › ${labelOf(reqLabels, r)}` : labelOf(reqLabels, r) })),
-        ...pops.flatMap((p, i) => (popReqs[i] ?? []).filter((r) => !p.requests.length || p.requests.includes(r.id)).map((r) => ({ value: `p${i + 1}:${r.id}`, label: `${p.name || `Path ${i + 2}`} › ${r.name}` })))];
+        ...pops.flatMap((p, i) => (popReqs[i] ?? []).filter((r) => !p.requests.length || p.requests.includes(r.id)).map((r) => ({ value: `p${i + 1}:${r.id}`, label: `${p.name || `Path ${i + 2}`} › ${r.name}` }))),
+        ...(sc.browserPath ? CWV_TARGETS : [])];
+    for (const x of sc.slas) if (!slaTargets.some((t) => t.value === x.target)) slaTargets.push({ value: x.target, label: x.target });
     const chosen = sc.requests.length ? sc.requests : (reqs ?? []).map((r) => r.id);
     const toggle = (id: string, on: boolean) => {
         const all = (reqs ?? []).map((r) => r.id);
         const next = on ? all.filter((x) => chosen.includes(x) || x === id) : chosen.filter((x) => x !== id);
         set({ requests: next.length === all.length ? [] : next });
     };
-    const setSla = (i: number, s: LoadSla) => set({ slas: sc.slas.map((x, j) => (j === i ? s : x)) });
+    // A service level changed from the baseline no longer carries the baseline's basis.
+    const levelsOf = (x: LoadSla) => JSON.stringify({ ...x, target: 0, per: 0, basis: 0 });
+    const setSla = (i: number, s: LoadSla) => set({ slas: sc.slas.map((x, j) => (j === i ? (s.basis && levelsOf(s) !== levelsOf(x) ? { ...s, basis: undefined } : s) : x)) });
     const [tab, setTab] = useRouteTab('perf-scenario', 'path', ['path', 'load', 'sla', 'monitors', 'advanced'], routeBase);
     const tag = (n: number | string | undefined, color?: string) => (n ? <Tag bordered={false} color={color} style={{ marginInlineStart: 4 }}>{n}</Tag> : null);
     const advancedCount = [sc.iterationsPerUser, sc.workers, sc.wan, sc.provision, sc.generators?.length, sc.apm].filter(Boolean).length;
@@ -215,9 +234,15 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
                 <Select style={{ width: '100%', maxWidth: 520 }} value={sc.collection} onChange={(v) => { onCollection(v); set({ collection: v, requests: [], slas: sc.slas.filter((s) => s.target === '*') }); }} aria-label="API collection"
                     options={collections.map((c) => ({ value: c.file, label: `${c.name} (${c.requests} request${c.requests === 1 ? '' : 's'})` }))} />
                 {reqs === null ? <div><Spin size="small" /></div> : <div className="tx-list" style={{ marginTop: 8 }}>{reqs.map((r, i) => (
-                    <Checkbox key={r.id} checked={chosen.includes(r.id)} onChange={(e) => toggle(r.id, e.target.checked)}>
-                        <span className="item-id">{i + 1}.</span> <b style={{ fontSize: 11, fontFamily: 'var(--mono)' }}>{r.method}</b> {r.name}
-                    </Checkbox>))}</div>}
+                    <div key={r.id} className="up-req-row">
+                        <Checkbox checked={chosen.includes(r.id)} onChange={(e) => toggle(r.id, e.target.checked)}>
+                            <span className="item-id">{i + 1}.</span> <b style={{ fontSize: 11, fontFamily: 'var(--mono)' }}>{r.method}</b> {r.name}
+                        </Checkbox>
+                        {onEditRequest && <Tooltip title="Edit the request: what it sends, its validations, values saved for later requests, test data it uses"><Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEditRequest(r.id)} aria-label={`Edit ${r.name}`}>Edit</Button></Tooltip>}
+                    </div>))}</div>}
+                {reqs !== null && reqs.length > 0 && <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                    The requests are stored in <span className="mono">{sc.collection}</span>; edits there apply to every scenario using that collection.{onCheck && <> <Button size="small" type="link" icon={<ExperimentOutlined />} onClick={onCheck} style={{ paddingInline: 4 }}>Check user path</Button></>}
+                </Typography.Text>}
             </div>}
             <Form layout="vertical" size="small" className="ap-form" style={{ maxWidth: 720 }}>
                 <Row gutter={16}>
@@ -275,6 +300,7 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
                             <span className="ap-grow" />
                             <Button size="small" type="text" icon={<DeleteOutlined />} onClick={() => set({ slas: sc.slas.filter((_, j) => j !== i) })} aria-label="Remove SLA" />
                         </div>
+                        {s.basis && <Typography.Text type="secondary" className="sla-basis"><SafetyCertificateOutlined /> {s.basis}</Typography.Text>}
                         <div className="check-row">
                             <SlaLevelsInputs s={s} onChange={(x) => setSla(i, x)} />
                             {sc.policy.type === 'arrival' && s.target === '*' && <Tooltip title="Iterations that came due while every user was busy (the system could not keep the rate)">
@@ -320,6 +346,7 @@ function ScenarioEditor({ sc, onChange, reqs, collections, onCollection, browser
         <div className="ap-editor">
             <div className="ap-editor-inner">
                 <Input variant="borderless" value={sc.name} maxLength={200} onChange={(e) => set({ name: e.target.value })} onBlur={() => { if (!sc.name.trim()) set({ name: 'Untitled scenario' }); }} style={{ fontWeight: 600, fontSize: 16, paddingInline: 0 }} aria-label="Scenario name" placeholder="Scenario name" />
+                <BaselineNote sc={sc} set={set} kind={kindOf(sc)} />
                 <Tabs size="small" className="ap-tabs" activeKey={tab} onChange={setTab} items={[
                     { key: 'path', label: <span>Requests &amp; data{sc.browserPath ? tag('browser') : tag(reqs ? chosen.length : undefined)}</span>, children: userPath },
                     { key: 'load', label: <span>Load{policyErr ? tag('!', 'error') : tag(`${maxUsersOf(sc)} users`)}</span>, children: <PolicyEditor p={sc.policy} onChange={(policy) => set({ policy })} /> },
@@ -677,7 +704,7 @@ function RegressionGateInputs({ sc, set }: { sc: LoadScenarioDef; set: (p: Parti
 
 const SLA_FIELDS: Array<{ key: keyof LoadSlaLevels; label: string; unit: string; step?: number; atLeast?: boolean }> = [
     { key: 'p95', label: '95% under', unit: 'ms' }, { key: 'avg', label: 'average under', unit: 'ms' }, { key: 'errorRate', label: 'errors at most', unit: '%', step: 0.1 },
-    { key: 'p90', label: '90% under', unit: 'ms' }, { key: 'p99', label: '99% under', unit: 'ms' }, { key: 'throughput', label: 'at least', unit: 'req/s', step: 0.5, atLeast: true },
+    { key: 'p75', label: '75% under', unit: 'ms' }, { key: 'p90', label: '90% under', unit: 'ms' }, { key: 'p99', label: '99% under', unit: 'ms' }, { key: 'throughput', label: 'at least', unit: 'req/s', step: 0.5, atLeast: true },
 ];
 
 /** The levels of a service level: failing ones in the row, warning ones (and the less used measures) behind "More". */
@@ -1442,7 +1469,18 @@ export function Performance({ mode }: { mode: PerfMode }) {
         void loadFile(scenarioFile);
     }, [scenarioFile, open?.dirty]); // eslint-disable-line react-hooks/exhaustive-deps
     // Requests of the scenario's collection.
-    React.useEffect(() => { setReqs(null); if (open?.sc.collection && !open.sc.browserPath) api.apiCollection(open.sc.collection).then((r) => setReqs(flatRequests(r.collection))).catch(() => setReqs([])); }, [open?.sc.collection, open?.sc.browserPath]);
+    const [reqsVersion, setReqsVersion] = React.useState(0);
+    const reloadReqs = React.useCallback(() => setReqsVersion((n) => n + 1), []);
+    React.useEffect(() => { setReqs(null); if (open?.sc.collection && !open.sc.browserPath) api.apiCollection(open.sc.collection).then((r) => setReqs(flatRequests(r.collection))).catch(() => setReqs([])); }, [open?.sc.collection, open?.sc.browserPath, reqsVersion]);
+    // Check user path and the request editor (NeoLoad-style user path work, without starting a load test).
+    const [checking, setChecking] = React.useState(false);
+    const [editReq, setEditReq] = React.useState<string | null>(null);
+    const [dataColumns, setDataColumns] = React.useState<string[]>([]);
+    const dataSource = open?.sc.data?.source ?? (open?.sc.data?.file ? { kind: 'file' as const, file: open.sc.data.file } : undefined);
+    React.useEffect(() => {
+        if (!editReq || !dataSource || !open) { setDataColumns([]); return; }
+        api.dataPreview(projectOf(open.sc), env, dataSource as never).then((r) => setDataColumns(r.columns)).catch(() => setDataColumns([]));
+    }, [editReq, JSON.stringify(dataSource), env]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => { setBpath(null); if (open?.sc.browserPath) api.loadBrowserPath(open.sc.browserPath).then((r) => setBpath(r.path)).catch((e) => setErr(errText(e))); }, [open?.sc.browserPath]);
     const projectOf = (sc: LoadScenarioDef) => (sc.browserPath ?? sc.collection).split('/')[1];
     const setProject = (p: string) => { setProjectRaw(p); savePref('cs-studio-perf-project', p); setEnv(undefined); };
@@ -1461,7 +1499,7 @@ export function Performance({ mode }: { mode: PerfMode }) {
         if (fields.problem) { message.error(`Cannot be saved yet: ${fields.problem}`); return null; }
         try {
             const r = await api.loadSaveScenario(projectOf(open.sc), withBase(open.sc, open.version, force), open.file ?? undefined);
-            setOpen({ ...open, file: r.file, dirty: false, version: versionOf(r) }); message.success('Saved'); await refresh();
+            setOpen({ ...open, file: r.file, dirty: false, version: versionOf(r) }); message.success(`Saved to ${r.file}`); await refresh();
             if (!open.file) navigate(['perf', ...r.file.split('/')], true);
             return r.file;
         } catch (e) {
@@ -1650,7 +1688,8 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     catch (e) { message.error(errText(e)); return; }
                     finally { setCreatingBusy(false); }
                 }
-                const sc = form.kind === 'db' ? { ...newScenario(form.name.trim(), user), thinkTime: { min: 100, max: 500 }, slas: [{ target: '*', p95: 500, errorRate: 1 }] } : form.kind === 'api' ? newScenario(form.name.trim(), user) : { ...newScenario(form.name.trim(), ''), browserPath: user, thinkTime: { min: 2000, max: 5000 }, policy: { type: 'ramp' as const, users: 5, duration: 300, rampUp: 60, rampDown: 30 }, slas: [{ target: '*', p95: 5000, errorRate: 1 }], timeout: 45_000 };
+                // Industry-standard baselines of the kind of users, applied by default (changeable in the editor).
+                const sc = form.kind === 'browser' ? { ...newScenario(form.name.trim(), '', 'browser'), browserPath: user } : newScenario(form.name.trim(), user, form.kind);
                 setCreating(false);
                 leave(() => { setOpen({ file: null, sc, dirty: true }); navigate(['perf'], true); });
     };
@@ -1723,7 +1762,8 @@ export function Performance({ mode }: { mode: PerfMode }) {
                     : mode === 'trends' ? (trendFile ? <Trends file={trendFile} runs={runs} name={scenarios.find((x) => x.file === trendFile)?.name ?? trendFile} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description="Select a scenario to see how its results changed from run to run" />)
                     : open ? <>
                         <div className="toolbar">
-                            <Typography.Text type="secondary" style={{ flex: 1, fontSize: 12 }} ellipsis>{open.file ?? `Not saved yet — will be test/${projectOf(open.sc)}/load/…`}{open.dirty && <span className="dirty-dot" title="Not saved" />}</Typography.Text>
+                            <Typography.Text type="secondary" style={{ flex: 1, fontSize: 12 }} ellipsis={{ tooltip: storedIn(open.file, open.sc) }}>{storedIn(open.file, open.sc)}{open.dirty && <span className="dirty-dot" title="Not saved" />}</Typography.Text>
+                            <Tooltip title={problem ? `Cannot check yet: ${problem}` : 'One virtual user runs the user path once: every request with what was sent and received, validations and values. No load.'}><Button size="small" icon={<ExperimentOutlined />} disabled={!!problem} onClick={() => setChecking(true)}>Check user path</Button></Tooltip>
                             <Tooltip title={problem ? `Cannot be saved yet: ${problem}` : undefined}><Button size="small" icon={<SaveOutlined />} type={open.dirty ? 'primary' : 'default'} disabled={!!problem} onClick={() => void save()}>Save</Button></Tooltip>
                             <Tooltip title={running ? `"${running.name}" is running` : problem ? `Cannot run yet: ${problem}` : undefined}><Button size="small" type="primary" icon={<CaretRightOutlined />} disabled={!!running || !!problem} onClick={() => void run()}>Run</Button></Tooltip>
                             {open.file && <ScheduleButton file={open.file} env={env} />}
@@ -1735,7 +1775,9 @@ export function Performance({ mode }: { mode: PerfMode }) {
                             onDismiss={outside.dismiss} onUndo={() => { const before = outside.change!.before; setOpenRaw((o) => (o ? { ...o, sc: before, dirty: true } : o)); outside.dismiss(); message.info('The version shown before is back here: Save to write it.'); }} />}
                         {outside.conflict && <OutsideConflictBanner what={`The scenario "${open.sc.name}"`} onKeepMine={outside.dismissConflict}
                             onShowTheirs={() => { const c = outside.conflict!; setOpenRaw((o) => (o ? { ...o, sc: c.data, version: c.version, dirty: false } : o)); outside.dismissConflict(); }} />}
-                        <FieldProblems value={fields.report}><ScenarioEditor routeBase={open.file ? ['perf', ...open.file.split('/')] : null} project={project} env={env} sc={open.sc} onChange={(sc) => setOpen({ ...open, sc, dirty: true })} reqs={reqs} collections={collections} onCollection={() => setReqs(null)} browserPaths={paths} bpath={bpath} /></FieldProblems>
+                        <FieldProblems value={fields.report}><ScenarioEditor routeBase={open.file ? ['perf', ...open.file.split('/')] : null} project={project} env={env} sc={open.sc} onChange={(sc) => setOpen({ ...open, sc, dirty: true })} reqs={reqs} collections={collections} onCollection={() => setReqs(null)} browserPaths={paths} bpath={bpath} onEditRequest={setEditReq} onCheck={() => setChecking(true)} /></FieldProblems>
+                        <CheckUserPath open={checking} onClose={() => setChecking(false)} project={projectOf(open.sc)} env={env} file={open.file} sc={open.sc} onEdit={(id) => setEditReq(id)} onCollectionChanged={reloadReqs} />
+                        {open.sc.collection && !open.sc.browserPath && <RequestEditor project={projectOf(open.sc)} collectionFile={open.sc.collection} requestId={editReq} columns={dataColumns} onClose={() => setEditReq(null)} onSaved={reloadReqs} />}
                     </>
                     : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 80 }} description={<>Load-test the application: <b>browser users</b> (real browsers opening its pages or replaying a recorded journey: page times and Web Vitals under load)<br /><b>API users</b> (the requests of an API collection) or <b>database users</b> (SQL statements and stored procedures, each user with its own session),<br />under a load policy, checked against your service levels. Mix them in one scenario with user paths.</>} />}
             </div>
@@ -1745,7 +1787,8 @@ export function Performance({ mode }: { mode: PerfMode }) {
             okButtonProps={{ disabled: !form.name.trim() || !!formUserProblem, loading: creatingBusy }} onOk={() => void createScenario()}>
             <Space direction="vertical" style={{ width: '100%' }}>
                 <Input placeholder="Name, e.g. Checkout under peak load" value={form.name} maxLength={200} status={(formTouched || form.name) && formNameProblem ? 'error' : undefined} onChange={(e) => { setForm({ ...form, name: e.target.value }); setFormTouched(true); }} onPressEnter={() => void createScenario()} aria-label="Scenario name" autoFocus />
-                {(formTouched || form.name) && formNameProblem ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{formNameProblem}</Typography.Text> : null}
+                {(formTouched || form.name) && formNameProblem ? <Typography.Text type="danger" style={{ fontSize: 12 }}>{formNameProblem}</Typography.Text>
+                    : <Typography.Text type="secondary" style={{ fontSize: 12 }}>Saved in the repository as <span className="mono">test/{project}/load/{slug(form.name.trim() || 'name')}.load.json</span> (commit it to share it). {BASELINES[form.kind].label}: industry-standard baselines are applied by default.</Typography.Text>}
                 <Segmented block value={form.kind} onChange={(k) => setForm({ ...form, kind: k as NewForm['kind'] })} options={[{ value: 'browser', label: <Tooltip title="Real browsers using the app's pages (UI load): page times, Web Vitals, errors">Browser users (UI)</Tooltip> }, { value: 'api', label: <Tooltip title={!collections.length ? 'Create an API collection in this project first (API → Requests → New)' : 'The requests of an API collection'}>API requests</Tooltip>, disabled: !collections.length }, { value: 'db', label: <Tooltip title="Virtual users running SQL statements and stored procedures on a database connection of the project, each with its own session">Database users</Tooltip> }]} />
                 {form.kind === 'db' ? <>
                     <Select style={{ width: '100%' }} loading={dbConns === null} value={form.dbAlias} onChange={(v) => setForm({ ...form, dbAlias: v })} aria-label="Database connection"

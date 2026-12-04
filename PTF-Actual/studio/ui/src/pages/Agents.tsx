@@ -5,9 +5,10 @@
  * and the conversations. A workflow starts a conversation in the Copilot panel.
  */
 import React from 'react';
-import { Alert, App, Button, Card, Col, Collapse, Empty, Form, Input, Popconfirm, Radio, Row, Select, Space, Tabs, Tag, Tooltip, Typography } from 'antd';
-import { ApiOutlined, BugOutlined, DashboardOutlined, DeleteOutlined, ExperimentOutlined, FileSearchOutlined, LayoutOutlined, LockOutlined, MessageOutlined, RocketOutlined, SettingOutlined } from '@ant-design/icons';
-import { AgentSessionInfo, AgentSettingsDef, AgentStatus, api, PlanContext } from '../api';
+import { Alert, App, Button, Card, Checkbox, Col, Collapse, Divider, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Row, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd';
+import { ApiOutlined, BugOutlined, DashboardOutlined, DeleteOutlined, ExperimentOutlined, FileSearchOutlined, LayoutOutlined, LockOutlined, MessageOutlined, RocketOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import { AgentProtection } from './AgentProtection';
+import { AgentPolicyDef, AgentRecordingDef, AgentSessionInfo, AgentSettingsDef, AgentStatus, api, DataProtectionDef, DlpClassDef, DlpDictionaryDef, DlpLogEventDef, ForwardStatusDef, PlanContext, RecorderDef } from '../api';
 import { AccountSetup, RuntimeSetup } from '../components/AgentSetup';
 import { CopilotSetup } from '../editor/copilot';
 import { ToolServers } from '../components/ToolServers';
@@ -141,7 +142,163 @@ function writeDraft(workflow: string, values: Record<string, string> | null): vo
     } catch { /* storage off */ }
 }
 
-function SettingsCard({ status, onSaved, onReload }: { status: AgentStatusView | null; onSaved: (s: AgentStatus) => void; onReload: () => void }) {
+const DP_DEFAULT: DataProtectionDef = { enabled: false, mode: 'redact', classes: { secret: true, financial: true, personal: true, network: true, custom: true }, customTerms: [], internalDomains: [], protectedPaths: ['.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.p12', '*.kdbx', 'id_rsa*', 'id_ed25519*', '*.har', '**/har/**', '**/traces/**', '**/videos/**', '**/.ssh/**', '**/.aws/**', '**/.azure/**', '**/.copilot/**', '**/secrets/**'], purgeRuntimeCopy: true, egress: { control: true, allowHosts: [] }, canaries: true, piiService: '', pinToolServers: true };
+const REC_DEFAULT: RecorderDef = { enabled: false, streaming: false, retentionDays: 90, otel: { enabled: false, endpoint: '', captureContent: false }, forward: { enabled: false, url: '', header: '', secret: '' } };
+const DP_CLASSES: Array<[DlpClassDef, string, string]> = [
+    ['secret', 'Secrets', 'Passwords, keys, tokens, connection-string credentials, and the values of the Studio\'s secrets'],
+    ['financial', 'Financial identifiers', 'Card numbers (Luhn-checked), IBANs, ISINs, routing numbers (checked by their check digits)'],
+    ['personal', 'Personal data', 'E-mail addresses, phone numbers, US social security numbers'],
+    ['network', 'Internal hosts and addresses', 'Host names under your internal domains (and .internal, .local, .corp…), private IP addresses'],
+    ['custom', 'Your own terms', 'The words and names listed below (client, product, project names…)'],
+];
+const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** Extra features of the agents, each switched on or off here: data protection (DLP) and full activity recording. */
+function ExtraFeatures({ s, setS, pol, onOpenActivity }: { s: AgentSettingsDef; setS: (v: AgentSettingsDef) => void; pol?: AgentPolicyDef | null; onOpenActivity?: () => void }) {
+    const { message } = App.useApp();
+    const dp = { ...DP_DEFAULT, ...(s.dataProtection ?? {}), egress: { ...DP_DEFAULT.egress, ...(s.dataProtection?.egress ?? {}) } };
+    const rec = { ...REC_DEFAULT, ...(s.recorder ?? {}), otel: { ...REC_DEFAULT.otel, ...(s.recorder?.otel ?? {}) }, forward: { ...REC_DEFAULT.forward, ...(s.recorder?.forward ?? {}) } };
+    const [canaries, setCanaries] = React.useState<Array<{ kind: string; value: string }> | null>(null);
+    const [dicts, setDicts] = React.useState<DlpDictionaryDef[] | null>(null);
+    const [dictForm, setDictForm] = React.useState({ name: '', column: '' });
+    const [pins, setPins] = React.useState<Array<{ name: string; pinnedAt: string | null; changed: boolean }> | null>(null);
+    const [fwd, setFwd] = React.useState<ForwardStatusDef | null>(null);
+    React.useEffect(() => { if (rec.enabled && rec.forward.enabled) agentsApi.forwardStatus().then(setFwd, () => undefined); }, [rec.enabled, rec.forward.enabled]);
+    const setDp = (v: Partial<DataProtectionDef>) => setS({ ...s, dataProtection: { ...dp, ...v } });
+    const setRec = (v: Partial<RecorderDef>) => setS({ ...s, recorder: { ...rec, ...v } });
+    const dpRequired = !!pol?.dataProtection?.required, recRequired = !!pol?.recorder?.required;
+    const [log, setLog] = React.useState<DlpLogEventDef[] | null>(null);
+    const [recs, setRecs] = React.useState<AgentRecordingDef[] | null>(null);
+    const [verified, setVerified] = React.useState<Record<string, string>>({});
+    const tags = (value: string[], onChange: (v: string[]) => void, label: string, placeholder: string) => (
+        <Select mode="tags" size="small" style={{ width: '100%' }} value={value} onChange={(v: string[]) => onChange(v.map((x) => x.trim()).filter(Boolean))} tokenSeparators={[',']} aria-label={label} placeholder={placeholder} open={false} />);
+    return (<>
+        <Divider orientation="left" plain style={{ margin: '10px 0 6px' }}><Typography.Text strong style={{ fontSize: 13 }}>Extra features</Typography.Text></Divider>
+        <Card size="small" style={{ marginBottom: 8 }} title={<Space><Switch size="small" checked={dp.enabled || dpRequired} disabled={dpRequired} onChange={(v) => setDp({ enabled: v })} aria-label="Data protection" />
+            <span>Data protection (DLP)</span>{dpRequired && <Tag bordered={false} color="blue">required by the repository's policy</Tag>}</Space>}
+            extra={<Space size={0}><Button size="small" type="link" onClick={() => { agentsApi.dataProtectionLog().then((r) => setLog(r.events), (e) => message.error(errText(e))); }}>What it caught</Button>{onOpenActivity && <Button size="small" type="link" onClick={onOpenActivity}>Protection &amp; activity →</Button>}</Space>}>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: (dp.enabled || dpRequired) ? 8 : 0 }}>
+                Checks everything agents send to the model — your message, the screen context, attached files, and every tool result (files read, command output, tool servers) — on this computer, before it leaves.
+                Protected files cannot be read at all. Values never leave the computer; the log keeps only counts and fingerprints.</Typography.Paragraph>
+            {(dp.enabled || dpRequired) && <>
+                <Form.Item label="When something is found" style={{ marginBottom: 8 }}>
+                    <Radio.Group size="small" value={dp.mode} onChange={(e) => setDp({ mode: e.target.value })}>
+                        <Tooltip title="Each value becomes a placeholder such as «HOST_1», the same one every time in the conversation, so the model can still work with it"><Radio value="redact">Replace with placeholders</Radio></Tooltip>
+                        <Tooltip title="A message with findings is not sent; a tool result with findings is withheld from the model"><Radio value="block">Block</Radio></Tooltip>
+                        <Tooltip title="Sent as is; only recorded (to see what would be caught before switching protection on)"><Radio value="warn">Only record</Radio></Tooltip>
+                    </Radio.Group>
+                </Form.Item>
+                <Form.Item label="Look for" style={{ marginBottom: 8 }}>
+                    <Space wrap>{DP_CLASSES.map(([c, label, tip]) => <Tooltip key={c} title={tip}><Checkbox checked={dp.classes[c]} disabled={dpRequired} onChange={(e) => setDp({ classes: { ...dp.classes, [c]: e.target.checked } })}>{label}</Checkbox></Tooltip>)}</Space>
+                </Form.Item>
+                <Row gutter={12}>
+                    <Col xs={24} md={12}><Form.Item label="Your own terms" tooltip="Client, product or project names that must not leave: matched as whole words, any case (press Enter after each)">{tags(dp.customTerms, (v) => setDp({ customTerms: v }), 'Protected terms', 'e.g. a client or project name')}</Form.Item></Col>
+                    <Col xs={24} md={12}><Form.Item label="Internal domains" tooltip="Host names under these domains are internal (press Enter after each)">{tags(dp.internalDomains, (v) => setDp({ internalDomains: v }), 'Internal domains', 'e.g. corp.example.com')}</Form.Item></Col>
+                    <Col xs={24}><Form.Item label="Protected files (agents may not read or change them)" tooltip="Patterns: *.pem matches the file name anywhere; **/secrets/** a folder anywhere">{tags(dp.protectedPaths, (v) => setDp({ protectedPaths: v }), 'Protected files', '.env, *.har, **/secrets/**')}</Form.Item></Col>
+                </Row>
+                <Checkbox checked={dp.purgeRuntimeCopy} onChange={(e) => setDp({ purgeRuntimeCopy: e.target.checked })}>
+                    Remove the agents runtime's own copy of a conversation when it ends <Tooltip title="The runtime keeps its own log of each conversation, with raw tool output, in your user profile. Removing it keeps raw values off the disk; a conversation reopened later starts its runtime part afresh (its history stays in the Studio)."><Typography.Text type="secondary">(?)</Typography.Text></Tooltip></Checkbox>
+                <Divider orientation="left" plain style={{ margin: '10px 0 6px', fontSize: 12 }}>Against leaks by agents</Divider>
+                <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                    <Checkbox checked={dp.egress.control} disabled={dpRequired} onChange={(e) => setDp({ egress: { ...dp.egress, control: e.target.checked } })}>
+                        Ask before an agent sends data out <Tooltip title="Commands that make web requests, transfer files, open remote shells, look up names (DNS carries data), push to a repository or publish a package, and web fetches, to a host not listed below: you are asked, with the full command shown. Where no one can approve (unattended runs, after possible prompt injection) they are refused. Commands run through the Studio's own command tool, whose output — of failed commands too — is checked."><Typography.Text type="secondary">(?)</Typography.Text></Tooltip></Checkbox>
+                    {dp.egress.control && <Form.Item label="Hosts agents may reach without asking" tooltip="api.example.com, or *.example.com for all its subdomains; this computer is always allowed" style={{ marginBottom: 4 }}>{tags(dp.egress.allowHosts, (v) => setDp({ egress: { ...dp.egress, allowHosts: v.map((x) => x.toLowerCase()) } }), 'Allowed hosts', 'e.g. *.your-company.com')}</Form.Item>}
+                    <Space wrap><Checkbox checked={dp.pinToolServers} disabled={dpRequired} onChange={(e) => setDp({ pinToolServers: e.target.checked })}>
+                        Pin tool servers to the configuration you approved <Tooltip title="A tool server whose command, arguments or address changed (a swapped configuration is a known attack) is left out until you approve the change here."><Typography.Text type="secondary">(?)</Typography.Text></Tooltip></Checkbox>
+                        {dp.pinToolServers && <Button size="small" type="link" onClick={() => { agentsApi.toolServerPins().then((r) => setPins(r.servers), (e) => message.error(errText(e))); }}>Tool servers</Button>}</Space>
+                    <Space wrap><Checkbox checked={dp.canaries} disabled={dpRequired} onChange={(e) => setDp({ canaries: e.target.checked })}>
+                        Canary values <Tooltip title="Fake secrets made for you to plant in test data or configuration files. If one ever appears in what goes to the model, it is stopped and raised: something copied data from where you planted it."><Typography.Text type="secondary">(?)</Typography.Text></Tooltip></Checkbox>
+                        {dp.canaries && <Button size="small" type="link" onClick={() => { agentsApi.canaries().then((r) => setCanaries(r.canaries), (e) => message.error(errText(e))); }}>Show the values to plant</Button>}</Space>
+                </Space>
+                <Divider orientation="left" plain style={{ margin: '10px 0 6px', fontSize: 12 }}>More detection</Divider>
+                <Row gutter={12}>
+                    <Col xs={24} md={14}><Form.Item label="Local PII service (optional)" tooltip="A Microsoft Presidio analyzer (or compatible: POST /analyze) run by your team, for names, places and other entities in free text with a trained model. Plain http only on this computer. Without it, the built-in detectors run (names after a title or naming word, or a common first name)." style={{ marginBottom: 6 }}>
+                        <Input size="small" value={dp.piiService} placeholder="http://localhost:5002" onChange={(e) => setDp({ piiService: e.target.value })} aria-label="PII service" /></Form.Item></Col>
+                    <Col xs={24} md={10}><Form.Item label="Identifier dictionaries" tooltip="Lists of your identifiers (customer or account numbers, deal or system names) imported from a file: only salted hashes are kept, never the list itself. Found values are replaced like the others (class: Your own terms)." style={{ marginBottom: 6 }}>
+                        <Button size="small" onClick={() => { agentsApi.dictionaries().then((r) => setDicts(r.dictionaries), (e) => message.error(errText(e))); }}>Dictionaries…</Button></Form.Item></Col>
+                </Row>
+            </>}
+        </Card>
+        <Card size="small" style={{ marginBottom: 8 }} title={<Space><Switch size="small" checked={rec.enabled || recRequired} disabled={recRequired} onChange={(v) => setRec({ enabled: v })} aria-label="Activity recording" />
+            <span>Full activity recording</span>{recRequired && <Tag bordered={false} color="blue">required by the repository's policy</Tag>}</Space>}
+            extra={<Button size="small" type="link" onClick={() => { agentsApi.recordings().then((r) => setRecs(r.recordings), (e) => message.error(errText(e))); }}>Recordings</Button>}>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: (rec.enabled || recRequired) ? 8 : 0 }}>
+                Records everything an agent does — prompts as sent, model calls, reasoning, every tool call with its arguments and result, approvals and decisions, errors and usage — including what the runtime itself never saves.
+                Values are masked as for the model; each line is chained to the one before (SHA-256), so a changed or removed line shows up.</Typography.Paragraph>
+            {(rec.enabled || recRequired) && <Row gutter={12}>
+                <Col xs={24} md={12}><Form.Item label="Keep recordings for" style={{ marginBottom: 8 }}><InputNumber size="small" min={1} max={3650} value={rec.retentionDays} onChange={(v) => setRec({ retentionDays: Number(v) || 90 })} addonAfter="days" aria-label="Retention days" /></Form.Item></Col>
+                <Col xs={24} md={12}><Form.Item label=" " style={{ marginBottom: 8 }}><Checkbox checked={rec.streaming} onChange={(e) => setRec({ streaming: e.target.checked })}>Also keep streaming pieces (large)</Checkbox></Form.Item></Col>
+                <Col xs={24}><Space align="center" style={{ marginBottom: 6 }}><Switch size="small" checked={rec.otel.enabled} onChange={(v) => setRec({ otel: { ...rec.otel, enabled: v } })} aria-label="OpenTelemetry export" /><span>Also send the runtime's OpenTelemetry (gen_ai spans and metrics) to your collector</span></Space></Col>
+                <Col xs={24}><Space align="center" style={{ marginBottom: 6 }}><Switch size="small" checked={rec.forward.enabled} onChange={(v) => setRec({ forward: { ...rec.forward, enabled: v } })} aria-label="Forward to SIEM" /><span>Also forward recordings and data-protection decisions to your SIEM or log collector (JSON lines over HTTPS)</span></Space></Col>
+                {rec.forward.enabled && <>
+                    <Col xs={24} md={12}><Form.Item label="Collector address" style={{ marginBottom: 8 }}><Input size="small" value={rec.forward.url} placeholder="https://siem.example.com/ingest" onChange={(e) => setRec({ forward: { ...rec.forward, url: e.target.value } })} aria-label="Forwarding address" /></Form.Item></Col>
+                    <Col xs={12} md={6}><Form.Item label="Header" tooltip="e.g. Authorization or X-Api-Key (optional)" style={{ marginBottom: 8 }}><Input size="small" value={rec.forward.header} placeholder="Authorization" onChange={(e) => setRec({ forward: { ...rec.forward, header: e.target.value } })} aria-label="Forwarding header" /></Form.Item></Col>
+                    <Col xs={12} md={6}><Form.Item label="Its value: Studio secret" tooltip="The name of a Studio secret (Secrets screen) holding the header value, e.g. Bearer …" style={{ marginBottom: 8 }}><Input size="small" value={rec.forward.secret} placeholder="SIEM_TOKEN" onChange={(e) => setRec({ forward: { ...rec.forward, secret: e.target.value } })} aria-label="Forwarding secret" /></Form.Item></Col>
+                    <Col xs={24} style={{ marginBottom: 8 }}><Space wrap>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{fwd ? `${fwd.pending} waiting to be sent${fwd.last ? ` · last attempt ${new Date(fwd.last.at).toLocaleTimeString()}: ${fwd.last.error ? fwd.last.error : `${fwd.last.sent} sent${fwd.last.status ? ` (HTTP ${fwd.last.status})` : ''}`}` : ''}` : 'Sent every 15 seconds and when a conversation finishes (after saving).'}</Typography.Text>
+                        <Button size="small" onClick={() => { agentsApi.forwardFlush().then((r) => { setFwd(r); if (r.result?.error || (r.result?.status && (r.result.status < 200 || r.result.status >= 300))) message.warning(`Not sent: ${r.result?.error ?? `HTTP ${r.result?.status}`}`); else message.success(`Sent ${r.result?.sent ?? 0}`); }, (e) => message.error(errText(e))); }}>Send now</Button></Space></Col>
+                </>}
+                {rec.otel.enabled && <>
+                    <Col xs={24} md={16}><Form.Item label="Collector address (OTLP/HTTP)" style={{ marginBottom: 8 }}><Input size="small" value={rec.otel.endpoint} placeholder="https://otel.example.com:4318" onChange={(e) => setRec({ otel: { ...rec.otel, endpoint: e.target.value } })} aria-label="Collector address" /></Form.Item></Col>
+                    <Col xs={24} md={8}><Form.Item label=" " style={{ marginBottom: 8 }}><Tooltip title="Prompts, responses and tool input/output go into the spans: only for a collector approved for that data"><Checkbox checked={rec.otel.captureContent} onChange={(e) => setRec({ otel: { ...rec.otel, captureContent: e.target.checked } })}>Include content</Checkbox></Tooltip></Form.Item></Col>
+                </>}
+            </Row>}
+        </Card>
+        <Modal open={!!log} title="What data protection caught" footer={null} width={860} onCancel={() => setLog(null)}>
+            {log && (log.length ? <Table size="small" rowKey={(r, i) => `${r.at}${i}`} dataSource={log} pagination={{ pageSize: 12, size: 'small' }} columns={[
+                { title: 'When', dataIndex: 'at', width: 150, render: (v: string) => new Date(v).toLocaleString() },
+                { title: 'Where', render: (_: unknown, r: DlpLogEventDef) => <span>{r.path === 'prompt' ? 'Message' : r.path === 'tool-output' ? `Result of ${r.tool}` : r.path === 'tool-input' ? `Call of ${r.tool}` : r.path}</span> },
+                { title: 'Action', dataIndex: 'action', width: 90, render: (v: string) => <Tag bordered={false} color={v === 'blocked' || v === 'denied' ? 'red' : v === 'warned' ? 'gold' : 'green'}>{v}</Tag> },
+                { title: 'Found', render: (_: unknown, r: DlpLogEventDef) => r.detail ?? r.findings.map((f) => `${f.count} × ${f.kind}`).join(', ') },
+            ]} /> : <Empty description="Nothing caught yet." />)}
+        </Modal>
+        <Modal open={!!recs} title="Activity recordings" footer={null} width={860} onCancel={() => { setRecs(null); setVerified({}); }}>
+            {recs && (recs.length ? <Table size="small" rowKey="session" dataSource={recs} pagination={{ pageSize: 10, size: 'small' }} columns={[
+                { title: 'Conversation', render: (_: unknown, r: AgentRecordingDef) => <Typography.Text ellipsis={{ tooltip: r.session }} style={{ maxWidth: 300 }}>{r.title ?? r.session}</Typography.Text> },
+                { title: 'Events', dataIndex: 'lines', width: 70 },
+                { title: 'Size', width: 80, render: (_: unknown, r: AgentRecordingDef) => bytes(r.bytes) },
+                { title: 'Updated', width: 150, render: (_: unknown, r: AgentRecordingDef) => new Date(r.updated).toLocaleString() },
+                { title: '', width: 210, render: (_: unknown, r: AgentRecordingDef) => <Space>
+                    <Button size="small" onClick={() => { agentsApi.verifyRecording(r.session).then((v) => setVerified((m) => ({ ...m, [r.session]: v.ok ? `Intact (${v.lines} events)` : `Broken at event ${v.brokenAt}: ${v.reason}` })), (e) => message.error(errText(e))); }}>Verify</Button>
+                    <Button size="small" onClick={() => { agentsApi.downloadRecording(r.session).catch((e) => message.error(errText(e))); }}>Download</Button>
+                    {verified[r.session] && <Tag bordered={false} color={verified[r.session].startsWith('Intact') ? 'green' : 'red'}>{verified[r.session]}</Tag>}</Space> },
+            ]} /> : <Empty description="No recordings yet: switch recording on and start a conversation." />)}
+        </Modal>
+        <Modal open={!!canaries} title="Canary values to plant" footer={null} width={720} onCancel={() => setCanaries(null)}>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>Put these fake values where real ones would be (a test data file, a configuration file, a database row of test data). They work nowhere. If one ever appears in what an agent sends to the model, it is stopped, and you see an alert in the conversation and the Studio's activity log.</Typography.Paragraph>
+            {canaries?.map((c) => <div key={c.value} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}><Tag bordered={false} style={{ width: 130 }}>{c.kind}</Tag><Typography.Text code copyable style={{ fontSize: 12 }}>{c.value}</Typography.Text></div>)}
+        </Modal>
+        <Modal open={!!pins} title="Tool servers and their approved configuration" footer={null} width={720} onCancel={() => setPins(null)}>
+            {pins && (pins.length ? <Table size="small" rowKey="name" pagination={false} dataSource={pins} columns={[
+                { title: 'Tool server', dataIndex: 'name' },
+                { title: 'State', render: (_: unknown, r: { name: string; pinnedAt: string | null; changed: boolean }) => r.changed ? <Tag color="red" bordered={false}>changed since approved: left out</Tag> : r.pinnedAt ? <Tag color="green" bordered={false}>approved {new Date(r.pinnedAt).toLocaleDateString()}</Tag> : <Tag bordered={false}>approved on its first use</Tag> },
+                { title: '', width: 160, render: (_: unknown, r: { name: string; pinnedAt: string | null; changed: boolean }) => r.changed ? <Popconfirm title={`Approve the new configuration of ${r.name}?`} description="Only if you (or your team) changed it on purpose." okText="Approve" onConfirm={() => { agentsApi.approveToolServer(r.name).then((x) => { setPins(x.servers); message.success('Approved.'); }, (e) => message.error(errText(e))); }}><Button size="small">Approve the change</Button></Popconfirm> : null },
+            ]} /> : <Empty description="No tool servers (Agents → Tool servers)." />)}
+        </Modal>
+        <Modal open={!!dicts} title="Identifier dictionaries" footer={null} width={760} onCancel={() => setDicts(null)}>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>Import a list of identifiers — one value per line, or a CSV file and the column to use. Only salted hashes of the values are kept on this computer; the file itself is not stored.</Typography.Paragraph>
+            <Space wrap style={{ marginBottom: 10 }}>
+                <Input size="small" style={{ width: 200 }} placeholder="Name, e.g. Customer numbers" value={dictForm.name} onChange={(e) => setDictForm({ ...dictForm, name: e.target.value })} aria-label="Dictionary name" />
+                <Input size="small" style={{ width: 160 }} placeholder="CSV column (optional)" value={dictForm.column} onChange={(e) => setDictForm({ ...dictForm, column: e.target.value })} aria-label="CSV column" />
+                <Upload accept=".csv,.txt,.tsv" showUploadList={false} beforeUpload={(f) => {
+                    if (!dictForm.name.trim()) { message.warning('Give the dictionary a name first.'); return false; }
+                    void f.text().then((text) => agentsApi.importDictionary({ name: dictForm.name.trim(), text, ...(dictForm.column.trim() ? { column: dictForm.column.trim() } : {}) }))
+                        .then((d) => { message.success(`Imported ${d.count} values (kept as hashes).`); setDictForm({ name: '', column: '' }); return agentsApi.dictionaries(); })
+                        .then((r) => setDicts(r.dictionaries), (e) => message.error(errText(e)));
+                    return false;
+                }}><Button size="small" type="primary">Import a file…</Button></Upload>
+            </Space>
+            {dicts && (dicts.length ? <Table size="small" rowKey="name" pagination={false} dataSource={dicts} columns={[
+                { title: 'Dictionary', dataIndex: 'name' },
+                { title: 'Values', dataIndex: 'count', width: 90 },
+                { title: 'Imported', width: 160, render: (_: unknown, r: DlpDictionaryDef) => new Date(r.created).toLocaleString() },
+                { title: '', width: 90, render: (_: unknown, r: DlpDictionaryDef) => <Popconfirm title={`Remove ${r.name}?`} okText="Remove" okButtonProps={{ danger: true }} onConfirm={() => { agentsApi.removeDictionary(r.name).then(() => agentsApi.dictionaries()).then((x) => setDicts(x.dictionaries), (e) => message.error(errText(e))); }}><Button size="small" danger type="text">Remove</Button></Popconfirm> },
+            ]} /> : <Empty description="No dictionaries yet." />)}
+        </Modal>
+    </>);
+}
+
+function SettingsCard({ status, onSaved, onReload, onOpenActivity }: { status: AgentStatusView | null; onSaved: (s: AgentStatus) => void; onReload: () => void; onOpenActivity?: () => void }) {
     const { message, modal } = App.useApp();
     const [s, setS] = React.useState<AgentSettingsDef | null>(status?.settings ?? null);
     const [keys, setKeys] = React.useState({ providerKey: '', copilotToken: '' });
@@ -215,6 +372,7 @@ function SettingsCard({ status, onSaved, onReload }: { status: AgentStatusView |
             <Row gutter={12} style={{ marginTop: 6 }}>
                 {ap('files', 'changes files')}{ap('studio', 'changes in the Studio')}{ap('shell', 'runs commands', true)}{ap('mcp', 'uses MCP tools (your Copilot settings)')}{ap('urls', 'fetches web pages')}
             </Row>
+            <ExtraFeatures s={s} setS={setS} pol={pol} onOpenActivity={onOpenActivity} />
             {saveErr && <Alert type="error" showIcon style={{ marginBottom: 8 }} message={saveErr} closable onClose={() => setSaveErr(null)} />}
             <Space><Button type="primary" size="small" loading={saving} disabled={!!modelProblem || !!urlProblem} onClick={() => void save()}>Save</Button>
                 {dirty && <><Tag color="gold" bordered={false}>unsaved</Tag><Button size="small" type="link" onClick={() => { setS(status!.settings); setKeys({ providerKey: '', copilotToken: '' }); setSaveErr(null); }}>Discard changes</Button></>}</Space>
@@ -232,7 +390,7 @@ export function Agents({ openPanel }: { openPanel: (sessionId: string) => void }
     // What was typed, restored from a draft kept by "Save" in the leave question (this browser tab only).
     const [values, setValues] = React.useState<Record<string, string>>(() => (open && readDrafts()[open]) || {});
     const [starting, setStarting] = React.useState(false);
-    const [tab, setTab] = useRememberedTab('agents', 'workflows', ['workflows', 'conversations', 'tools', 'setup'], 'agents');
+    const [tab, setTab] = useRememberedTab('agents', 'workflows', ['workflows', 'conversations', 'tools', 'setup', 'protection'], 'agents');
     const [sessionsRead, setSessionsRead] = React.useState(false);
     const refresh = React.useCallback(() => { api.agentSessions().then((r) => { setSessions(r.sessions); setSessionsRead(true); }).catch(() => {}); }, []);
     // A conversation's address (#/agents/conversations/<id>): opened in the panel; one that is not there is said
@@ -400,6 +558,7 @@ export function Agents({ openPanel }: { openPanel: (sessionId: string) => void }
                             </div>))}
                     </Card>) },
                 { key: 'tools', icon: <ApiOutlined />, label: <span>Tool servers</span>, children: <Card size="small"><ToolServers /></Card> },
+                { key: 'protection', icon: <SafetyCertificateOutlined />, label: <span>Protection &amp; activity</span>, children: tab === 'protection' ? <AgentProtection openSettings={() => setTab('setup')} openConversation={(id) => { navigate(['agents', 'conversations', id], true); openPanel(id); }} /> : null },
                 { key: 'setup', icon: <SettingOutlined />, label: <span>Setup &amp; settings</span>, children: (
                     <Row gutter={[12, 12]}>
                         <Col xs={24} xl={12}>
@@ -426,7 +585,7 @@ export function Agents({ openPanel }: { openPanel: (sessionId: string) => void }
                                     </Space></Card>}
                             </Space>
                         </Col>
-                        <Col xs={24} xl={12}><Card size="small" title="Settings"><SettingsCard status={status} onSaved={setStatus} onReload={reload} /></Card></Col>
+                        <Col xs={24} xl={12}><Card size="small" title="Settings"><SettingsCard status={status} onSaved={setStatus} onReload={reload} onOpenActivity={() => setTab('protection')} /></Card></Col>
                     </Row>) },
             ]} />
         </Space>

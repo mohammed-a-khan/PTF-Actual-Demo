@@ -123,6 +123,7 @@ import { findPii, Masker, maskKey, MaskRule } from '../testdata/mask';
 import { DataSnapshot, snapshotSlug } from '../testdata/snapshot';
 import { kebab } from '../framework/text';
 import { applyCandidates, CorrelationCandidate, findCandidates, replayOnce } from '../load/correlate';
+import { checkUserPath } from '../load/check';
 import { MockDefinition, mockFromOpenApi, mockProblems, RunningMock, startMock } from '../api/mock';
 import { locatorPolicy, locatorSupport } from '../framework/locators';
 import { selectSql } from '../db/schema';
@@ -355,6 +356,23 @@ function override(v: unknown): Override | undefined {
     if (v === undefined || v === null) return undefined;
     const o = v as Record<string, unknown>;
     return { reason: str(o.reason, 'override.reason', { max: 500 }), digest: str(o.digest, 'override.digest', { max: 64 }) };
+}
+
+/** A CSV text: its header row and rows (quoted fields with "" escapes; commas or semicolons). */
+function parseCsvText(text: string): { header: string[]; rows: string[][] } {
+    const sep = (text.split('\n')[0].match(/;/g)?.length ?? 0) > (text.split('\n')[0].match(/,/g)?.length ?? 0) ? ';' : ',';
+    const rows: string[][] = [];
+    let row: string[] = [], field = '', quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) { if (c === '"' && text[i + 1] === '"') { field += '"'; i++; } else if (c === '"') quoted = false; else field += c; }
+        else if (c === '"' && field === '') quoted = true;
+        else if (c === sep) { row.push(field); field = ''; }
+        else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(field); field = ''; if (row.some((x) => x.trim())) rows.push(row); row = []; }
+        else field += c;
+    }
+    row.push(field); if (row.some((x) => x.trim())) rows.push(row);
+    return { header: rows[0] ?? [], rows: rows.slice(1) };
 }
 
 export function createServer(opts: ServerOptions): StudioServer {
@@ -5314,9 +5332,9 @@ export function createServer(opts: ServerOptions): StudioServer {
         log('load.scenario.delete', `Deleted the load scenario file ${file}`, { file });
         return { ok: true };
     });
-    const loadInput = async (file: string, env?: string) => {
+    const loadInput = async (file: string, env?: string, override?: unknown) => {
         try {
-            const x = await prepareLoad(opts.repoRoot, file, env ? envParam(env) : undefined, (e) => secretsAsEnv(opts.store, { project: projectId, env: e }), dataRowsFor);
+            const x = await prepareLoad(opts.repoRoot, file, env ? envParam(env) : undefined, (e) => secretsAsEnv(opts.store, { project: projectId, env: e }), dataRowsFor, override);
             // Vault references in the configuration, read before the workers start.
             const se = secretsAsEnv(opts.store, { project: projectId, env: x.environment });
             for (const part of [x.input, ...(x.input.populations ?? [])]) {
@@ -5328,6 +5346,20 @@ export function createServer(opts: ServerOptions): StudioServer {
             return { project: x.project, environment: x.environment, sc: x.scenario, input: x.input };
         } catch (e) { throw new BadRequest((e as Error).message); }
     };
+    // "Check user path": one virtual user runs the path once (the editor's scenario, saved or not), every request in full.
+    app.post('/api/load/check', async (req) => {
+        const b = body(req);
+        const project = apiProject(b.project);
+        const file = typeof b.file === 'string' && b.file ? str(b.file, 'file', { max: 300 }) : `test/${project}/load/_check.load.json`;
+        if (!scenarioFileOk(file) || file.split('/')[1] !== project) throw new BadRequest('Not a load scenario of this project.');
+        const x = await loadInput(file, typeof b.env === 'string' ? b.env : undefined, b.scenario && typeof b.scenario === 'object' ? b.scenario : undefined);
+        const population = typeof b.population === 'string' && b.population ? b.population : undefined;
+        try {
+            const r = await checkUserPath(x.input, { connection: netConnection(), timeoutMs: Math.min(x.sc.timeout, 120_000), readFile: projectFileReader(opts.repoRoot), ...(population ? { population } : {}) });
+            log('load.check', `Checked the user path ${r.path} of ${x.sc.name} (${r.ok ? 'passed' : 'problems found'})`, { env: x.environment });
+            return { ...r, environment: x.environment };
+        } catch (e) { throw new BadRequest((e as Error).message); }
+    });
     /** Start a load test (this computer, or its load generators); `by` is shown in the activity log. */
     const startLoadRun = async (file: string, env: string | undefined, o: { local?: boolean; by?: string } = {}): Promise<LoadRunInfo> => {
         const x = await loadInput(file, env);
@@ -7664,6 +7696,8 @@ export function createServer(opts: ServerOptions): StudioServer {
     };
     const agents = new AgentHost({
         repoRoot: opts.repoRoot, home: agentHome, browser: studioBrowser,
+        // Forwarding to a SIEM and a local PII service: through the Studio's network settings (proxy, certificates).
+        http: async (method, url, headers, body, timeoutMs) => { const r = await send({ method, url, headers, body, missing: [] }, netConnection(), timeoutMs); return { status: r.status, body: r.body }; },
         // Reading the application's code: the Studio's Azure DevOps sign-in, only for its organization's own host.
         gitAuth: async (url) => {
             const t = adoTarget({});
@@ -7829,8 +7863,60 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (typeof b.providerKey === 'string') { if (b.providerKey) opts.store.setStudio(PROVIDER_KEY_SECRET, b.providerKey); else opts.store.deleteStudio(PROVIDER_KEY_SECRET); }
         if (typeof b.copilotToken === 'string') { if (b.copilotToken) opts.store.setStudio(COPILOT_TOKEN_SECRET, b.copilotToken); else opts.store.deleteStudio(COPILOT_TOKEN_SECRET); }
         try { await agents.saveSettings(s); } catch (e) { throw agentErr(e); }
-        log('agent.settings', `Changed the agent settings (${s.provider === 'custom' ? `${s.custom?.type} model ${s.model}` : `GitHub Copilot, ${s.model}`})`);
+        log('agent.settings', `Changed the agent settings (${s.provider === 'custom' ? `${s.custom?.type} model ${s.model}` : `GitHub Copilot, ${s.model}`}; data protection ${s.dataProtection?.enabled ? `on (${s.dataProtection.mode})` : 'off'}; activity recording ${s.recorder?.enabled ? 'on' : 'off'})`);
         return agents.status();
+    });
+    // ---- Data protection decisions (no values) and activity recordings of agent conversations.
+    app.get('/api/agents/data-protection/log', async () => ({ events: agents.dlpAudit.recent(300) }));
+    // The Protection & activity screen: features, what they did over a period, alerts, every decision, recordings.
+    app.get('/api/agents/protection', async (req) => { const d = Number((req.query as Record<string, string>).days); return agents.protectionOverview(Number.isInteger(d) && d >= 0 && d <= 3650 ? d : 7); });
+    // Canary values to plant (fake secrets: one reaching an agent's model is stopped and raised).
+    app.get('/api/agents/data-protection/canaries', async () => ({ canaries: agents.dlpStore.canaries() }));
+    // Identifier dictionaries: imported values are kept only as salted hashes.
+    app.get('/api/agents/data-protection/dictionaries', async () => ({ dictionaries: agents.dlpStore.dictionaries() }));
+    app.post('/api/agents/data-protection/dictionaries', async (req) => {
+        const b = body(req);
+        const name = str(b.name, 'name', { max: 60 });
+        const text = str(b.text, 'text', { max: 200 * 1024 * 1024 });
+        const column = typeof b.column === 'string' && b.column.trim() ? b.column.trim() : null;
+        // A list (one value per line) or a CSV: the named column, else every cell.
+        const lines = text.split(/\r?\n/).filter((l) => l.trim());
+        let values: string[];
+        if (column) {
+            const parsed = parseCsvText(text);
+            const idx = parsed.header.findIndex((h) => h.trim().toLowerCase() === column.toLowerCase());
+            if (idx < 0) throw new BadRequest(`No column "${column}" in the file (columns: ${parsed.header.slice(0, 20).join(', ')}).`);
+            values = parsed.rows.map((r) => r[idx] ?? '');
+        } else values = lines.flatMap((l) => (l.includes(',') ? parseCsvText(l).header : [l]));
+        try { const info = agents.dlpStore.importDictionary(name, values); log('agent.dlp.dictionary', `Imported the identifier dictionary ${info.name} (${info.count} values, kept as hashes)`); return info; }
+        catch (e) { throw new BadRequest((e as Error).message); }
+    });
+    app.delete('/api/agents/data-protection/dictionaries/:name', async (req) => {
+        const name = str((req.params as { name: string }).name, 'name', { max: 60 });
+        const removed = agents.dlpStore.removeDictionary(name);
+        if (removed) log('agent.dlp.dictionary', `Removed the identifier dictionary ${name}`);
+        return { removed };
+    });
+    // Tool-server pinning: which changed since approved; approve the current configuration.
+    app.get('/api/agents/data-protection/tool-servers', async () => ({ servers: agents.toolServerPins() }));
+    app.post('/api/agents/data-protection/tool-servers/:name/approve', async (req) => {
+        try { agents.repinToolServer(str((req.params as { name: string }).name, 'name', { max: 100 })); } catch (e) { throw new BadRequest((e as Error).message); }
+        return { servers: agents.toolServerPins() };
+    });
+    // Forwarding: what waits, the last attempt; send now.
+    app.get('/api/agents/recordings/forwarding', async () => agents.forwardStatus());
+    app.post('/api/agents/recordings/forwarding/flush', async () => ({ result: await agents.flushForward(), ...agents.forwardStatus() }));
+    app.get('/api/agents/recordings', async () => {
+        const titles = new Map(agents.list().map((x) => [x.id.replace(/[^\w-]/g, '_'), x.title]));
+        return { recordings: agents.recorder.list().map((r) => ({ ...r, title: titles.get(r.session) ?? null })) };
+    });
+    app.get('/api/agents/recordings/:id/verify', async (req) => agents.recorder.verify(str((req.params as { id: string }).id, 'id', { max: 120 })));
+    app.get('/api/agents/recordings/:id', async (req, reply) => {
+        const id = str((req.params as { id: string }).id, 'id', { max: 120 });
+        const text = agents.recorder.read(id);
+        if (text === null) throw new BadRequest('No recording of that conversation.');
+        log('agent.recording.export', `Exported the activity recording of conversation ${id}`);
+        return reply.header('content-type', 'application/x-ndjson; charset=utf-8').header('content-disposition', `attachment; filename="agent-recording-${id.replace(/[^\w-]/g, '_')}.jsonl"`).send(text);
     });
     app.post('/api/agents/context', async (req) => { const b = body(req); agents.setContext((b.context && typeof b.context === 'object' ? b.context : {}) as Record<string, unknown>); return { ok: true }; });
     // ---- Tool servers: the outside MCP servers agents use (Agents → Tool servers).

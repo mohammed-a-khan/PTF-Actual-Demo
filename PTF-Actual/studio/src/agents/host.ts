@@ -21,6 +21,13 @@ import { getAgent, profileOf, TOOL_GROUPS, type AgentProfile } from './builder';
 import { EXTERNAL_TOOLS, INJECTION_RULE, RUNTIME_EXTERNAL, scanForInjection, untrusted, warning, type InjectionFinding } from './injection';
 import { installedVersion, RuntimeInstaller, SDK_TESTED_VERSION } from './runtime';
 import { checkVersion, fileVersion } from './version';
+import * as os from 'os';
+import { applyDataProtectionPolicy, DataProtectionPolicy, DataProtectionSettings, dataProtectionProblem, DEFAULT_DATA_PROTECTION, describe, DlpAudit, DlpVault, mapStrings, mergeFindings, pathsIn, protect, protectedMatch, readDataProtection } from './dlp';
+import { AgentRecorder, DEFAULT_RECORDER, Forwarder, forwardProblem, otelEndpointProblem, otelEnv, readRecorder, RecorderSettings } from './recorder';
+import { DlpStore, type DlpAuditEvent, type Finding, type ScanResult } from './dlp';
+import { egressVerdict, hostAllowed } from './egress';
+import { spawn } from 'child_process';
+import { createHash } from 'crypto';
 
 export type Approval = 'ask' | 'auto';
 export interface AgentSettings {
@@ -29,11 +36,16 @@ export interface AgentSettings {
     reasoningEffort?: 'low' | 'medium' | 'high';
     custom?: { type: 'openai' | 'azure' | 'anthropic'; baseUrl: string; wireApi?: 'completions' | 'responses'; azureApiVersion?: string };
     approvals: { files: Approval | 'deny'; shell: Approval | 'deny'; mcp: Approval | 'deny'; studio: Approval | 'deny'; urls: Approval | 'deny' };
+    /** Data protection (DLP) for what agents send to the model: an extra feature, off by default (dlp.ts). */
+    dataProtection: DataProtectionSettings;
+    /** Full activity recording of agent conversations: an extra feature, off by default (recorder.ts). */
+    recorder: RecorderSettings;
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
     provider: 'copilot', model: 'auto',
     approvals: { files: 'ask', shell: 'ask', mcp: 'ask', studio: 'ask', urls: 'ask' },
+    dataProtection: DEFAULT_DATA_PROTECTION, recorder: DEFAULT_RECORDER,
 };
 
 /**
@@ -63,6 +75,10 @@ export interface AgentPolicy {
     mcp?: boolean;
     /** Tool servers (MCP) agents may use: false none; a list: only these names; absent: all that are added. */
     toolServers?: boolean | string[];
+    /** Data protection the repository requires (on for everyone, at least this strict). */
+    dataProtection?: DataProtectionPolicy;
+    /** Activity recording the repository requires. */
+    recorder?: { required?: boolean; retentionDays?: number };
     /** Shown to people in the Studio (e.g. who to ask). */
     note?: string;
     /** The agents runtime version the Studio installs (x.y.z): the one the team tested. */
@@ -84,7 +100,8 @@ export function applyPolicy(s: AgentSettings, p: AgentPolicy | null): { settings
         const cur = approvals[k] as keyof typeof RANK;
         if (v && RANK[v] > RANK[cur]) (approvals as Record<string, string>)[k] = v;
     }
-    return { settings: { ...s, approvals }, problems };
+    const recorder = p.recorder?.required ? { ...s.recorder, enabled: true, ...(p.recorder.retentionDays && p.recorder.retentionDays > s.recorder.retentionDays ? { retentionDays: p.recorder.retentionDays } : {}) } : s.recorder;
+    return { settings: { ...s, approvals, dataProtection: applyDataProtectionPolicy(s.dataProtection, p.dataProtection), recorder }, problems };
 }
 
 /**
@@ -201,6 +218,8 @@ interface SessionState {
     usage: Usage;
     /** The conversation could not be written to disk (said once in it). */
     saveFailed?: boolean;
+    /** Data protection: placeholders of this conversation (values only in memory). */
+    vault?: DlpVault;
     /** Prompt injection seen in content from outside: from then on every change asks the person (injection.ts). */
     taint?: Array<{ at: string; source: string; findings: InjectionFinding[] }>;
 }
@@ -310,6 +329,8 @@ export interface HostDeps {
     probeToolServer?: (name: string, timeoutMs: number) => Promise<{ ok: boolean; error?: string }>;
     /** The Studio's Azure DevOps sign-in for an application repository of its organization (see ToolDeps.gitAuth). */
     gitAuth?: ToolDeps['gitAuth'];
+    /** An HTTP request through the Studio's network settings (proxy, certificates): forwarding to a SIEM, a local PII service. */
+    http?: (method: 'POST', url: string, headers: Record<string, string>, body: string, timeoutMs: number) => Promise<{ status: number; body: string }>;
 }
 
 /** The runtime's built-in tools that run commands (bash on Linux and macOS, PowerShell on Windows). */
@@ -402,6 +423,171 @@ export class AgentHost {
         this.settingsFile = path.join(d.home, 'agents.json');
         this.listFile = path.join(d.home, 'agent-sessions.json');
         this.installer = new RuntimeInstaller(d.runtimeDir ?? path.join(d.home, 'agents-runtime'));
+        this.dlpAudit = new DlpAudit(path.join(d.home, 'agent-dlp'));
+        this.dlpStore = new DlpStore(path.join(d.home, 'agent-dlp'), this.dlpAudit);
+        this.recorder = new AgentRecorder(path.join(d.home, 'agent-recordings'));
+        this.forwarder = new Forwarder(path.join(d.home, 'agent-recordings', '.forward-queue.jsonl'), async (url, headers, body) => {
+            if (!this.d.http) throw new Error('No network access for forwarding.');
+            return (await this.d.http('POST', url, headers, body, 20_000)).status;
+        });
+        try { this.recorder.prune(this.effective().settings.recorder.retentionDays); } catch { /* no settings yet */ }
+        // Forwarding: what waits is sent every 15 seconds (and when a conversation goes idle).
+        const t = setInterval(() => { void this.flushForward().catch(() => undefined); }, 15_000);
+        t.unref?.();
+    }
+
+    /**
+     * What the Protection & activity screen shows: the features and what is on, what they did over a period (checked,
+     * found, replaced, blocked, refused, asked, approved), alerts that need someone, every decision with its
+     * conversation, the recordings (with their chain checked) and forwarding.
+     */
+    protectionOverview(days = 7) {
+        const st = this.effective().settings;
+        const pol = this.policy();
+        const from = days > 0 ? new Date(Date.now() - days * 86_400_000).toISOString() : '1970-01-01T00:00:00.000Z';
+        const events = this.dlpAudit.since(from);
+        const titles = new Map(this.list().map((x) => [x.id, x.title]));
+        const sumFindings = (e: DlpAuditEvent) => e.findings.reduce((n, f) => n + f.count, 0);
+        const byClass: Record<string, number> = {}, byKind: Record<string, number> = {}, byAction: Record<string, number> = {};
+        for (const e of events) { byAction[e.action] = (byAction[e.action] ?? 0) + 1; for (const f of e.findings) { byClass[f.cls] = (byClass[f.cls] ?? 0) + f.count; byKind[f.kind] = (byKind[f.kind] ?? 0) + f.count; } }
+        const n = (f: (e: DlpAuditEvent) => boolean) => events.filter(f).length;
+        const canary = (e: DlpAuditEvent) => /canary/.test(e.detail ?? '');
+        const highlights = {
+            messagesRedacted: n((e) => e.path === 'prompt' && e.action === 'redacted'),
+            messagesBlocked: n((e) => e.path === 'prompt' && e.action === 'blocked'),
+            messagesWarned: n((e) => e.path === 'prompt' && e.action === 'warned'),
+            toolResultsMasked: n((e) => e.path === 'tool-output' && e.action === 'redacted'),
+            toolResultsWithheld: n((e) => e.path === 'tool-output' && e.action === 'blocked'),
+            valuesProtected: events.filter((e) => e.action === 'redacted' || e.action === 'blocked').reduce((x, e) => x + sumFindings(e), 0),
+            filesRefused: n((e) => e.action === 'denied' && /protected path/.test(e.detail ?? '')),
+            outboundAsked: n((e) => e.action === 'asked'),
+            outboundApproved: n((e) => e.action === 'allowed'),
+            outboundRefused: n((e) => e.action === 'denied' && /(sending out|outbound|rejected|refused \(unattended\))/.test(e.detail ?? '')),
+            canaryAlerts: n(canary),
+            serversLeftOut: n((e) => /tool server changed/.test(e.detail ?? '')),
+            runtimeCopiesRemoved: n((e) => e.action === 'purged'),
+        };
+        const checked = this.dlpAudit.counted(from.slice(0, 10));
+        const alerts: Array<{ level: 'error' | 'warning'; text: string; at?: string; session?: string }> = [];
+        for (const e of events.filter(canary).slice(-10)) alerts.push({ level: 'error', text: `A canary value was about to go to the model (${e.path === 'prompt' ? 'in a message' : `in the result of ${e.tool ?? 'a tool'}`}); it was stopped. Find out where the planted value was copied from.`, at: e.at, session: e.session });
+        const pins = st.dataProtection.enabled && st.dataProtection.pinToolServers ? this.toolServerPins() : [];
+        for (const p of pins.filter((x) => x.changed)) alerts.push({ level: 'warning', text: `Tool server ${p.name} changed since it was approved and is left out of conversations until the change is approved.` });
+        const fwd = this.forwardStatus();
+        if (st.recorder.enabled && st.recorder.forward.enabled && fwd.last && (fwd.last.error || (fwd.last.status && (fwd.last.status < 200 || fwd.last.status >= 300)))) alerts.push({ level: 'warning', text: `Forwarding to the collector failed (${fwd.last.error ?? `HTTP ${fwd.last.status}`}); ${fwd.pending} lines wait and are sent again.`, at: fwd.last.at });
+        if (st.dataProtection.enabled && st.dataProtection.piiService && this.piiState && !this.piiState.ok) alerts.push({ level: 'warning', text: `The PII service ${st.dataProtection.piiService} did not answer (${this.piiState.error ?? 'no answer'}); only the built-in detectors are used.`, at: this.piiState.at });
+        const recordings = this.recorder.list().map((r) => ({ ...r, title: titles.get(r.session) ?? null }));
+        const verified = recordings.slice(0, 25).map((r) => ({ session: r.session, ...this.recorder.verify(r.session) }));
+        for (const v of verified.filter((x) => !x.ok && x.lines)) alerts.push({ level: 'error', text: `The recording of "${titles.get(v.session) ?? v.session}" does not verify (event ${v.brokenAt}: ${v.reason}): it was changed after it was written.`, session: v.session });
+        return {
+            period: { days, from },
+            features: {
+                dataProtection: { ...st.dataProtection, required: !!pol?.dataProtection?.required, dictionaries: this.dlpStore.dictionaries().length, canaryValues: st.dataProtection.canaries ? this.dlpStore.canaries().length : 0, piiServiceState: this.piiState },
+                recorder: { enabled: st.recorder.enabled, required: !!pol?.recorder?.required, retentionDays: st.recorder.retentionDays, streaming: st.recorder.streaming, otel: { enabled: st.recorder.otel.enabled, endpoint: st.recorder.otel.endpoint, captureContent: st.recorder.otel.captureContent }, forward: { enabled: st.recorder.forward.enabled, url: st.recorder.forward.url } },
+            },
+            checked, highlights, byAction, byClass, byKind, alerts,
+            events: events.slice(-1000).reverse().map((e) => ({ ...e, title: titles.get(e.session) ?? null })),
+            recordings: recordings.map((r) => { const v = verified.find((x) => x.session === r.session); return { ...r, ...(v ? { intact: v.ok } : {}) }; }),
+            forwarding: fwd, toolServers: pins,
+        };
+    }
+
+    readonly dlpStore: DlpStore;
+    readonly forwarder: Forwarder;
+    private lastForward: { at: string; sent: number; left: number; status?: number; error?: string } | null = null;
+
+    /** Send the forwarding queue now (recording on, forwarding on and set up). */
+    async flushForward() {
+        const f = this.effective().settings.recorder;
+        if (!f.enabled || !f.forward.enabled || forwardProblem(f.forward)) return null;
+        const headers: Record<string, string> = {};
+        if (f.forward.header) { const v = this.d.secret(f.forward.secret); if (!v) { this.lastForward = { at: new Date().toISOString(), sent: 0, left: this.forwarder.pending(), error: `The secret ${f.forward.secret} is not set.` }; return this.lastForward; } headers[f.forward.header] = v; }
+        const r = await this.forwarder.flush(f.forward.url, headers);
+        this.lastForward = { at: new Date().toISOString(), ...r };
+        return this.lastForward;
+    }
+    forwardStatus() { return { pending: this.forwarder.pending(), last: this.lastForward }; }
+
+    /** A data-protection decision: the local log, the recording (when on) and the forwarding queue (when on). */
+    private auditDlp(s: SessionState | null, e: Parameters<DlpAudit['write']>[0]) {
+        this.dlpAudit.write(e);
+        const rec = this.effective().settings.recorder;
+        if (s) this.recordEvent(s, { type: 'studio.data_protection', data: { path: e.path, action: e.action, tool: e.tool, findings: e.findings, detail: e.detail } });
+        if (rec.enabled && rec.forward.enabled) this.forwarder.enqueue([{ source: 'cs-test-studio', kind: 'data-protection', at: e.at, session: e.session, path: e.path, action: e.action, tool: e.tool, findings: e.findings, fingerprints: (e.values ?? []).map((v) => this.dlpAudit.fingerprint(v)), detail: e.detail }]);
+    }
+
+    /** A canary value went towards the model: stopped already (protect blocks it); raised loudly. */
+    private canaryAlert(s: SessionState, where: string) {
+        this.push(s, { type: 'error', text: `Canary value detected in ${where}: one of the planted fake secrets was about to go to the model. It was stopped. Someone or something copied it from a place it was planted — check where this data came from.` });
+        this.d.log('agent.dlp.canary', `Canary value detected in ${where} (${s.title})`, { agentSession: s.id });
+    }
+
+    /** Findings of the local PII service (Presidio analyzer API) for a text: names and other entities in free text. */
+    private piiWarned = false;
+    /** The local PII service as last seen: answering, or why not. */
+    piiState: { ok: boolean; at: string; error?: string } | null = null;
+    private async piiFindings(text: string): Promise<Finding[]> {
+        const dp = this.effective().settings.dataProtection;
+        if (!dp.piiService || !this.d.http || !text.trim() || text.length > 200_000) return [];
+        const MAP: Record<string, { cls: Finding['cls']; label: string }> = {
+            PERSON: { cls: 'personal', label: 'NAME' }, EMAIL_ADDRESS: { cls: 'personal', label: 'EMAIL' }, PHONE_NUMBER: { cls: 'personal', label: 'PHONE' }, US_SSN: { cls: 'personal', label: 'SSN' },
+            UK_NHS: { cls: 'personal', label: 'ID' }, US_PASSPORT: { cls: 'personal', label: 'ID' }, US_DRIVER_LICENSE: { cls: 'personal', label: 'ID' }, NRP: { cls: 'personal', label: 'ID' }, MEDICAL_LICENSE: { cls: 'personal', label: 'ID' },
+            CREDIT_CARD: { cls: 'financial', label: 'CARD' }, IBAN_CODE: { cls: 'financial', label: 'IBAN' }, US_BANK_NUMBER: { cls: 'financial', label: 'ACCOUNT' }, CRYPTO: { cls: 'financial', label: 'WALLET' },
+            IP_ADDRESS: { cls: 'network', label: 'IP' },
+        };
+        try {
+            const url = new URL('analyze', dp.piiService.endsWith('/') ? dp.piiService : `${dp.piiService}/`).toString();
+            const r = await this.d.http('POST', url, { 'content-type': 'application/json' }, JSON.stringify({ text, language: 'en', score_threshold: 0.6 }), 5000);
+            if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`);
+            const list = JSON.parse(r.body) as Array<{ entity_type: string; start: number; end: number; score: number }>;
+            this.piiState = { ok: true, at: new Date().toISOString() };
+            return list.filter((x) => MAP[x.entity_type] && x.score >= 0.6 && x.end > x.start).map((x) => ({ cls: MAP[x.entity_type].cls, kind: `service:${x.entity_type.toLowerCase()}`, label: MAP[x.entity_type].label, start: x.start, end: x.end, value: text.slice(x.start, x.end) }));
+        } catch (e) {
+            // Not reachable: the built-in detectors still run; said once in the Studio log.
+            this.piiState = { ok: false, at: new Date().toISOString(), error: (e as Error).message.slice(0, 200) };
+            if (!this.piiWarned) { this.piiWarned = true; this.d.log('agent.dlp.pii-service', `The PII service ${dp.piiService} did not answer (${(e as Error).message}); the built-in detectors are used.`); }
+            return [];
+        }
+    }
+
+    /** protectText, plus the local PII service's findings (when one is set). */
+    private async protectTextAsync(s: SessionState, text: string, mode?: DataProtectionSettings['mode']): Promise<ScanResult> {
+        const dp = this.effective().settings.dataProtection;
+        if (!dp.enabled || !dp.piiService) return this.protectText(s, text, mode);
+        const masked = this.d.mask ? this.d.mask(text) : text;
+        const extra = await this.piiFindings(masked);
+        return this.protectText(s, text, mode, extra);
+    }
+
+    readonly dlpAudit: DlpAudit;
+    readonly recorder: AgentRecorder;
+    /** Conversations whose runtime copy is removed when they end (data protection). */
+    private purgeOnEnd = new Set<string>();
+
+    /** The runtime's own folder of a conversation (it keeps the raw prompt and tool output there). */
+    private runtimeSessionDir(id: string) { return path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'session-state', id.replace(/[^\w-]/g, '_')); }
+    private purgeRuntimeCopy(id: string) {
+        if (!this.purgeOnEnd.delete(id)) return;
+        const dir = this.runtimeSessionDir(id);
+        const existed = fs.existsSync(dir);
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* not there */ }
+        if (existed) this.auditDlp(null, { at: new Date().toISOString(), session: id, path: 'runtime', action: 'purged', findings: [], values: [], detail: 'the runtime\'s own copy of the conversation (raw tool output) was removed' });
+    }
+
+    /** Text as the model may see it: the Studio's secrets masked, then data protection (when on). */
+    private protectText(s: SessionState, text: string, mode?: DataProtectionSettings['mode'], extra?: Finding[]): ScanResult {
+        const dp = this.effective().settings.dataProtection;
+        const masked = this.d.mask ? this.d.mask(text) : text;
+        if (!dp.enabled) return { text: masked, findings: [], values: [], blocked: false, total: 0 };
+        s.vault ??= new DlpVault();
+        return protect(masked, dp, s.vault, [], mode, { ...(dp.canaries ? { canaries: this.dlpStore.canaries().map((c) => c.value) } : {}), dictionary: (t) => this.dlpStore.match(t), ...(extra?.length ? { extra } : {}) });
+    }
+
+    /** Record a runtime event (activity recording on): strings masked as for the model, always in redact mode. */
+    private recordEvent(s: SessionState, e: { type: string; data?: unknown; id?: string; parentId?: string | null; agentId?: string; ephemeral?: boolean }) {
+        const rec = this.effective().settings.recorder;
+        if (!rec.enabled) return;
+        const line = this.recorder.record(s.id, e, { mask: (t) => this.protectText(s, t, 'redact').text, streaming: rec.streaming });
+        if (line && rec.forward.enabled) this.forwarder.enqueue([{ source: 'cs-test-studio', kind: 'agent-activity', ...line }]);
     }
 
     private sdk(problems?: string[]) { return loadSdk(this.d.repoRoot, this.installer.folder, problems); }
@@ -573,15 +759,16 @@ export class AgentHost {
     effective() { return applyPolicy(this.settings(), this.policy()); }
 
     settings(): AgentSettings {
-        try { const s = JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')) as Partial<AgentSettings>; return { ...DEFAULT_AGENT_SETTINGS, ...s, approvals: { ...DEFAULT_AGENT_SETTINGS.approvals, ...(s.approvals ?? {}) } }; }
-        catch { return { ...DEFAULT_AGENT_SETTINGS }; }
+        try { const s = JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')) as Partial<AgentSettings>; return { ...DEFAULT_AGENT_SETTINGS, ...s, approvals: { ...DEFAULT_AGENT_SETTINGS.approvals, ...(s.approvals ?? {}) }, dataProtection: readDataProtection(s.dataProtection), recorder: readRecorder(s.recorder) }; }
+        catch { return { ...DEFAULT_AGENT_SETTINGS, dataProtection: readDataProtection(undefined), recorder: readRecorder(undefined) }; }
     }
 
     /** The version of the settings file (the screen sends it back when it saves). */
     settingsVersion(): string { return fileVersion(this.settingsFile); }
 
     /** Save the settings; `version`: the one the screen read (refused when they changed since, e.g. in another tab). */
-    async saveSettings(s: AgentSettings, version?: string) {
+    async saveSettings(input: Omit<AgentSettings, 'dataProtection' | 'recorder'> & Partial<Pick<AgentSettings, 'dataProtection' | 'recorder'>>, version?: string) {
+        const s = input as AgentSettings;
         checkVersion(this.settingsVersion(), version, 'the agent settings');
         if (!['copilot', 'custom'].includes(s.provider)) throw new Error('Model provider: copilot or custom.');
         if (s.provider === 'custom') {
@@ -597,6 +784,12 @@ export class AgentHost {
         if (String(s.model).length > MODEL_MAX) throw new Error(`Model: at most ${MODEL_MAX} characters (it has ${String(s.model).length}).`);
         if (!/^[\w.:/@-]{1,120}$/.test(s.model)) throw new Error(`Model: a model or deployment name, up to ${MODEL_MAX} letters, digits and . _ : / @ - (no spaces), not "${s.model.slice(0, 40)}${s.model.length > 40 ? '…' : ''}".`);
         for (const [k, v] of Object.entries(s.approvals ?? {})) if (!['ask', 'auto', 'deny'].includes(String(v))) throw new Error(`Approval for ${k}: ask or auto.`);
+        s.dataProtection = readDataProtection(s.dataProtection);
+        const dpProblem = dataProtectionProblem(s.dataProtection);
+        if (dpProblem) throw new Error(`Data protection: ${dpProblem}`);
+        s.recorder = readRecorder(s.recorder);
+        if (s.recorder.enabled && s.recorder.otel.enabled) { const p = otelEndpointProblem(s.recorder.otel.endpoint); if (p) throw new Error(`Activity recording, OpenTelemetry: ${p}`); }
+        if (s.recorder.enabled && s.recorder.forward.enabled) { const p = forwardProblem(s.recorder.forward); if (p) throw new Error(`Activity recording, forwarding: ${p}`); }
         fs.mkdirSync(this.d.home, { recursive: true });
         fs.writeFileSync(this.settingsFile, JSON.stringify(s, null, 2));
         // A new provider or token takes effect with a new runtime.
@@ -610,6 +803,8 @@ export class AgentHost {
         this.client = null;
         for (const s of this.sessions.values()) { try { await s.sdk?.disconnect(); } catch { /* gone */ } s.sdk = null; }
         if (c) { try { await c.stop(); } catch { /* gone */ } }
+        // Data protection: the runtime's raw copies of the conversations go with the runtime.
+        for (const id of [...this.purgeOnEnd]) this.purgeRuntimeCopy(id);
     }
 
     private async ensureClient() {
@@ -624,7 +819,7 @@ export class AgentHost {
             const client = new loaded.sdk.CopilotClient({
                 workingDirectory: this.d.repoRoot, logLevel: 'warning',
                 // The company network: the Studio's proxy and certificates (Settings → Network).
-                env: { ...process.env, ...(this.d.runtimeEnv?.() ?? {}), COPILOT_TELEMETRY_DISABLED: process.env.COPILOT_TELEMETRY_DISABLED ?? 'true' } as Record<string, string>,
+                env: { ...process.env, ...(this.d.runtimeEnv?.() ?? {}), COPILOT_TELEMETRY_DISABLED: process.env.COPILOT_TELEMETRY_DISABLED ?? 'true', ...otelEnv(s.recorder) } as Record<string, string>,
                 ...(s.provider === 'custom' ? { useLoggedInUser: false } : token ? { gitHubToken: token } : {}),
             });
             await client.start();
@@ -785,6 +980,51 @@ export class AgentHost {
     /** Recent probes of tool servers (name → when and how): a session does not wait on a server checked a moment ago. */
     private probes = new Map<string, { at: number; ok: boolean; error?: string; running?: Promise<{ ok: boolean; error?: string }> }>();
 
+    // ---- Tool-server pinning (data protection): each server runs only with the configuration that was approved.
+    private pinsFile() { return path.join(this.d.home, 'agent-mcp-pins.json'); }
+    private readPins(): Record<string, { hash: string; at: string }> { try { return JSON.parse(fs.readFileSync(this.pinsFile(), 'utf8')); } catch { return {}; } }
+    private writePins(p: Record<string, { hash: string; at: string }>) { fs.mkdirSync(this.d.home, { recursive: true }); fs.writeFileSync(this.pinsFile(), JSON.stringify(p, null, 1), { mode: 0o600 }); }
+    /** A server's configuration as pinned: command, arguments, address, tools… (secret values left out, so rotating one is not a change). */
+    static serverFingerprint(config: Record<string, unknown>): string {
+        const canon = (v: unknown, key = ''): unknown => {
+            if (Array.isArray(v)) return v.map((x) => canon(x));
+            if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, /^(env|headers)$/i.test(key) ? '<value>' : canon((v as Record<string, unknown>)[k], k)]));
+            return /^(env|headers)$/i.test(key) ? '<value>' : v;
+        };
+        const c = { ...config } as Record<string, unknown>;
+        for (const k of ['env', 'headers']) if (c[k] && typeof c[k] === 'object') c[k] = Object.keys(c[k] as object).sort();
+        return createHash('sha256').update(JSON.stringify(canon(c))).digest('hex');
+    }
+    /** Every allowed tool server: pinned, and whether its configuration changed since. */
+    toolServerPins() {
+        const pins = this.readPins();
+        return this.allowedServers().map((x) => { const now = AgentHost.serverFingerprint(x.config); const pin = pins[x.name]; return { name: x.name, pinnedAt: pin?.at ?? null, changed: !!pin && pin.hash !== now }; });
+    }
+    /** Approve a tool server's current configuration (after it changed). */
+    repinToolServer(name: string) {
+        const x = this.allowedServers().find((y) => y.name === name);
+        if (!x) throw new Error(`No tool server named ${name}.`);
+        const pins = this.readPins(); pins[name] = { hash: AgentHost.serverFingerprint(x.config), at: new Date().toISOString() }; this.writePins(pins);
+        this.d.log('agent.mcp.pin', `Approved the current configuration of tool server ${name}`);
+    }
+    private pinnedServers<T extends { name: string; config: Record<string, unknown> }>(s: SessionState, servers: T[]): T[] {
+        const dp = this.effective().settings.dataProtection;
+        if (!dp.enabled || !dp.pinToolServers || !servers.length) return servers;
+        const pins = this.readPins();
+        let changed = false;
+        const ok = servers.filter((x) => {
+            const now = AgentHost.serverFingerprint(x.config);
+            const pin = pins[x.name];
+            if (!pin) { pins[x.name] = { hash: now, at: new Date().toISOString() }; changed = true; return true; }
+            if (pin.hash === now) return true;
+            this.push(s, { type: 'info', text: `Tool server ${x.name} changed since it was approved (its command, arguments or address): it is left out of this conversation. Approve the change under Agents → Setup & settings → Data protection.` });
+            this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: x.name, action: 'denied', findings: [], values: [], detail: 'tool server changed since approved' });
+            return false;
+        });
+        if (changed) this.writePins(pins);
+        return ok;
+    }
+
     /**
      * The tool servers a session starts: each answered a quick start (TOOL_SERVER_START_MS) lately; one that did not
      * is left out, and the conversation says which and why (the runtime itself would wait two minutes for it).
@@ -936,6 +1176,139 @@ How to work:
 - Be precise and brief in answers; say what you changed and what the person should check.${this.teamMemory() ? `\n\nThe team's notes for agents (${TEAM_MEMORY_FILE}; follow them):\n${this.teamMemory()}` : ''}${workflow ? `\n\nTask: ${workflow}` : ''}`;
     }
 
+    /** Run a command for an agent (data protection's command tool): checks, approval, the command, its output checked. */
+    private async runScannedCommand(s: SessionState, command: string, timeoutS: number, cwdArg: string | undefined, base: string, shellDecision: (c: string) => Promise<{ ok: true } | { ok: false; feedback: string }>, unattended: boolean): Promise<{ textResultForLlm: string; resultType: 'success' | 'failure' }> {
+        const dp = this.effective().settings.dataProtection;
+        if (!command.trim()) return { textResultForLlm: 'No command given.', resultType: 'failure' };
+        for (const p of pathsIn({ command })) {
+            const hit = protectedMatch(p, dp.protectedPaths);
+            if (hit) {
+                this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: 'run_command', action: 'denied', findings: [], values: [], detail: `protected path (${hit})` });
+                this.push(s, { type: 'info', text: `Data protection: the command was not run (it uses ${p.split(/[\\/]/).pop()}, protected: ${hit}).` });
+                return { textResultForLlm: `Refused: the command uses a file protected by the team's data protection settings (${hit}). Continue without it.`, resultType: 'failure' };
+            }
+        }
+        // Sends data out (web requests, transfers, DNS lookups, pushes): only with the person's approval.
+        const out = dp.egress.control ? egressVerdict(command, dp.egress.allowHosts) : null;
+        if (out) {
+            if (unattended || s.taint?.length) {
+                this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: 'run_command', action: 'denied', findings: [], values: [], detail: `outbound: ${out.reason}` });
+                this.push(s, { type: 'info', text: `Data protection: refused (${unattended ? 'unattended' : 'after possible prompt injection'}): ${out.reason}.` });
+                return { textResultForLlm: `Refused by data protection: the command would send data out (${out.reason}) and no one can approve it now.`, resultType: 'failure' };
+            }
+            this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: 'run_command', action: 'asked', findings: [], values: [], detail: `sending out: ${out.reason}` });
+            const d = await this.ask(s, `Send data out: ${out.reason}`, `The command sends data off this computer (${out.reason}). Allow it only if you expect it.\n\n${command}`, 'shell');
+            this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: 'run_command', action: d === 'reject' ? 'denied' : 'allowed', findings: [], values: [], detail: `${d === 'reject' ? 'you rejected' : 'you approved'} sending out: ${out.reason}` });
+            if (d === 'reject') return { textResultForLlm: 'The person did not approve sending data out with this command.', resultType: 'failure' };
+        } else {
+            const d = await shellDecision(command);
+            if (!d.ok) return { textResultForLlm: d.feedback, resultType: 'failure' };
+        }
+        const cwd = cwdArg ? path.resolve(base, cwdArg) : base;
+        const rel = path.relative(base, cwd);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) return { textResultForLlm: 'The folder must be inside the working folder.', resultType: 'failure' };
+        // The command's environment: without the Studio's credentials (tokens, keys, passwords in variables).
+        const env: Record<string, string> = {};
+        for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|_PAT$|CONNECTION_?STRING)/i.test(k) && !k.startsWith('CS_STUDIO_')) env[k] = v;
+        const shell = process.platform === 'win32' ? { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', command] } : { cmd: '/bin/bash', args: ['-c', command] };
+        const limit = 200_000;
+        const { code, output, timedOut } = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((resolve) => {
+            let buf = '', done = false, timedOut = false;
+            const child = spawn(shell.cmd, shell.args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32' });
+            const add = (d: Buffer) => { if (buf.length < limit) buf += d.toString('utf8'); };
+            child.stdout.on('data', add); child.stderr.on('data', add);
+            const timer = setTimeout(() => { timedOut = true; try { if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F']); else process.kill(-child.pid!, 'SIGKILL'); } catch { /* gone */ } }, Math.min(600, Math.max(1, timeoutS)) * 1000);
+            const finish = (c: number | null) => { if (done) return; done = true; clearTimeout(timer); resolve({ code: c, output: buf, timedOut }); };
+            child.on('close', finish);
+            child.on('error', (e) => { buf += `\n${e.message}`; finish(null); });
+        });
+        this.d.log('agent.shell', `An agent (${s.title}) ran: ${command.slice(0, 300)} (exit ${code ?? 'none'})`, { agentSession: s.id });
+        const raw = `${timedOut ? `Stopped after ${timeoutS} s.\n` : ''}Exit code: ${code ?? 'none'}\n${output.length >= limit ? `${output.slice(0, limit)}\n… (output cut at ${limit} characters)` : output}`;
+        // The output is checked here (also for a failed command: the runtime's after-tool hook does not see those).
+        this.dlpAudit.count('commands');
+        const r = await this.protectTextAsync(s, raw);
+        if (r.total) {
+            this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-output', tool: 'run_command', action: r.blocked ? 'blocked' : dp.mode === 'warn' ? 'warned' : 'redacted', findings: r.findings, values: r.values, ...(r.canary ? { detail: 'canary value' } : {}) });
+            if (r.canary) this.canaryAlert(s, 'the output of a command');
+        }
+        const text = r.blocked ? `[Withheld by data protection: the output contained ${describe(r.findings)}. Exit code: ${code ?? 'none'}.]` : dp.mode === 'warn' ? (this.d.mask ? this.d.mask(raw) : raw) : r.text;
+        return { textResultForLlm: text, resultType: code === 0 && !timedOut ? 'success' : 'failure' };
+    }
+
+    /**
+     * The runtime's hooks with data protection (when on): the prompt is checked again as it is submitted (a safety net;
+     * the Studio has already checked what it sends), every tool result (built-in file reads and commands, the Studio's
+     * tools, tool servers) before the model sees it, and every tool call against the protected paths. Placeholders in
+     * a local file path or file edit are put back to their real values (never secrets, never for commands, tool servers
+     * or web requests: those could carry them out of the computer).
+     */
+    private protectionHooks(s: SessionState, onPreToolUse: (input: { toolName: string; toolArgs: unknown }) => Promise<unknown>) {
+        const dpNow = () => this.effective().settings.dataProtection;
+        if (!dpNow().enabled) return { onPreToolUse };
+        const LOCAL_FILE_TOOLS = new Set([...FILE_WRITE_TOOLS, 'view', 'read', 'read_file', 'grep', 'glob', 'search', 'ls', 'list_dir']);
+        const audit = (path_: 'prompt' | 'tool-output' | 'tool-input', action: 'redacted' | 'blocked' | 'warned' | 'denied', r: { findings: ReturnType<typeof protect>['findings']; values: string[] }, tool?: string, detail?: string) => {
+            this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: path_, ...(tool ? { tool } : {}), action, findings: r.findings, values: r.values, ...(detail ? { detail } : {}) });
+        };
+        return {
+            onUserPromptSubmitted: async (input: { prompt: string }) => {
+                const dp = dpNow();
+                if (!dp.enabled) return undefined;
+                const r = await this.protectTextAsync(s, String(input?.prompt ?? ''));
+                if (!r.total) return undefined;
+                audit('prompt', r.blocked ? 'blocked' : dp.mode === 'warn' ? 'warned' : 'redacted', r, undefined, r.canary ? 'canary value' : undefined);
+                if (r.canary) this.canaryAlert(s, 'a message to the model');
+                if (r.blocked) return { decision: 'block' as const, reason: `Data protection: ${describe(r.findings)} found in the message.` };
+                return dp.mode === 'warn' ? undefined : { modifiedPrompt: r.text };
+            },
+            onPreToolUse: async (input: { toolName: string; toolArgs: unknown }) => {
+                const dp = dpNow();
+                const name = String(input?.toolName ?? '');
+                if (dp.enabled) {
+                    for (const p of pathsIn(input?.toolArgs)) {
+                        const hit = protectedMatch(p, dp.protectedPaths);
+                        if (hit) {
+                            audit('tool-input', 'denied', { findings: [], values: [] }, name, `protected path (${hit})`);
+                            this.push(s, { type: 'info', text: `Data protection: ${name} was not allowed to use ${p.split(/[\\/]/).pop()} (protected: ${hit}).` });
+                            return { permissionDecision: 'deny' as const, permissionDecisionReason: `This file is protected by the team's data protection settings (${hit}); agents may not read or change it. Continue without it.` };
+                        }
+                    }
+                }
+                const base = await onPreToolUse(input) as Record<string, unknown> | undefined;
+                if (base && base.permissionDecision === 'deny') return base;
+                // Placeholders back to real values, for local file tools only (never secrets).
+                if (dp.enabled && s.vault?.size && LOCAL_FILE_TOOLS.has(name)) {
+                    const json = JSON.stringify(input.toolArgs ?? {});
+                    if (json.includes('«')) return { ...(base ?? {}), modifiedArgs: mapStrings(input.toolArgs, (t) => s.vault!.reveal(t)) };
+                }
+                return base;
+            },
+            onPostToolUse: async (input: { toolName: string; toolResult: Record<string, unknown> }) => {
+                const dp = dpNow();
+                const res = input?.toolResult;
+                if (!dp.enabled || !res) return undefined;
+                this.dlpAudit.count('toolResults');
+                const parts: Array<{ findings: ReturnType<typeof protect>['findings']; values: string[] }> = [];
+                let blocked = false, canary = false;
+                // The local PII service (when set) sees the result's main text once; its findings join the built-in ones.
+                const main = typeof res.textResultForLlm === 'string' ? res.textResultForLlm : '';
+                const extra = dp.piiService && main ? await this.piiFindings(this.d.mask ? this.d.mask(main) : main) : [];
+                const out = mapStrings(res, (t) => {
+                    const r = this.protectText(s, t, undefined, t === main ? extra : undefined);
+                    if (r.total) { parts.push(r); blocked ||= r.blocked; canary ||= !!r.canary; }
+                    return dp.mode === 'warn' && !r.canary ? t : r.text;
+                });
+                const all = mergeFindings(parts);
+                if (!all.findings.length) return undefined;
+                const name = String(input.toolName ?? 'tool');
+                audit('tool-output', blocked ? 'blocked' : dp.mode === 'warn' ? 'warned' : 'redacted', all, name, canary ? 'canary value' : undefined);
+                if (canary) this.canaryAlert(s, `the result of ${name}`);
+                if (dp.mode === 'warn' && !canary) return undefined;
+                if (blocked) return { modifiedResult: { ...res, textResultForLlm: `[Withheld by data protection: the result of ${name} contained ${describe(all.findings)}. Continue without it, or ask the person.]`, detailedContent: undefined, content: undefined } };
+                return { modifiedResult: out };
+            },
+        };
+    }
+
     private async createSdkSession(s: SessionState, resume: boolean) {
         const client = await this.ensureClient();
         const st = this.effective().settings;
@@ -983,7 +1356,7 @@ How to work:
         // Tool servers start only for agents that may use them (a broken one never holds up the others),
         // and each must answer within a short time first (else it is left out, and the conversation says which).
         const serversOk = !m0?.readOnly && may('tool-servers') && this.effective().settings.approvals.mcp !== 'deny';
-        const servers = serversOk ? await this.startableServers(s, this.allowedServers(policy)) : [];
+        const servers = this.pinnedServers(s, serversOk ? await this.startableServers(s, this.allowedServers(policy)) : []);
         // A file as the person knows it: its path in the repository (a mission's copy is a folder of its own).
         const shown = (f?: string) => {
             if (!f) return 'a file';
@@ -1046,9 +1419,42 @@ How to work:
             approvedCommands.set(command.trim(), (approvedCommands.get(command.trim()) ?? 0) + 1);
             return { permissionDecision: 'allow' as const };
         };
+        // Data protection: the runtime's own command tools are replaced by one the Studio runs, so the output — of a
+        // failed command too, which the runtime's hooks cannot change — is checked before the model sees it; commands
+        // that send data out need the person; the Studio's secrets are not in its environment.
+        const dpNow = this.effective().settings.dataProtection;
+        const scannedShell = dpNow.enabled && shellOk ? {
+            name: 'run_command',
+            description: `Run a command in ${process.platform === 'win32' ? 'PowerShell' : 'bash'} (this Studio's command tool: the built-in shell tools are not available). Returns the exit code and the output (standard output and error together), checked by the team's data protection.`,
+            parameters: { type: 'object', properties: { command: { type: 'string', description: 'The command line' }, timeout_seconds: { type: 'number', description: 'Stop after this many seconds (default 120, at most 600)' }, cwd: { type: 'string', description: 'Folder to run in, relative to the working folder (default: the working folder)' } }, required: ['command'] },
+            skipPermission: true,
+            handler: async (args: { command?: string; timeout_seconds?: number; cwd?: string }) => this.runScannedCommand(s, String(args?.command ?? ''), Number(args?.timeout_seconds) || 120, args?.cwd, m0?.workdir ?? this.d.repoRoot, shellDecision, !!m0?.unattended),
+        } : null;
         const onPermissionRequest = async (r: any) => {
             const a = this.effective().settings.approvals;
             const kind: string = r.kind;
+            // Data protection: web fetches to hosts the team has not allowed, and (after possible prompt injection) every
+            // tool server or web call, need the person whatever the approval settings say.
+            const dpp = this.effective().settings.dataProtection;
+            if (dpp.enabled && (kind === 'url' || kind === 'mcp')) {
+                let host = '';
+                try { host = kind === 'url' ? new URL(String(r.url ?? '')).hostname : ''; } catch { host = String(r.url ?? ''); }
+                const outbound = kind === 'url' && dpp.egress.control && !hostAllowed(host, dpp.egress.allowHosts);
+                if (outbound || s.taint?.length) {
+                    const why = outbound ? `${host || 'an address'} is not an allowed host` : 'after possible prompt injection';
+                    const toolName = kind === 'url' ? 'web fetch' : String(r.toolName ?? 'mcp');
+                    const target = kind === 'url' ? String(r.url ?? '').slice(0, 200) : `${r.serverName ?? 'MCP'} ${r.toolName ?? ''}`;
+                    if (m0?.unattended) {
+                        this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: toolName, action: 'denied', findings: [], values: [], detail: `refused (unattended): ${why}: ${target}` });
+                        this.push(s, { type: 'info', text: `Refused (unattended, ${why}): ${target}` }); return { kind: 'reject', feedback: `Refused by data protection: ${why}, and no one can approve it in this run.` };
+                    }
+                    this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: toolName, action: 'asked', findings: [], values: [], detail: `${why}: ${target}` });
+                    const title = kind === 'url' ? `Fetch ${String(r.url ?? '').slice(0, 200)} (${why})` : `Use ${r.serverName ?? 'MCP'} tool ${r.toolName ?? ''} (${why})`;
+                    const d = await this.ask(s, title, kind === 'url' ? String(r.url ?? '') : JSON.stringify(r.args ?? r.arguments ?? r, null, 1), kind);
+                    this.auditDlp(s, { at: new Date().toISOString(), session: s.id, path: 'tool-input', tool: toolName, action: d === 'reject' ? 'denied' : 'allowed', findings: [], values: [], detail: `${d === 'reject' ? 'you rejected' : 'you approved'}: ${target}` });
+                    return d === 'reject' ? { kind: 'reject', feedback: 'The person did not approve this.' } : { kind: 'approve-once' };
+                }
+            }
             if (kind === 'read' || kind === 'custom-tool' || kind === 'memory' || kind === 'hook') return { kind: 'approve-once' };
             if (kind === 'shell') {
                 // Decided before the tool ran (onPreToolUse): approved once for that command; else decided now.
@@ -1111,13 +1517,14 @@ How to work:
                 : { model: s.model || 'auto' }),
             ...(st.reasoningEffort ? { reasoningEffort: st.reasoningEffort } : {}),
             systemMessage: { mode: 'append', content: this.systemMessage(s.workflow) + (prof ? `\n\nYou are the team's agent "${prof.name}" (made in the Studio's Agent Builder). Its instructions come first:\n${prof.instructions}\nYou may use only these tool groups: ${prof.tools.join(', ')}.` : '') },
-            tools: tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters, skipPermission: t.skipPermission, handler: t.handler })),
-            ...(shellOk && filesOk ? {} : { excludedTools: [...(shellOk ? [] : [...SHELL_TOOLS, ...SHELL_INDIRECT]), ...(filesOk ? [] : FILE_WRITE_TOOLS)] }),
-            hooks: { onPreToolUse },
+            tools: [...tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters, skipPermission: t.skipPermission, handler: t.handler })), ...(scannedShell ? [scannedShell] : [])],
+            ...(shellOk && filesOk && !scannedShell ? {} : { excludedTools: [...(shellOk && !scannedShell ? [] : scannedShell ? SHELL_TOOLS : [...SHELL_TOOLS, ...SHELL_INDIRECT]), ...(filesOk ? [] : FILE_WRITE_TOOLS)] }),
+            hooks: this.protectionHooks(s, onPreToolUse),
             onPermissionRequest,
         };
         const sdk = resume ? await client.resumeSession(s.id, config) : await client.createSession(config);
-        sdk.on((e: { type: string; data: any }) => this.onEvent(s, e));
+        sdk.on((e: { type: string; data: any; id?: string; parentId?: string | null; agentId?: string; ephemeral?: boolean }) => { this.recordEvent(s, e); this.onEvent(s, e); });
+        if (this.effective().settings.dataProtection.enabled && this.effective().settings.dataProtection.purgeRuntimeCopy) this.purgeOnEnd.add(s.id);
         s.sdk = sdk;
     }
 
@@ -1127,6 +1534,7 @@ How to work:
             case 'assistant.message_delta': if (d.deltaContent) this.push(s, { type: 'delta', text: d.deltaContent }); break;
             case 'assistant.message': if (d.content) this.push(s, { type: 'assistant', text: d.content }); break;
             case 'assistant.reasoning': if (d.content) this.push(s, { type: 'reasoning', text: d.content }); break;
+            case 'session.warning': if (d.warningType === 'policy_blocked') this.push(s, { type: 'error', text: `Not sent: ${d.message ?? 'blocked by policy'}` }); break;
             case 'tool.execution_start': this.push(s, { type: 'tool-start', id: d.toolCallId, tool: d.toolName ?? d.mcpToolName ?? 'tool', server: d.mcpServerName, args: JSON.stringify(d.arguments ?? {}).slice(0, 2000) }); break;
             case 'tool.execution_complete': {
                 const r = d.result ?? {};
@@ -1151,7 +1559,7 @@ How to work:
                 if (d.serverName) this.d.onToolServer?.({ name: d.serverName, toolCount: Number(d.toolCount) || 0 });
                 break;
             case 'session.error': this.push(s, { type: 'error', text: String(d.message ?? d.error ?? 'Agent error').slice(0, 2000) }); s.busy = false; break;
-            case 'session.idle': s.busy = false; this.push(s, { type: 'idle' }); this.saveList(); break;
+            case 'session.idle': s.busy = false; this.push(s, { type: 'idle' }); this.saveList(); void this.flushForward().catch(() => undefined); break;
             case 'assistant.usage':
                 s.usage.calls++; s.usage.inputTokens += Number(d.inputTokens) || 0; s.usage.outputTokens += Number(d.outputTokens) || 0; s.usage.cost += Number(d.cost) || 0; s.usage.model = d.model ?? s.usage.model;
                 try { s.mission?.onCall?.(); } catch { /* the watcher's problem */ }
@@ -1325,11 +1733,31 @@ How to work:
         const ctx = this.context ? `[Studio screen: ${JSON.stringify(this.context).slice(0, 1500)}]\n\n` : '';
         // #file mentions: those files go with the message (inside the repository, text, size-limited, secrets masked).
         const att = attachMentions(text, s.mission?.workdir ?? this.d.repoRoot, this.d.mask);
-        this.push(s, { type: 'user', text, ...(ctx ? { context: JSON.stringify(this.context).slice(0, 1500) } : {}), ...(att.files.length ? { attached: att.files } : {}) });
+        // Data protection (when on): the whole message (screen context, text, attached files) is checked before it
+        // goes to the runtime, so the raw values reach neither the model nor the runtime's own copy on disk.
+        const dp = this.effective().settings.dataProtection;
+        let prompt = `${ctx}${text}${att.block}`;
+        if (dp.enabled) {
+            this.dlpAudit.count('messages');
+            const r = await this.protectTextAsync(s, prompt);
+            if (r.total) this.auditDlp(s, { at: new Date().toISOString(), session: id, path: 'prompt', action: r.blocked ? 'blocked' : dp.mode === 'warn' ? 'warned' : 'redacted', findings: r.findings, values: r.values, ...(r.canary ? { detail: 'canary value' } : {}) });
+            if (r.blocked) {
+                this.push(s, { type: 'user', text: this.protectText(s, text, 'redact').text });
+                if (r.canary) this.canaryAlert(s, 'your message');
+                else this.push(s, { type: 'error', text: `Not sent: data protection found ${describe(r.findings)} in this message. Remove them (or ask for data protection to be set to "Replace with placeholders") and send again.` });
+                return;
+            }
+            prompt = r.text;
+            if (r.total && dp.mode === 'redact') this.push(s, { type: 'info', text: `Data protection: ${describe(r.findings)} replaced with placeholders before sending.` });
+            if (r.total && dp.mode === 'warn') this.push(s, { type: 'info', text: `Data protection: this message contains ${describe(r.findings)} (sent as is; recorded).` });
+        }
+        // What the conversation shows: the person's text as it was sent (the same checks, the local PII service included).
+        const shownText = dp.enabled && dp.mode === 'redact' ? (await this.protectTextAsync(s, text)).text : text;
+        this.push(s, { type: 'user', text: shownText, ...(ctx ? { context: JSON.stringify(this.context).slice(0, 1500) } : {}), ...(att.files.length ? { attached: att.files } : {}) });
         if (att.skipped.length) this.push(s, { type: 'info', text: `Not attached: ${att.skipped.join('; ')}.` });
         s.busy = true;
         if (s.title === 'New chat') { s.title = text.replace(/\s+/g, ' ').slice(0, 80); this.saveList(); }
-        try { await s.sdk.send({ prompt: `${ctx}${text}${att.block}` }); }
+        try { await s.sdk.send({ prompt }); }
         catch (e) { s.busy = false; this.push(s, { type: 'error', text: (e as Error).message.split('\n')[0] }); throw e; }
     }
 
@@ -1389,6 +1817,7 @@ How to work:
         const s = this.sessions.get(id);
         if (s) { await this.abort(id); try { await s.sdk?.disconnect(); } catch { /* gone */ } this.sessions.delete(id); }
         try { await this.client?.deleteSession(id); } catch { /* not stored */ }
+        this.purgeRuntimeCopy(id);
         try { fs.rmSync(this.eventsFile(id), { force: true }); } catch { /* gone */ }
         this.baselines.forget(id);
         let saved: Array<{ id: string }> = [];

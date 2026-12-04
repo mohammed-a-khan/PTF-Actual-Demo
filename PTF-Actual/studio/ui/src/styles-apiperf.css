@@ -37,3 +37,16 @@
    shrink (minmax(0, 1fr)), so a long scenario name is cut with an ellipsis and never pushes the button out of the dialog. */
 .ap-pick-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; }
 .ap-pick-row > .ant-select { width: 100%; min-width: 0; }
+
+/* User path tools (Performance): baseline note, request rows with Edit, Check user path. */
+.baseline-note { margin: 4px 0 8px; }
+.baseline-note .ant-alert-message { font-size: 13px; }
+.sla-basis { display: block; font-size: 12px; margin: 2px 0 6px; }
+.up-req-row { display: flex; align-items: center; gap: 6px; }
+.up-req-row .ant-checkbox-wrapper { flex: 1; min-width: 0; }
+.up-req-row > .ant-btn { opacity: .55; }
+.up-req-row:hover > .ant-btn, .up-req-row > .ant-btn:focus-visible { opacity: 1; }
+.up-values { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.up-pre { background: var(--code-bg, rgba(127,127,127,.08)); padding: 8px; border-radius: 6px; font-size: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 6px 0; }
+.up-tx { font-weight: 600; }
+.up-vitals { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-inline-start: 8px; vertical-align: middle; }

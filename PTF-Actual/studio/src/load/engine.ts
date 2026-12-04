@@ -32,6 +32,17 @@ import { ApmTagging, apmHeaders } from './apm';
 import { LastResponse, PathHost, PathLogic, PathShared, runSteps } from './logic';
 import { BrowserCache, loadResources, pageResources } from './resources';
 
+/** One request of "Check user path", in full (masked). */
+export interface TraceStep {
+    id: string; name: string; error?: string;
+    request?: { method: string; url: string; headers: Record<string, string>; body?: string };
+    response?: { status: number; statusText: string; timeMs: number; headers: Record<string, string>; body: string; size: number };
+    checks?: Array<{ pass: boolean; message: string; actual?: string }>;
+    extracted?: Array<{ variable: string; found: boolean; value?: string }>;
+    used?: Array<{ name: string; value: string; from: 'saved' | 'data' | 'configuration' | 'missing' }>;
+    missing?: string[];
+}
+
 /** An iteration that failed within this time is followed by a short wait (see the user loop). */
 const FAST_FAILURE_MS = 100;
 const FAILURE_BACKOFF_MS = 250;
@@ -76,7 +87,9 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
     /** APM tagging of each request (scenario name, run id for the tags). */
     apm?: { tagging: ApmTagging; scenario: string; run: string };
     /** Logic (Init / Actions / End) instead of the requests in order; what users share (rendezvous, queues, counters). */
-    logic?: PathLogic; shared?: PathShared; sleep?: (ms: number, stopped: () => boolean) => Promise<void>; wan?: WanProfile }): UserPath {
+    logic?: PathLogic; shared?: PathShared; sleep?: (ms: number, stopped: () => boolean) => Promise<void>; wan?: WanProfile;
+    /** "Check user path": every request in full (what was sent, what came back, checks, saved values), masked. */
+    trace?: (t: TraceStep) => void }): UserPath {
     const tokens: TokenCache = new Map();
     const mask = masker(input.secrets ?? []);
     return {
@@ -119,6 +132,13 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
             let lastRes: LastResponse | undefined;
             // One request, measured by the caller: the outcome (and the response, for logic conditions).
             const one = async (r0: ApiRequest, row: Record<string, string>, timed: (t: Timings) => void): Promise<Outcome> => {
+                if (!input.trace) return oneInner(r0, row, timed, null);
+                const tr: Partial<TraceStep> = {};
+                const out = await oneInner(r0, row, timed, tr);
+                input.trace({ id: r0.id, name: r0.name, ...tr, ...(out ? { error: typeof out === 'string' ? out : out.error } : {}) } as TraceStep);
+                return out;
+            };
+            const oneInner = async (r0: ApiRequest, row: Record<string, string>, timed: (t: Timings) => void, tr: Partial<TraceStep> | null): Promise<Outcome> => {
                 lastRes = undefined;
                 const v: Values = { ...input.values, vars: { ...input.values.vars, ...row, ...saved } };
                 const before = { ...v.vars };
@@ -132,6 +152,13 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                 const tag = input.apm ? apmHeaders(input.apm.tagging, { scenario: input.apm.scenario, transaction: r.name, user: index, run: input.apm.run }) : undefined;
                 if (tag) Object.assign(p.headers, tag.headers);
                 const request = { method: p.method, url: mask.text(p.url), headers: mask.headers(p.headers), ...(p.body !== undefined ? { body: Buffer.isBuffer(p.body) ? `(${p.body.length} bytes, multipart)` : cut(mask.text(p.body)) } : {}) };
+                if (tr) {
+                    tr.request = request;
+                    // The values this request used ({{name}} in its address, headers or body) and where each came from.
+                    const names = [...new Set([...JSON.stringify([r0.url, r0.headers, r0.query, r0.body, r0.auth]).matchAll(/\{\{\s*([\w.$-]+)\s*\}\}/g)].map((m) => m[1]))];
+                    tr.used = names.map((n) => ({ name: n, value: n in saved ? mask.text(saved[n]) : n in row ? mask.text(row[n]) : n in input.values.vars ? mask.text(String(input.values.vars[n])) : '', from: n in saved ? 'saved' as const : n in row ? 'data' as const : n in input.values.vars ? 'configuration' as const : 'missing' as const }));
+                    if (p.missing.length) tr.missing = p.missing;
+                }
                 // Not sendable (a value not filled in): an error at once would make each user spin without pause, so it
                 // takes a moment like a failed request (and Stop is seen).
                 if (p.missing.length) { await wait(Math.min(input.timeout, 1000)); return { error: `Not filled in: ${p.missing.join(', ')}`, sample: { user: index, request } }; }
@@ -171,13 +198,19 @@ export function apiUserPath(input: Pick<EngineInput, 'collection' | 'requests' |
                     if (lr.failed.length) resourceError = `${lr.failed.length} resource${lr.failed.length === 1 ? '' : 's'} failed: ${lr.failed.slice(0, 3).join(', ')}`;
                 }
                 lastRes = { status: res.status, body: res.body, json: res.json, headers: res.headers, ok: res.status < 400 };
-                for (const x of extract(r.extract, res)) if (x.found && x.value !== undefined) saved[x.variable] = x.value;
+                const ex = extract(r.extract, res);
+                for (const x of ex) if (x.found && x.value !== undefined) saved[x.variable] = x.value;
+                if (tr) {
+                    tr.response = { status: res.status, statusText: res.statusText, timeMs: res.timeMs, headers: mask.headers(res.headers), body: cut(mask.text(res.body)), size: res.size };
+                    tr.extracted = ex.map((x) => ({ variable: x.variable, found: x.found, ...(x.value !== undefined ? { value: mask.text(String(x.value)).slice(0, 300) } : {}) }));
+                }
                 // Every check of the request, rule and schema ones too; database checks are not run under load
                 // (a query per request would load the database, not the system under test).
                 const own = await evaluateAll(r.checks.filter((c) => c.kind !== 'dbItems'), res, { ...v, readFile: input.readFile });
                 const t = await runTestScripts(input.collection, r, p, res, v, globals, sender);
                 for (const [k, x] of Object.entries(v.vars)) if (before[k] !== x) saved[k] = x;
                 const all = [...own, ...t.checks];
+                if (tr) tr.checks = all.map((c) => ({ pass: c.pass, message: mask.text(c.message), ...(c.actual !== undefined ? { actual: mask.text(String(c.actual)).slice(0, 300) } : {}) }));
                 const failed = all.find((c) => !c.pass);
                 const error = failed ? `${failed.message}${failed.actual !== undefined ? ` (got ${failed.actual})` : ''}` : !all.length && res.status >= 400 ? `HTTP ${res.status}` : resourceError;
                 if (!error) return null;

