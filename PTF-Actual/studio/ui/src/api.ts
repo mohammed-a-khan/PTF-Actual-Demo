@@ -229,7 +229,7 @@ export interface PipelineSecrets { project: string; env: string; variableGroup: 
 export interface ClientCert { host: string; pfxFile?: string; certFile?: string; keyFile?: string; passphraseSecret?: string }
 export interface NetworkSettings {
     proxyMode: 'off' | 'environment' | 'manual' | 'system' | 'pac'; proxyUrl: string; proxyUser: string; bypass: string[];
-    useSystemCerts: boolean; caFile: string; certsForTestRuns: boolean;
+    useSystemCerts: boolean; caFile: string; certsForTestRuns: boolean; /** Test runs go the same way as Send (the Studio's gateway); default on. */ routeTestRuns?: boolean;
     pacUrl?: string; proxyAuth?: 'basic' | 'ntlm' | 'digest'; proxyDomain?: string; clientCerts?: ClientCert[];
 }
 export interface StudioSettings {
@@ -383,7 +383,7 @@ export interface PlanReviewDef { title: string; files: ReviewedFileDef[]; findin
 export interface NewProjectRequest { slug: string; displayName?: string; environments: Array<{ name: string; baseUrl: string; loginUrl?: string; apiBaseUrl?: string }>; dbType: 'none' | 'oracle' | 'sqlserver' | 'mysql' | 'postgresql'; credentials?: { username?: string; password?: string } }
 export interface NewProjectPreview { review: PlanReviewDef; dirs: string[]; environments: string[]; alias: string; globalEnv: 'written' | 'kept' | 'unavailable'; notes: string[] }
 export const baseHashesOf = (r?: PlanReviewDef | null): Record<string, string | null> | undefined => (r ? Object.fromEntries(r.files.map((f) => [f.path, f.baseHash])) : undefined);
-export interface ApiFeaturePreview { file: string; exists: boolean; text: string; warnings: string[]; scenarios: number; current?: string; review?: PlanReviewDef }
+export interface ApiFeaturePreview { file: string; exists: boolean; text: string; warnings: string[]; scenarios: number; /** Requests with "Accept any certificate" on. */ insecure?: string[]; current?: string; review?: PlanReviewDef }
 
 // ---- Performance (same shapes as src/load/*)
 export interface HarReportDef { entries: number; imported: number; skipped: { static: number; preflight: number; otherHosts: number; other: number }; hosts: Array<{ host: string; requests: number }>; correlations: Array<{ variable: string; from: number; fromName: string; kind: 'json' | 'header' | 'regex'; path: string; preview: string; usedBy: string[]; rule?: string }>; medianPause?: number; warnings: string[]; secrets: Record<string, string> }
@@ -1028,7 +1028,7 @@ export const api = {
     apiRunExport: (id: string, format: 'junit' | 'json') => request<unknown>('GET', `/api/apiws/runs/${encodeURIComponent(id)}/report?format=${format}`).then((x) => (typeof x === 'string' ? x : JSON.stringify(x, null, 2))),
     apiRunCompare: (a: string, b: string) => request<ApiRunComparison>('GET', `/api/apiws/runs/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
     apiRunDelete: (id: string) => request<{ ok: boolean }>('DELETE', `/api/apiws/runs/${encodeURIComponent(id)}`),
-    apiFeature: (project: string, collection: ApiCollectionDef, save = false, overwrite = false, apply: { baseHashes?: Record<string, string | null>; force?: boolean; env?: string } = {}) => request<ApiFeaturePreview>('POST', '/api/apiws/feature', { project, collection, save, overwrite, ...apply }),
+    apiFeature: (project: string, collection: ApiCollectionDef, save = false, overwrite = false, apply: { baseHashes?: Record<string, string | null>; force?: boolean; env?: string; keepInsecure?: boolean } = {}) => request<ApiFeaturePreview>('POST', '/api/apiws/feature', { project, collection, save, overwrite, ...apply }),
     loadScenarios: () => request<{ projects: string[]; environments: Record<string, string[]>; scenarios: Array<{ project: string; file: string; name: string; collection: string; users: number; duration: number }>; collections: ApiCollectionInfo[]; browserPaths: BrowserPathInfo[]; running: LoadRunInfoDef | null }>('GET', '/api/load/scenarios'),
     loadBrowserPath: (file: string) => request<{ file: string; path: BrowserPathDef }>('GET', '/api/load/browser-path' + q({ file })),
     loadBrowserPathFromRecording: (b: { project: string; name: string; script: string; testIdAttribute?: string; signIn?: number | null; save?: boolean }) => request<BrowserPathMade>('POST', '/api/load/browser-paths/from-recording', b),

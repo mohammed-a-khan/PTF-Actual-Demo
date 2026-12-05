@@ -424,7 +424,10 @@ function FeatureModal({ open, project, env, collection, onClose }: { open: boole
     const [p, setP] = React.useState<ApiFeaturePreview | null>(null);
     const [err, setErr] = React.useState<string | null>(null);
     const [busy, setBusy] = React.useState(false);
-    React.useEffect(() => { if (!open) return; setP(null); setErr(null); api.apiFeature(project, collection, false, false, { env }).then(setP).catch((e) => setErr(errText(e))); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    // "Accept any certificate" is not carried into the test unless chosen here (the test checks certificates).
+    const [keepInsecure, setKeepInsecure] = React.useState(false);
+    React.useEffect(() => { if (open) setKeepInsecure(false); }, [open]);
+    React.useEffect(() => { if (!open) return; setP(null); setErr(null); api.apiFeature(project, collection, false, false, { env, keepInsecure }).then(setP).catch((e) => setErr(errText(e))); }, [open, keepInsecure]); // eslint-disable-line react-hooks/exhaustive-deps
     const save = (run: boolean) => {
         if (p?.review?.blocked) modal.confirm({ title: 'Save although the framework check found problems?', content: findingsSummary(p.review), okText: 'Save anyway', okButtonProps: { danger: true }, onOk: () => doSave(run, true) });
         else void doSave(run, false);
@@ -432,7 +435,7 @@ function FeatureModal({ open, project, env, collection, onClose }: { open: boole
     const doSave = async (run: boolean, force: boolean) => {
         setBusy(true);
         try {
-            const r = await api.apiFeature(project, collection, true, true, { baseHashes: baseHashesOf(p?.review), force, env });
+            const r = await api.apiFeature(project, collection, true, true, { baseHashes: baseHashesOf(p?.review), force, env, keepInsecure });
             message.success(`Saved ${r.file}`);
             onClose();
             if (run) { const x = await api.startRun({ project, env: env ?? 'dev', features: [r.file], headless: true, workers: 1 }); showRun(x.id); }
@@ -446,7 +449,13 @@ function FeatureModal({ open, project, env, collection, onClose }: { open: boole
             {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
             {!p ? <Spin /> : <Space direction="vertical" style={{ width: '100%' }}>
                 <Typography.Text>{p.scenarios} scenario{p.scenarios === 1 ? '' : 's'} (the framework's API steps; checks they do not have use the project's response steps, written with the test), saved as <Typography.Text code>{p.file}</Typography.Text>{p.exists ? <Typography.Text type="warning"> (replaces the existing file)</Typography.Text> : null}.</Typography.Text>
-                {p.warnings.length > 0 && <Alert type="warning" showIcon message={`${p.warnings.length} thing${p.warnings.length === 1 ? '' : 's'} to look at`} description={<ul style={{ margin: 0, paddingLeft: 18 }}>{p.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>} />}
+                {(p.insecure?.length ?? 0) > 0 && <Alert type={keepInsecure ? 'warning' : 'info'} showIcon
+                    message={keepInsecure ? 'The test turns certificate checks off' : 'The test checks the server\'s certificate'}
+                    description={<Space direction="vertical" size={4}>
+                        <span>{p.insecure!.map((n) => `"${n}"`).join(', ')} {p.insecure!.length === 1 ? 'has' : 'have'} "Accept any certificate" on here. {keepInsecure ? 'The test gets the step "user disables SSL certificate validation": anyone could intercept these calls without the test noticing. Only for test servers with their own certificate.' : 'That is not carried into the test. If the certificate is not trusted on your network (a company proxy that inspects HTTPS), trust the company root certificate in Settings → Network: test runs get it too.'}</span>
+                        <Checkbox checked={keepInsecure} onChange={(e) => setKeepInsecure(e.target.checked)}>Keep "Accept any certificate" in the test (turns certificate checks off)</Checkbox>
+                    </Space>} />}
+                {p.warnings.filter((w) => !/"Accept any certificate" is on/.test(w)).length > 0 && <Alert type="warning" showIcon message={`${p.warnings.filter((w) => !/"Accept any certificate" is on/.test(w)).length} thing${p.warnings.filter((w) => !/"Accept any certificate" is on/.test(w)).length === 1 ? '' : 's'} to look at`} description={<ul style={{ margin: 0, paddingLeft: 18 }}>{p.warnings.filter((w) => !/"Accept any certificate" is on/.test(w)).map((w, i) => <li key={i}>{w}</li>)}</ul>} />}
                 {p.review ? <PlanReview review={{ ...p.review, warnings: [] }} height={380} /> : <pre className="code-box" style={{ maxHeight: 460 }}>{p.text}</pre>}
             </Space>}
         </Modal>

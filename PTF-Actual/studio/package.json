@@ -49,6 +49,7 @@
     "mqtt": "5.10.3",
     "rhea": "3.0.4",
     "socket.io-client": "4.8.1",
+    "socks": "2.8.11",
     "socks-proxy-agent": "8.0.5",
     "typescript": "5.9.3",
     "ws": "8.18.0",

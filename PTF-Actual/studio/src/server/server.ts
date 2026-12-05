@@ -49,6 +49,7 @@ import { htmlText, KnowledgeBase, KnowledgeDoc, KNOWLEDGE_FILE } from '../agents
 import { deliver, deliverInbox, Delivery, NotifyChannel, NotifyStore, previousState, runNote, secretName as notifySecret, shouldNotify, validateChannels, validateWebhook } from '../notify/notify';
 import { applyGitNetwork, checkGitConnection, gitNetworkCommands, GitNetworkChange, gitNetworkState } from '../git/network';
 import { checkConnection, checkUrl, connection, ConnectionExtras, NetworkSettings, PROXY_PASSWORD_SECRET, readCaFile, runEnvFor, systemCertsSupported } from '../core/network';
+import { startRunGateway, type RunGateway } from '../core/runGateway';
 import { readSystemProxy, SystemProxy } from '../core/systemProxy';
 import { Boards, ItemFilter } from '../ado/boards';
 import { buildCoverage, CoverageReader, LocalScenario } from '../ado/coverage';
@@ -412,6 +413,26 @@ export function createServer(opts: ServerOptions): StudioServer {
     netTimer.unref();
     const netExtras = (): ConnectionExtras => ({ system: netInfo.system, pacScript: netInfo.pacScript, secret: studioSecret });
     const netConnection = () => connection(personal().network, process.env, proxyPassword(), netExtras());
+    /**
+     * The network of a test run: the trusted certificates, and (Settings → Network, on unless switched off) the
+     * test-run gateway, so a scenario reaches servers the way the API screen's Send does (the computer's proxy, PAC
+     * file, proxy sign-in) instead of directly (a corporate network refuses that: 403 / 407 where Send worked).
+     */
+    let runGateway: Promise<RunGateway> | null = null;
+    const testRunNetEnv = async (): Promise<Record<string, string>> => {
+        const n = personal().network;
+        const out = runEnvFor(n, process.env);
+        if (n.routeTestRuns === false || n.proxyMode === 'off') return out;
+        try {
+            runGateway ??= startRunGateway(() => netConnection(), { onError: (target, why) => log('network.run', `A test run could not reach ${target} through the Studio: ${why}`) });
+            const g = await runGateway;
+            const preload = path.join(__dirname, '..', 'run', 'runProxyPreload.js').replace(/\\/g, '/');
+            if (!fs.existsSync(preload)) return out;
+            out.CS_STUDIO_RUN_GATEWAY = g.url;
+            out.NODE_OPTIONS = [out.NODE_OPTIONS ?? process.env.NODE_OPTIONS, `--require "${preload}"`].filter(Boolean).join(' ');
+        } catch (e) { runGateway = null; log('network.run', `Test runs connect directly: the Studio gateway did not start (${(e as Error).message}).`); }
+        return out;
+    };
     /** What a load worker needs to make the same connection (serializable: the secrets it uses, not the store). */
     const workerNet = () => {
         const n = personal().network;
@@ -2495,7 +2516,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             const cfg = resolveFor(rr.project, rr.env);
             runner.reportDirs = ['REPORTS_BASE_DIR', 'REPORT_PATH', 'TEST_RESULTS_DIR'].map((k) => cfg.entries.find((e) => e.key === k)?.value ?? '').filter((v) => v && !v.includes('{'));
         } catch { runner.reportDirs = []; }
-        const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env));
+        const run = runner.start(rr, secretEnv, await testRunNetEnv());
         log('test.run', `Started tests: ${run.command.slice(1).join(' ')}`, { id: run.id, secrets: run.secretNames.join(', '), ...(prot ? { protected: prot } : {}), ...(rr.device ? { device: rr.device } : {}), ...(rr.variables ? { variables: Object.keys(rr.variables).join(', ') } : {}) });
         return run;
     });
@@ -2608,9 +2629,10 @@ export function createServer(opts: ServerOptions): StudioServer {
         } catch { runner.reportDirs = []; }
         const dir = bisectDir();
         const rel = path.relative(opts.repoRoot, dir).split(path.sep).join('/');
+        const netEnv = await testRunNetEnv();
         const testAt: TestAt = (commit) => new Promise((resolve) => {
             let run: RunInfo;
-            try { run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), { workdir: rel, bisect: { commit } }); }
+            try { run = runner.start(rr, secretEnv, netEnv, { workdir: rel, bisect: { commit } }); }
             catch (e) { resolve({ outcome: 'skip', note: (e as Error).message }); return; }
             runner.once(`end:${run.id}`, (r: RunInfo) => {
                 const sc = r.summary?.scenarios.find((x) => x.name === scenario);
@@ -3980,7 +4002,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         const mergeRef = await runGit(['rev-parse', '--verify', '-q', `refs/cs-studio/pr/${id}/merge`], { cwd: opts.repoRoot, allowFailure: true });
         const based = mergeRef.stdout.trim() === co.commit ? 'merge' as const : 'source' as const;
-        const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), {
+        const run = runner.start(rr, secretEnv, await testRunNetEnv(), {
             workdir: co.rel, pr: { id, repository: repo, title: maskAll(str(b.title, 'title', { optional: true, max: 400 }) || ''), commit: co.commit, based, ...(selection ? { selection } : {}) },
         });
         log('pr.test', `Started tests of pull request #${id}: ${run.command.slice(1).join(' ')}`, { id: run.id, pr: id });
@@ -4147,6 +4169,7 @@ export function createServer(opts: ServerOptions): StudioServer {
             useSystemCerts: typeof b.useSystemCerts === 'boolean' ? b.useSystemCerts : cur.useSystemCerts,
             caFile: s2(b.caFile, 'caFile', cur.caFile),
             certsForTestRuns: typeof b.certsForTestRuns === 'boolean' ? b.certsForTestRuns : cur.certsForTestRuns,
+            routeTestRuns: typeof b.routeTestRuns === 'boolean' ? b.routeTestRuns : cur.routeTestRuns !== false,
         } });
         void refreshNetInfo();
         log('settings.network', `Network: proxy ${next.network.proxyMode}${next.network.proxyMode === 'manual' ? ` (${next.network.proxyUrl})` : ''}, computer certificates ${next.network.useSystemCerts ? 'on' : 'off'}${next.network.caFile ? ', certificate file set' : ''}`);
@@ -5094,16 +5117,17 @@ export function createServer(opts: ServerOptions): StudioServer {
             // WebSocket requests as steps when the project's framework has them.
             wsSteps: (() => { const d = frameworkPackage(opts.repoRoot)?.dir; return !!d && fs.existsSync(path.join(d, 'dist', 'steps', 'api', 'CSWebSocketSteps.js')); })(),
             msgSteps: (() => { const d = frameworkPackage(opts.repoRoot)?.dir; return !!d && fs.existsSync(path.join(d, 'dist', 'steps', 'api', 'CSMessagingSteps.js')); })(),
+            keepInsecure: b.keepInsecure === true,
         });
-        const r = { text: plan.text, warnings: plan.warnings, scenarios: plan.scenarios };
+        const r = { text: plan.text, warnings: plan.warnings, scenarios: plan.scenarios, insecure: plan.insecure };
         const file = plan.feature;
         const abs = path.join(opts.repoRoot, file);
         const exists = fs.existsSync(abs);
         const change: ChangePlan = { title: `Test from the API collection "${c.name}"`, files: plan.files, warnings: r.warnings };
-        if (b.save !== true) return { file, exists, text: r.text, warnings: r.warnings, scenarios: r.scenarios, current: exists ? fs.readFileSync(abs, 'utf8') : undefined, review: await reviewOf(change, model) };
+        if (b.save !== true) return { file, exists, text: r.text, warnings: r.warnings, scenarios: r.scenarios, insecure: r.insecure, current: exists ? fs.readFileSync(abs, 'utf8') : undefined, review: await reviewOf(change, model) };
         if (exists && b.overwrite !== true && !b.baseHashes) throw new BadRequest(`${file} already exists.`);
         const applied = applyOf(change, model, b);
-        log('api.feature', `Wrote ${file} from the API collection ${c.name}`, { file, scenarios: r.scenarios, ...(applied.recoveryDir ? { recoveryDir: relPath(applied.recoveryDir) } : {}) });
+        log('api.feature', `Wrote ${file} from the API collection ${c.name}${b.keepInsecure === true && r.insecure.length ? ' (certificate checks turned off in the test, as chosen)' : ''}`, { file, scenarios: r.scenarios, ...(applied.recoveryDir ? { recoveryDir: relPath(applied.recoveryDir) } : {}) });
         return { file, exists: true, text: r.text, warnings: r.warnings, scenarios: r.scenarios };
     });
 
@@ -8133,7 +8157,7 @@ export function createServer(opts: ServerOptions): StudioServer {
         if (prot) return { id: '', state: 'error', message: `Missions do not run tests against a protected environment (${prot}). Choose another environment.` };
         const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
         let run: RunInfo;
-        try { run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env), workdir ? { workdir } : {}); }
+        try { run = runner.start(rr, secretEnv, await testRunNetEnv(), workdir ? { workdir } : {}); }
         catch (e) { return { id: '', state: 'error', message: (e as Error).message }; }
         log('test.run', `A mission started tests: ${run.command.slice(1).join(' ')}`, { id: run.id });
         // A time limit (the check of other features): the run is stopped when it is reached, and says so.
@@ -8731,7 +8755,7 @@ export function createServer(opts: ServerOptions): StudioServer {
                 const prot = protectedEnvironment(rr.env, values) ?? (/^(true|1|yes)$/i.test(values.STUDIO_PROTECTED ?? '') ? `STUDIO_PROTECTED=true for ${rr.env}` : null);
                 if (prot && !approved) throw new ProtectedEnvironment(`${rr.env} is protected (${prot})`);
                 const secretEnv = opts.store.exists ? secretsAsEnv(opts.store, { project: projectId, config: rr.project, env: rr.env }) : {};
-                const run = runner.start(rr, secretEnv, runEnvFor(personal().network, process.env));
+                const run = runner.start(rr, secretEnv, await testRunNetEnv());
                 log('test.run', `${why}: started tests ${run.command.slice(1).join(' ')}`, { id: run.id, ...(prot ? { protected: prot } : {}) });
                 return { id: run.id };
             },

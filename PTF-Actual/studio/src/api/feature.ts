@@ -25,7 +25,7 @@ import { expectedValue } from './jsonPath';
 import type { CollectionCode } from './codegen/collection';
 
 /** usesChecks: the feature uses the project's generic response steps (helpers/ApiResponseChecks.ts). */
-export interface FeatureResult { text: string; scenarios: number; warnings: string[]; usesChecks: boolean }
+export interface FeatureResult { text: string; scenarios: number; warnings: string[]; usesChecks: boolean; /** Requests with "Accept any certificate" on. */ insecure: string[] }
 
 export interface FeatureOptions {
     tags?: string[];
@@ -41,6 +41,12 @@ export interface FeatureOptions {
     msgSteps?: boolean;
     /** Whether a file a multipart part sends is in the project (a missing one is said in the warnings). */
     fileExists?: (path: string) => boolean;
+    /**
+     * Keep "Accept any certificate" (a request's insecure setting) in the test as the framework's step that turns
+     * certificate checks off. Off by default: a test checks the server's certificate; the request is named in the
+     * warnings (and in FeatureResult.insecure) so the user can choose.
+     */
+    keepInsecure?: boolean;
 }
 
 /** The text of an expected value in a step: as written, {{saved}}, <column> or {config:KEY}. */
@@ -89,6 +95,7 @@ function requestText(r: ApiRequest, a: ApiAuth): string {
 export function toFeature(c: ApiCollection, opts: FeatureOptions = {}): FeatureResult {
     const warnings: string[] = [];
     const used = { checks: false };
+    const insecure: string[] = [];
     const lines: string[] = [];
     const q = (s: string, where: string): string => {
         const x = quote(s);
@@ -138,7 +145,7 @@ export function toFeature(c: ApiCollection, opts: FeatureOptions = {}): FeatureR
         const data = g.find((x) => x.request.data?.source?.trim())?.request.data;
         lines.push(`  Scenario${data ? ' Outline' : ''}: ${oneLine(g.length > 1 ? g.map((x) => x.request.name).join(', then ') : first.request.name)}`);
         g.forEach((item, i) => {
-            const steps = requestSteps(c, item.request, q, i > 0, warnings, { ...opts, data, used });
+            const steps = requestSteps(c, item.request, q, i > 0, warnings, { ...opts, data, used, insecure });
             if (i > 0) lines.push('');
             if (g.length > 1) lines.push(`    # ${oneLine(item.request.name)}`);
             for (const s of steps) lines.push(s.includes('\u0000') ? `    # ${s.replace(/\u0000(.*?)\u0001/g, '$1')}` : `    ${s}`);
@@ -152,7 +159,7 @@ export function toFeature(c: ApiCollection, opts: FeatureOptions = {}): FeatureR
             lines.push('', `    Examples: {${Object.entries(ex).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}}`);
         }
     }
-    return { text: lines.join('\n') + '\n', scenarios: groups.length, warnings, usesChecks: used.checks };
+    return { text: lines.join('\n') + '\n', scenarios: groups.length, warnings, usesChecks: used.checks, insecure: [...new Set(insecure)] };
 }
 
 /**
@@ -189,7 +196,7 @@ function oneLine(s: string): string { return s.replace(/\s+/g, ' ').trim(); }
 
 /** Steps of one request: headers/auth, body, send, checks, saved values (with keywords). */
 function requestSteps(c: ApiCollection, r: ApiRequest, q: (s: string, where: string) => string, later: boolean, warnings: string[],
-    o: FeatureOptions & { data?: ApiData; used: { checks: boolean } } = { used: { checks: false } }): string[] {
+    o: FeatureOptions & { data?: ApiData; used: { checks: boolean }; insecure?: string[] } = { used: { checks: false } }): string[] {
     const where = `Request "${r.name}"`;
     // GraphQL: the framework sends it as the JSON body it is (query, variables).
     r = graphqlAsJson(r);
@@ -280,7 +287,11 @@ function requestSteps(c: ApiCollection, r: ApiRequest, q: (s: string, where: str
     if (st?.followRedirects === false) setup.push('user disables redirect following for request');
     if (st?.retries) setup.push(`user sets retry count to ${st.retries}`);
     if (st?.retries && st.retryDelayMs !== undefined) setup.push(`user sets retry delay to ${st.retryDelayMs} milliseconds`);
-    if (st?.insecure) setup.push('user disables SSL certificate validation');
+    if (st?.insecure) {
+        o.insecure?.push(r.name);
+        if (o.keepInsecure) setup.push('user disables SSL certificate validation');
+        else warnings.push(`${where}: "Accept any certificate" is on in the Studio; the test still checks the server's certificate (not carried over). If the certificate is not trusted (a company proxy that inspects HTTPS), trust the company root certificate in Settings → Network (also given to test runs). To turn the check off in the test anyway, choose to keep it.`);
+    }
 
     if (payloadFile && withBody) {
         // The template's {{names}} come from the test data: the row's columns are set as test data.

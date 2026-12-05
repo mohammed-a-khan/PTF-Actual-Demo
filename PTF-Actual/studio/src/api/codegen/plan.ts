@@ -32,6 +32,8 @@ export interface ApiTestContext {
     /** The project's framework has WebSocket steps. */
     wsSteps?: boolean;
     msgSteps?: boolean;
+    /** Keep "Accept any certificate" as the step that turns certificate checks off (see FeatureOptions). */
+    keepInsecure?: boolean;
 }
 
 export interface ApiTestPlan {
@@ -40,6 +42,8 @@ export interface ApiTestPlan {
     scenarios: number;
     files: ChangeFile[];
     warnings: string[];
+    /** Requests with "Accept any certificate" on (kept as a step only when asked). */
+    insecure: string[];
 }
 
 /** {{name}} and {{fn(name)}} of a payload template. */
@@ -52,7 +56,7 @@ export function templateNames(text: string): string[] {
 export function apiTestPlan(c: ApiCollection, x: ApiTestContext): ApiTestPlan {
     const warnings: string[] = [];
     const code = collectionCode(c, x.pkg);
-    const r = toFeature(c, { code, columns: x.columns, templateVars: x.templateVars, wsSteps: x.wsSteps, msgSteps: x.msgSteps, ...(x.fileExists ? { fileExists: x.fileExists } : {}) });
+    const r = toFeature(c, { code, columns: x.columns, templateVars: x.templateVars, wsSteps: x.wsSteps, msgSteps: x.msgSteps, ...(x.fileExists ? { fileExists: x.fileExists } : {}), ...(x.keepInsecure ? { keepInsecure: true } : {}) });
     warnings.push(...r.warnings);
     const feature = `${x.featureFolder}/api/${slug(c.name)}.feature`;
     const files: ChangeFile[] = [{ path: feature, kind: 'feature', text: r.text }];
@@ -90,5 +94,5 @@ export function apiTestPlan(c: ApiCollection, x: ApiTestContext): ApiTestPlan {
         const before = x.read(queries) ?? `# Database queries of ${x.project}: DB_QUERY_<NAME>=SQL (CSDBUtils.executeQuery(alias, 'NAME', params))\n`;
         files.push({ path: queries, kind: 'config', text: `${before.replace(/\s*$/, '')}\n\n${add.join('\n')}\n` });
     }
-    return { feature, text: r.text, scenarios: r.scenarios, files, warnings };
+    return { feature, text: r.text, scenarios: r.scenarios, files, warnings, insecure: r.insecure };
 }

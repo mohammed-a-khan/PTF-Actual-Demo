@@ -21,6 +21,7 @@ function readNetwork(v: unknown): NetworkSettings {
         useSystemCerts: o.useSystemCerts === true,
         caFile: str(o.caFile, ''),
         certsForTestRuns: o.certsForTestRuns !== false,
+        routeTestRuns: o.routeTestRuns !== false,
         ...(typeof o.pacUrl === 'string' ? { pacUrl: o.pacUrl } : {}),
         ...(o.proxyAuth === 'ntlm' || o.proxyAuth === 'digest' || o.proxyAuth === 'basic' ? { proxyAuth: o.proxyAuth } : {}),
         ...(typeof o.proxyDomain === 'string' ? { proxyDomain: o.proxyDomain } : {}),

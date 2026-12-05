@@ -13,10 +13,12 @@ import * as fs from 'fs';
 import * as tls from 'tls';
 import * as https from 'https';
 import * as http from 'http';
+import * as net from 'net';
+import { SocksClient } from 'socks';
 import { X509Certificate } from 'crypto';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
-import { ProxyTunnelAgent, ProxyTunnelHttpAgent, type ProxyServer } from './proxyTunnel';
+import { connectThroughProxy, ProxyTunnelAgent, ProxyTunnelHttpAgent, type ProxyServer } from './proxyTunnel';
 import { pacEvaluator, type SystemProxy } from './systemProxy';
 import { UserError } from './errors';
 
@@ -35,6 +37,8 @@ export interface NetworkSettings {
     useSystemCerts: boolean;
     /** A PEM file with the company root certificate(s), trusted in addition. */
     caFile: string;
+    /** Test runs reach servers the same way as the API screen (a local gateway for the run); default on. */
+    routeTestRuns?: boolean;
     /** Also give these certificates to test runs (NODE_EXTRA_CA_CERTS / --use-system-ca). */
     certsForTestRuns: boolean;
     /** PAC mode: the address of the proxy auto-configuration file. */
@@ -167,6 +171,11 @@ export interface Connection {
      * hand the proxy and its bypass list to the browser.
      */
     browserProxy(url: string): { server: string; bypass?: string; username?: string; password?: string } | undefined;
+    /**
+     * A raw TCP connection to the host and port of `url` the way this connection reaches it: directly, or a CONNECT
+     * tunnel through the proxy (signed in as it asks: basic, NTLM, Digest), or SOCKS. The test-run gateway uses it.
+     */
+    tunnel(url: string): Promise<net.Socket>;
 }
 
 /** What some settings need besides themselves: the system proxy read from the computer, the PAC file's text, secrets. */
@@ -274,6 +283,27 @@ export function connection(n: NetworkSettings, env: NodeJS.ProcessEnv, password?
             return a;
         },
         proxyLabel(url) { return proxyFor(url)?.label ?? null; },
+        async tunnel(url) {
+            const u = new URL(url);
+            const host = u.hostname.replace(/^\[|\]$/g, '');
+            const port = Number(u.port) || (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80);
+            const p = proxyFor(url);
+            if (!p) {
+                const sock = net.connect(port, host);
+                await new Promise<void>((ok, bad) => { sock.once('connect', ok); sock.once('error', bad); });
+                return sock;
+            }
+            if (/^socks/i.test(p.href)) {
+                const s5 = new URL(p.href);
+                const r = await SocksClient.createConnection({ proxy: { host: s5.hostname, port: Number(s5.port) || 1080, type: /^socks4/i.test(s5.protocol) ? 4 : 5, ...(s5.username ? { userId: decodeURIComponent(s5.username), password: decodeURIComponent(s5.password) } : {}) }, command: 'connect', destination: { host, port } });
+                return r.socket;
+            }
+            const pu = new URL(p.href);
+            const server: ProxyServer = (n.proxyAuth === 'ntlm' || n.proxyAuth === 'digest') && n.proxyUser
+                ? tunnelServer(labelOf(p.href))
+                : { host: pu.hostname, port: Number(pu.port) || 8080, ...(pu.username ? { auth: { type: 'basic' as const, username: decodeURIComponent(pu.username), password: decodeURIComponent(pu.password) } } : {}) };
+            return connectThroughProxy(server, host, port);
+        },
         browserProxy(url) {
             if (n.proxyMode !== 'manual' && n.proxyMode !== 'environment') return undefined;
             const p = proxyFor(url);

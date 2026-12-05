@@ -11,6 +11,7 @@ import { sendWith } from '../src/api/send';
 import { exportReport } from '../src/api/collectionExport';
 import { importCollection } from '../src/api/collectionImport';
 import { allRequests, newCollection, newRequest } from '../src/api/model';
+import { toFeature } from '../src/api/feature';
 
 test('retries, redirects, timeout', async () => {
     let calls = 0;
@@ -57,4 +58,17 @@ test('Postman: follow redirects off and SSL verification off carried both ways',
     const pm = exportReport(c, {}).collection as { item: Array<{ protocolProfileBehavior?: unknown }> };
     assert.deepEqual(pm.item[0].protocolProfileBehavior, { followRedirects: false, strictSSL: false });
     assert.deepEqual(allRequests(importCollection(pm).collection.items)[0].request.settings, { followRedirects: false, insecure: true });
+});
+
+test('Convert to test case: "Accept any certificate" is not carried into the test unless chosen, and is said', () => {
+    const c = { ...newCollection('Accounts'), baseUrl: 'https://api.lab.test', items: [{ ...newRequest('List accounts'), id: 'a', url: '/accounts', settings: { insecure: true, timeoutMs: 5000 } }, { ...newRequest('Health'), id: 'h', url: '/health' }] };
+    const safe = toFeature(c);
+    assert.doesNotMatch(safe.text, /disables SSL certificate validation/);
+    assert.match(safe.text, /user sets request timeout to 5 seconds/, 'the other settings are kept');
+    assert.deepEqual(safe.insecure, ['List accounts']);
+    assert.ok(safe.warnings.some((w) => /Request "List accounts": "Accept any certificate" is on.*Settings → Network/.test(w)), JSON.stringify(safe.warnings));
+    const kept = toFeature(c, { keepInsecure: true });
+    assert.equal((kept.text.match(/user disables SSL certificate validation/g) ?? []).length, 1);
+    assert.ok(!kept.warnings.some((w) => /Accept any certificate/.test(w)));
+    assert.deepEqual(toFeature({ ...c, items: [c.items[1]] }).insecure, []);
 });

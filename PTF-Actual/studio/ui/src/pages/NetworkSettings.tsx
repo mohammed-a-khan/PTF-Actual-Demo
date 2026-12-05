@@ -133,7 +133,7 @@ export function StudioNetworkCard({ s, onChange }: { s: StudioSettings; onChange
     useUnsaved('settings-network', dirty, 'the network settings', { lostOnLeave: true, save: () => save(), discard: () => setN(s.network), keeps: settingsKeeps });
     return (
         <Card size="small" title={<span>Studio connections <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 12 }}>Azure DevOps, API requests, load tests</Typography.Text>{' '}
-            <Tooltip title="System by default: the Windows proxy settings and their PAC file, as Postman and the browser use. Git and the framework's own test runs have their own settings (the Git view, and ADO_PROXY_* in the project's config)."><InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary, #999)' }} /></Tooltip></span>}>
+            <Tooltip title="System by default: the Windows proxy settings and their PAC file, as Postman and the browser use. Test runs started here use them too (switch below); Git has its own (the Git view)."><InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary, #999)' }} /></Tooltip></span>}>
             <Form layout="vertical">
                 <Form.Item label="Proxy">
                     <Radio.Group value={n.proxyMode} onChange={(e) => setN({ ...n, proxyMode: e.target.value })}>
@@ -176,6 +176,12 @@ export function StudioNetworkCard({ s, onChange }: { s: StudioSettings; onChange
                         <Select id="cs-networksettings-connect-directly-to-bypass" mode="tags" open={false} placeholder=".company.local (type, then Enter)" value={n.bypass} onChange={(v: string[]) => setN({ ...n, bypass: v })} tokenSeparators={[',', ' ']} style={{ maxWidth: 520 }} />
                     </Form.Item>
                 </div>}
+                <Form.Item label="Test runs" tooltip="A scenario run from the Studio (for example one made with Convert to test case) then reaches servers the way Send does here. Off: test runs connect directly, or use HTTPS_PROXY if the project sets it.">
+                    <Space>
+                        <Switch aria-label="Test runs use these settings" size="small" checked={n.routeTestRuns !== false} disabled={n.proxyMode === 'off'} onChange={(v) => setN({ ...n, routeTestRuns: v })} />
+                        <span style={{ fontSize: 13 }}>{n.proxyMode === 'off' ? 'Test runs connect directly (no proxy is set here).' : 'Test runs started here reach servers the same way as Send (this proxy, its sign-in and PAC file)'}</span>
+                    </Space>
+                </Form.Item>
                 <Collapse size="small" style={{ marginBottom: 16 }} defaultActiveKey={(n.clientCerts?.length || n.caFile || n.useSystemCerts) ? ['certs'] : []}
                     items={[{ key: 'certs', label: <span>Certificates <Typography.Text type="secondary" style={{ fontSize: 12 }}>company root, client certificates</Typography.Text></span>, children: <>
                 <Form.Item label="Client certificates (mutual TLS)" tooltip="For APIs that ask for your certificate: per host (or .suffix), a .pfx/.p12 file, or a PEM certificate and key. The passphrase goes in your secret store.">
